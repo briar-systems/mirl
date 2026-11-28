@@ -9,6 +9,29 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-28
+
+### Changed
+
+#### Dependencies and the library contract
+
+- The manifest requires mink `^0.3.0` and masc `^0.2.4`, and mirl builds against mink 0.3.0 and masc 0.2.4.
+- Breaking: the stale-read rule of the constant-time checks is one schedule row, `fresh`, placed where each family's body is final: last for the register family and just ahead of the structurizer for wasm. `mirl.ct.fresh` returns `res[opt[Stale], A.Error]` in place of `res[opt[Error], A.Error]`, `mirl.ct.Error` and `mirl.target.wasm.error.Error` lose their `stale` variants, and `mirl.pass.refusal.Error` gains `stale: mirl.ct.Stale`, so a stale frame is refused by the schedule as `refusal.Error.stale` (#871).
+
+#### What the optimizer does to code
+
+- vectorise and fold run inside constant-time functions where the proof still holds. vectorise takes only its loop forms there, never the bulk form, and only a loop whose every branch reads public values, judged per target from the target's own timing rows. On aarch64 the vector reductions that read lane 0 now do so with `umov`, which the architecture lists as data-independent, where `fmov` is not (#850).
+- A store no read reaches is removed across blocks for a slot whose address never escapes, bounded by the slot's lifetime, where dead store removal looked within a block (#818).
+- A `declassify` outside a constant-time function is a plain copy and leaves no self-copy (#836).
+- The structurizer states and checks, in every build, that it keeps every frame access a constant-time function makes, and refuses a dropped or added one (#871).
+
+### Fixed
+
+- On aarch64 `unreachable` lowers to `udf`, which ends execution, where `brk` let the constant-time walk follow a fallthrough out of every trap block and refuse valid functions. A tripped check on aarch64 now raises an illegal-instruction signal where it raised a trap signal (#870).
+- On wasm a constant-time function with an early `ret` inside a loop is no longer refused as reading a slot no store reaches. The stale-read rule ran on the structured body, whose dispatch block holds a path no run takes (#871).
+- Every same-size vector bitcast selects on x86 and aarch64, where some were refused at selection, such as a function taking `f32x16` by value under avx2 (#860).
+- The allocator's dropped vector has one owner, the allocation pass, which sizes the dropped copies (#847).
+
 ## [0.5.1] - 2026-11-28
 
 ### Added
