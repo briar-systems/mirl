@@ -187,7 +187,7 @@ A row states what executing an instance may do beyond giving its results.
 
 ## 6. Semantics
 
-This section states what every opcode does. The generated reference states how each is typed. Where this section says that something traps, it is a **defined trap** that is the same on every target whose `unreachable` traps, as the target declares (`mirl.target.capability.Unreachable`). Execution stops at the instruction and no later effect happens. A target with no instruction that ends execution declares its `unreachable` undefined, as SPIR-V's `OpUnreachable` is, and there nothing traps: what would trap is undefined behaviour, and no pass makes a test whose failure is an `unreachable`, since it would promise nothing.
+This section states what every opcode does. The generated reference states how each is typed. Where this section says that something traps, it is a **defined trap** that is the same on every target whose `unreachable` traps, as the target declares (`mirl.target.capability.Unreachable`). Execution stops at the instruction and no later effect happens. A target that has no instruction to end execution wherever its code runs declares its `unreachable` undefined, and then mirl makes no test whose failure is an `unreachable`, since a test whose failure is undefined promises nothing. SPIR-V declares it so: its `unreachable` is `OpUnreachable`, of which the unified SPIR-V specification says "Behavior is undefined if this instruction is executed", and the instructions that do end an invocation end only a fragment shader's (`OpTerminateInvocation`).
 
 ### 6.1 Traps
 
