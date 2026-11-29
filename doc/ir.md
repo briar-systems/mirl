@@ -187,7 +187,7 @@ A row states what executing an instance may do beyond giving its results.
 
 ## 6. Semantics
 
-This section states what every opcode does. The generated reference states how each is typed. Where this section says that something traps, it is a **defined trap** that is the same on every target. Execution stops at the instruction and no later effect happens.
+This section states what every opcode does. The generated reference states how each is typed. Where this section says that something traps, it is a **defined trap** that is the same on every target whose `unreachable` traps, as the target declares (`mirl.target.capability.Unreachable`). Execution stops at the instruction and no later effect happens. A target with no instruction that ends execution declares its `unreachable` undefined, as SPIR-V's `OpUnreachable` is, and there nothing traps: what would trap is undefined behaviour, and no pass makes a test whose failure is an `unreachable`, since it would promise nothing.
 
 ### 6.1 Traps
 
@@ -198,7 +198,7 @@ The traps are
 - a division of a two-word dividend by a word divisor whose quotient does not fit the word, in any lane,
 - a load, store, atomic access, `mem.copy` or `mem.fill` through an address that cannot be accessed,
 - a call whose callee traps,
-- `unreachable`, which traps every time it is executed.
+- `unreachable`, which traps every time it is executed, where the target declares that it does.
 
 Nothing else traps. In particular integer addition, subtraction, multiplication and shifts wrap or saturate as stated below, and float arithmetic never traps.
 
