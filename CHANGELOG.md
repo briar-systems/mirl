@@ -9,6 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-28
+
+### Added
+
+- Breaking: a target declares what its `unreachable` does, in `mirl.target.capability.Capabilities.unreachable`: `unstated`, `traps` or `undefined`. Every family in the tree states it. x86, aarch64, riscv and wasm trap, and SPIR-V is undefined, since the SPIR-V specification states that `OpUnreachable` is undefined behaviour if executed. A target that leaves it unstated is refused as incomplete, and `mirl.target.capability.traps` is the one accessor, refusing `unstated`. A `Capabilities` literal states the field. `doc/ir.md` says `unreachable` traps where the target declares it does (#886, #888).
+
+### Changed
+
+- On SPIR-V the division legalisation no longer tests for a zero divisor and branches to `unreachable`, which was undefined behaviour either way. mirl emits the division as it stands, untested, and SPIR-V does not define it for a zero divisor or for the signed overflow (#886, #888).
+
+### Fixed
+
+- On SPIR-V without Int8 or Int16, a narrow value carried in a wider one was used as an array index, a pointer offset, a copy or fill length, or a switch selector without being made exact, so a `u8` index of a value over 255 addressed the wrong element. Each is now made exact first, an index or offset sign-extended and a length or selector zero-extended. `doc/ir.md` states that an index and an offset are read signed at their own width and that a front end widens an unsigned one (#884).
+
 ## [0.6.0] - 2026-11-28
 
 ### Changed
