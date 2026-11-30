@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-11-29
+
+### Changed
+
+- Requires mink `^0.4.0` and masc `^0.2.5`, and builds against mink 0.4.0 and masc 0.2.5, where 0.7.0 required mink `^0.3.0` and masc `^0.2.4` (#892).
+
 ## [0.7.0] - 2026-11-28
 
 ### Added
