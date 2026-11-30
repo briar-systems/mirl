@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-11-30
+
+### Fixed
+
+- On SPIR-V a fragment entry point that writes the `FragDepth` built-in did not state `DepthReplacing`, which Vulkan requires (VUID-FragDepth-FragDepth-04216). An entry point whose call tree reaches the Output variable of `FragDepth` now states it, unless its `modes` already do, and `FragDepth` exists in the fragment stage alone, so a vertex or compute stage that reaches it is refused with an interface refusal, as one reaching `FragCoord` is (#896).
+
 ## [0.7.1] - 2026-11-29
 
 ### Changed
