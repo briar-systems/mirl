@@ -238,6 +238,8 @@ The overflow-checked rows (`add.ov.s`, `add.ov.u`, `sub.ov.s`, `sub.ov.u`, `mul.
 
 Float arithmetic is done in the operands' number format with that format's default rounding, which is to nearest with ties to even. It never traps. An invalid operation, an overflow or a division by zero gives the result the format gives, such as a not-a-number or an infinity.
 
+The results this section states for float operations are exact on the CPU targets, every register target and WebAssembly. On SPIR-V each float operation carries the precision the environment gives the instruction it becomes, which Vulkan states per instruction in its precision and operation of SPIR-V instructions and which is not correct rounding for every one, so a square root, a division or a fused multiply-add there is held only to the environment's bound.
+
 A not-a-number that float arithmetic gives has an unspecified sign and payload, and only its being a not-a-number is defined. Operations that act on bits keep every bit exactly. These are `fneg`, `fabs`, `fcopysign`, `bitcast`, and loads and stores of floats.
 
 The ordered comparisons (`feq.o`, `fne.o`, `flt.o`, `fle.o`, `fgt.o`, `fge.o`) are false when either operand is a not-a-number, and `ford` is true when neither is. The unordered comparisons (`feq.u` and the rest of that family) are true when either operand is a not-a-number, and `funo` is true when either is.
