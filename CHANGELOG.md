@@ -9,6 +9,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-01
+
+### Added
+
+- x86-64 selects `fmin`, `fmax`, `fminnum` and `fmaxnum` of binary32 and binary64, which it refused at selection before. Each is one branchless SSE2 sequence (`mirl.target.register.x86.bound`): `minss` or `maxss` (`sd`) of the operands, corrected by `cmpss` or `cmpsd` masks for equal operands of two zero signs, for an unordered pair under `fmin` and `fmax`, and for a NaN second operand under `fminnum` and `fmaxnum`. A vector of them goes lane by lane (#900).
+- wasm32 computes `fminnum` and `fmaxnum`, which it refused before: each NaN operand replaced by the other with `select`, then `f32.min` or `f32.max` (`f64`) (#900).
+
+### Changed
+
+- `doc/ir.md` states that the float results it gives are exact on the CPU targets, and that on SPIR-V each float operation carries the precision the environment gives the instruction it becomes. The SPIR-V lowering is unchanged (#900).
+
 ## [0.7.2] - 2026-11-30
 
 ### Fixed
