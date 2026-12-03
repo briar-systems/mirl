@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-03
+
+### Added
+
+- A run-time array type, `Kind.runtime` and `Shape.runtime`: an element type and an optional stride but no count, spelled `[]T` or `[stride S]T` in the text format. It lays out as an array of no elements, `ptr.index` reaches its elements, and `table.unsized` says whether a type holds one. The verifier refuses one anywhere but a structure's last member and in a defined global with an initial value (rule 2), and as an operand, result or stack slot (rule 8). SPIR-V lowers it to `OpTypeRuntimeArray`, decorated with `ArrayStride` in a block, and a debug array of count 0 describes it (#904).
+
+### Changed
+
+- Breaking: an array of count 0 is only ever an empty array. SPIR-V no longer lowers one to `OpTypeRuntimeArray` as the last member of a block, and refuses it, since `OpTypeArray` needs a length of at least 1. A front end that spelled a run-time array as a count-0 array names the run-time array type instead (#904).
+
 ## [0.8.0] - 2026-12-01
 
 ### Added
