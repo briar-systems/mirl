@@ -43,7 +43,7 @@ Only instructions placed in a block are compared. A detached or erased instructi
 ## An example
 
 ```mach
-mirl "0.8.0";
+mirl "0.9.0";
 target { arch: "riscv64", sys: "linux", env: "gnu", abi: "lp64d", isa: "rv64gc" };
 language { name: "mach", code: 0x804d };
 
@@ -175,6 +175,7 @@ types
   pointer     = "ptr" [ "[" uint "]" ] ;               ; its address space, 0 when left out
   vector      = "vec" "[" uint "," type "]" ;          ; lanes, lane type
   array       = "[" uint [ "," "stride" uint ] "]" type ;  ; count, stated stride, element type
+              | "[" [ "stride" uint ] "]" type ;          ; a run-time array, stated stride, element type
   named       = ident ;                ; a structure or union a typedef declares
   signature   = "fun" [ "[" name "]" ] "(" [ param { "," param } ] ")" [ results ] ;
   param       = type [ "sext" | "zext" ] ;
@@ -194,7 +195,8 @@ types
   type of a size and an alignment is a `rec` of one byte array at that
   alignment. a text that states neither reads and prints as before. two typedefs of one
   structure are refused, since a type is its structure. an array with
-  `stride` states the bytes from one element to the next. a signature's
+  `stride` states the bytes from one element to the next, and one with no
+  count is a run-time array, `[]i32` or `[stride 8]i32`. a signature's
   bracketed name is its calling convention, mink's psabi row of the
   target's architecture by its name, or that, a dot and a bridge role's word
   (`arm64ec.x64`), refused when it names no such row, none when left out, and it has
