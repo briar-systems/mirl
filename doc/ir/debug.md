@@ -29,7 +29,7 @@ The kinds are
 | union | members laid out as fields of an IR union |
 | tagged | a tagged union, laid out as an IR structure of a discriminant and one or more unions of the cases' payloads. It holds the discriminant member and the cases in source order, each with the discriminant value that selects it and an optional payload: the field of the layout that is the union holding it and its member of that union. A tagged union whose cases carry no payload may be laid out as its discriminant alone, and then no case has a payload |
 | enumeration | a base debug type and named values in source order |
-| array | an element debug type and a count, laid out as an IR array of that count or a vector of that many lanes |
+| array | an element debug type and a count, laid out as an IR array of that count or a vector of that many lanes, or with a count of 0 as a run-time array, whose length only the bound buffer knows |
 | pointer | the key of its pointee, which is linked to the one entry described under that key |
 | function | parameter and result debug types |
 
