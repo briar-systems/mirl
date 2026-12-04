@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-04
+
+### Fixed
+
+- SPIR-V holds the stride a physical pointer is stepped by to std430, as it holds an array's in a storage block. A `ptr.index` across elements whose stride std430 does not keep, as a record of an `f32x4` and an `f32` at stride 20 where std430 places the next at 32, is refused at the step, where the module was emitted with `ArrayStride 20` and addressed every element after the first at the wrong byte. The stride is the one the data layout gives the array the instruction names, so a stride stated on that array is the one stepped by, where the pointee's size was used whatever the array stated. The pointer a step goes through is a pointer type of its own for each stride, and a physical pointer nothing steps carries no `ArrayStride` (#908).
+- SPIR-V lowers a step through a physical pointer across elements of no size to the address it takes, where it emitted an `OpPtrAccessChain` through a pointer type with no `ArrayStride`, which Vulkan's validation refuses (#908).
+
 ## [0.9.0] - 2026-12-03
 
 ### Added
