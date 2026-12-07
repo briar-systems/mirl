@@ -11,12 +11,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ### Added
 
+- A target states the memory each address space reaches, `Space.memory`, and the memory analysis answers that two addresses in spaces of different memories never alias, whatever their bases, where a root against any other base may. SPIR-V states its classes: UniformConstant, Input, Output, Workgroup, Private, Function and PushConstant are each a memory of their own, and Uniform, StorageBuffer, Image and PhysicalStorageBuffer are one, since a buffer bound as a block is also reached by its address. A target that states none states one memory for all its spaces, as every other target does, and its output is unchanged (#913).
 - A target states what its conversion of a float to an integer gives past the integer's bounds and for a nan, `Arithmetic.truncation`: `saturates`, as the ir does, or `undefined`. The float truncation legalisation (`mirl.legal.truncation.TRUNCATION`), which every family runs right after the helpers, states the saturation in the ir where it is `undefined`, so the optimisations after it fold a bound a constant decides and share what two conversions of one value make. x86-64, AArch64, RISC-V and WebAssembly state `saturates`, and SPIR-V `undefined` (#912).
 
 ### Changed
 
 - SPIR-V writes `OpConvertFToS` and `OpConvertFToU` alone, where the emitter wrapped every conversion in four compares, an and and four selects after every pass. An unsigned conversion makes no compare or select for its lower bound beyond the one that decides whether the value converts (#912).
 - Every family runs the multiply forms and the shift bounding ahead of its optimisations of legal ir, so the bounds of shifts of one count are shared and a bound a constant decides is folded, and runs the shift bounding again after them, which marks the shifts they made. The constant pool runs after the multiply forms (#912).
+
+### Fixed
+
+- The memory analysis locates an access through a pointer with no representation in memory, as every pointer into a logical SPIR-V class is. It followed an offset at the pointer's width and stopped where the pointer has none, so every such access landed at no known base, no pair of them was known to alias or not, and no load was forwarded, no dead store removed and no load hoisted across any write on SPIR-V. Such an address is followed as the position in its object that the layout of its space gives, at 64 bits (#914).
 
 ## [0.9.1] - 2026-12-04
 
