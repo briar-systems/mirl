@@ -12,6 +12,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 ### Added
 
 - A target states the memory each address space reaches, `Space.memory`, and the memory analysis answers that two addresses in spaces of different memories never alias, whatever their bases, where a root against any other base may. SPIR-V states its classes: UniformConstant, Input, Output, Workgroup, Private, Function and PushConstant are each a memory of their own, and Uniform, StorageBuffer, Image and PhysicalStorageBuffer are one, since a buffer bound as a block is also reached by its address. A target that states none states one memory for all its spaces, as every other target does, and its output is unchanged (#913).
+- An access flag `coherent` (`Flags.coherent`, `#[coherent]` in the text form) states that a load, store, copy or fill is not private to the agent that makes it. It orders nothing and keeps nothing, so every pass treats the access as before, and every pass that makes accesses out of one gives them the flag. SPIR-V under the Vulkan memory model gives a flagged access `NonPrivatePointer` with `MakePointerAvailable` or `MakePointerVisible` at the QueueFamily scope, beside `Aligned` through a physical pointer. Under GLSL450 a flagged access through a physical pointer goes by way of a structure of one member decorated `Coherent`, and one through a logical pointer decorates the storage buffer variable it reaches `Coherent`. Every other target's output is unchanged (#922).
 
 ### Fixed
 
