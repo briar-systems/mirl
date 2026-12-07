@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Changed
+
+- Every family runs the multiply forms and the shift bounding ahead of its optimisations of legal ir, so the bounds of shifts of one count are shared and a bound a constant decides is folded, and runs the shift bounding again after them, which marks the shifts they made. The constant pool runs after the multiply forms (#912).
+
 ## [0.9.1] - 2026-12-04
 
 ### Fixed
