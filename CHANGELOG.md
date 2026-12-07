@@ -27,6 +27,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ### Fixed
 
+- The narrow legalisation keeps a fill's byte at 8 bits where the build carries 8-bit integers in a wider width, as SPIR-V does without Int8. It widened the byte with every other value of the width, which the fill's row refuses, so `--verify` refused every such module after `narrow`. A constant byte is the constant at 8 bits, and any other is truncated back as a store's value is (#928).
 - The memory analysis locates an access through a pointer with no representation in memory, as every pointer into a logical SPIR-V class is. It followed an offset at the pointer's width and stopped where the pointer has none, so every such access landed at no known base, no pair of them was known to alias or not, and no load was forwarded, no dead store removed and no load hoisted across any write on SPIR-V. Such an address is followed as the position in its object that the layout of its space gives, at 64 bits (#914).
 
 ## [0.9.1] - 2026-12-04
