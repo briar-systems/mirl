@@ -9,6 +9,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Added
+
+- A target states the memory each address space reaches, `Space.memory`, and the memory analysis answers that two addresses in spaces of different memories never alias, whatever their bases, where a root against any other base may. SPIR-V states its classes: UniformConstant, Input, Output, Workgroup, Private, Function and PushConstant are each a memory of their own, and Uniform, StorageBuffer, Image and PhysicalStorageBuffer are one, since a buffer bound as a block is also reached by its address. A target that states none states one memory for all its spaces, as every other target does, and its output is unchanged (#913).
+
+### Fixed
+
+- The memory analysis locates an access through a pointer with no representation in memory, as every pointer into a logical SPIR-V class is. It followed an offset at the pointer's width and stopped where the pointer has none, so every such access landed at no known base, no pair of them was known to alias or not, and no load was forwarded, no dead store removed and no load hoisted across any write on SPIR-V. Such an address is followed as the position in its object that the layout of its space gives, at 64 bits (#914).
+
 ## [0.9.1] - 2026-12-04
 
 ### Fixed
