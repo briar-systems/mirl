@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Fixed
+
+- The float truncation legalisation chooses a conversion's result by the one condition that the value converts, the conversion where it holds and the saturated integer where it does not, as the SPIR-V emitter's form did before 0.10.0. The form 0.10.0 made, a select for each bound laid over the conversion, gave the same values and measured 7% slower in a loop of conversions on an NVIDIA driver, 2% in a hash that converts twice a round (#933).
+
 ## [0.10.0] - 2026-12-07
 
 ### Added
