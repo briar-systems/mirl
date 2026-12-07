@@ -10,8 +10,8 @@
 # a filter is a substring of a file's path. output goes to test/out, which must not be
 # shared with another run at once.
 # a `# targets:` line in a file's header names the targets it compiles for instead of its
-# own, as `-t` spells them, as a case the walk of constant-time code must accept on each
-# architecture that runs it at emission.
+# own, as `-t` spells them, `own` naming its own, as a case the walk of constant-time code
+# must accept on each architecture that runs it at emission.
 # a `# flags:` line adds its words to every compile of the file.
 # a `# refuse:` line states that every compile of the file is refused, its error blocks on
 # stderr, their lines joined by spaces, holding the line's text, as a case the walk of
@@ -69,7 +69,7 @@ def one(cfg, version, path):
     with open(text, 'w', encoding='utf-8') as f:
         f.write(f'mirl "{version}";\n' + open(path, encoding='utf-8').read())
     h = header(path)
-    targets = h.get('targets', '').replace(',', ' ').split() or [None]
+    targets = [None if t == 'own' else t for t in h.get('targets', '').replace(',', ' ').split()] or [None]
     fails, done = [], 0
     for t in targets:
         for state, words in STATES:

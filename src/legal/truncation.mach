@@ -1,0 +1,225 @@
+# float truncation: a conversion of a float to an integer on a target whose
+# conversion does not saturate is handed only a value within the integer's
+# bounds, and the bound or zero is chosen for every other
+#
+# the ir gives `ftoi.s` and `ftoi.u` one meaning on every target: toward zero,
+# saturating at the integer's bounds, and zero for a nan. a target whose
+# conversion leaves a value past the bounds or a nan undefined, as spir-v's,
+# would give another, so the pass states the saturation in the ir, where the
+# optimisations after it fold a bound a constant decides and share what two
+# conversions of one value make. a target whose conversion, or the sequence its
+# selection makes of it, saturates as the ir states is left as it stands.
+#
+# a value strictly between the bounds' powers of two, the integer's range
+# widened to the next whole number past each end, converts, and only it reaches
+# the conversion: the largest integer is seldom a float, so a clamp to a float
+# below it would give a smaller one. any other value hands the conversion zero,
+# through one select for each bound, so no arithmetic on conditions is made. a
+# value at or past the upper power gives the greatest integer, one at or past
+# the lower power the least, and a nan, which no ordered compare holds of, the
+# conversion of zero. the least unsigned integer is zero, which the conversion
+# of zero already gives, so an unsigned conversion makes no compare or select
+# for its lower bound beyond the one that decides whether the value converts. a
+# power of two past the format's largest finite number is its infinity, which
+# every finite value lies below. a vector converts lane by lane against bounds
+# in every lane.
+#
+# the pass runs once over a function: a conversion it makes is the bounded one,
+# so a second run would bound it again.
+#
+# the bounding is compares, selects and the conversion, with no branch
+# and no memory access, so it keeps constant time. a result keeps its secrecy
+# by the secrecy of the instructions it is made of.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+
+use mirl.fold.word;
+use mirl.fold.word.Wide;
+use mirl.ir.contents;
+use mirl.ir.function.Body;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use type_format: mirl.ir.type.format;
+use type_table:  mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.legal.emit;
+use mirl.legal.emit.Lane;
+use mirl.legal.emit.Site;
+use mirl.pass.analysis;
+use mirl.pass.record.Context;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+
+# the pass: it adds instructions in front of the conversions it rebuilds and
+# never touches an edge or a block
+pub val TRUNCATION: Pass = Pass{name: "float truncation", kind: Kind.legalise{}, scope: Scope.function{visit}, preserves: analysis.FLOW, time: Time.keeps{}, applies: wanted};
+
+# whether a target's conversion of a float to an integer needs its operand bounded
+fun wanted(g: *Ground) bool {
+    ret sel g.t.caps.arithmetic.truncation.undefined;
+}
+
+# the encoding of plus or minus two to the power k in a binary format, its
+# infinity of that sign where the format holds no finite number that large
+fun power(b: type_format.Binary, negative: bool, k: u32) Wide {
+    val top:    u64 = (1::u64 << b.exponent::u64) - 1;
+    var biased: u64 = k::u64 + b.bias::u64;
+    if (biased > top) { biased = top; }
+    var bits: Wide = word.shl(word.small(biased), b.significand);
+    if (!b.implicit) { bits = word.bit_or(bits, word.shl(word.small(1), b.significand - 1)); }
+    if (negative)    { bits = word.bit_or(bits, word.shl(word.small(1), b.exponent + b.significand)); }
+    ret bits;
+}
+
+# the binary encoding of the float lanes a value holds
+fun binary_of(s: *Site, x: Value) res[type_format.Binary, refusal.Error] {
+    var ty:        Type                                    = s.b.values.data[x].type;
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?s.m.types, ty);
+    if (sel res_shape.err)       { ret res[type_format.Binary, refusal.Error].err{refusal.Error.ir{module.Error.types{res_shape.err}}}; }
+    if (sel res_shape.ok.vector) { ty = res_shape.ok.vector.element; }
+    val res_format: res[type_format.Format, type_table.Error] = type_table.format(?s.m.types, ty);
+    if (sel res_format.err) { ret res[type_format.Binary, refusal.Error].err{refusal.Error.ir{module.Error.types{res_format.err}}}; }
+    val opt_row: opt[type_format.Row] = type_format.row(res_format.ok);
+    if (sel opt_row.none)                    { ret res[type_format.Binary, refusal.Error].err{refusal.Error.reason{"a float of a format with no row"}}; }
+    if (!(sel opt_row.some.encoding.binary)) { ret res[type_format.Binary, refusal.Error].err{refusal.Error.reason{"a conversion of a float whose format is not a binary encoding"}}; }
+    val b: type_format.Binary = opt_row.some.encoding.binary;
+    if (b.sign != 1) { ret res[type_format.Binary, refusal.Error].err{refusal.Error.reason{"a conversion of a float whose format holds no sign"}}; }
+    ret res[type_format.Binary, refusal.Error].ok{b};
+}
+
+# a conversion's bounds as constants
+# ---
+# low:  the lower power of two a value converts above
+# top:  the upper power of two a value converts below
+# zero: the float zero handed the conversion in place of any other value
+# most: the greatest integer
+rec Bounds {
+    low:  Value;
+    top:  Value;
+    zero: Value;
+    most: Value;
+}
+
+# the bounds of a conversion of x to an integer of type ty, whose lane is `lane`
+fun bounds(s: *Site, x: Value, ty: Type, lane: Lane, signed: bool) res[Bounds, refusal.Error] {
+    val res_binary: res[type_format.Binary, refusal.Error] = binary_of(s, x);
+    if (sel res_binary.err) { ret res[Bounds, refusal.Error].err{res_binary.err}; }
+    val b:    type_format.Binary = res_binary.ok;
+    val fty:  Type               = s.b.values.data[x].type;
+    var low:  Wide               = power(b, true, 0);
+    var top:  Wide               = power(b, false, lane.bits);
+    var most: Wide               = word.ones(lane.bits);
+    if (signed) {
+        low  = power(b, true, lane.bits - 1);
+        top  = power(b, false, lane.bits - 1);
+        most = word.ones(lane.bits - 1);
+    }
+    val res_low: res[Value, refusal.Error] = emit.float_constant(s, fty, low);
+    if (sel res_low.err) { ret res[Bounds, refusal.Error].err{res_low.err}; }
+    val res_top: res[Value, refusal.Error] = emit.float_constant(s, fty, top);
+    if (sel res_top.err) { ret res[Bounds, refusal.Error].err{res_top.err}; }
+    val res_zero: res[Value, refusal.Error] = emit.float_constant(s, fty, word.zero());
+    if (sel res_zero.err) { ret res[Bounds, refusal.Error].err{res_zero.err}; }
+    val res_most: res[Value, refusal.Error] = emit.constant(s, ty, most);
+    if (sel res_most.err) { ret res[Bounds, refusal.Error].err{res_most.err}; }
+    ret res[Bounds, refusal.Error].ok{Bounds{low: res_low.ok, top: res_top.ok, zero: res_zero.ok, most: res_most.ok}};
+}
+
+# rebuild an instruction of the function if it converts a float to an integer
+fun rebuild(s: *Site, i: Instruction) res[bool, refusal.Error] {
+    val d:    *InstructionData = ?s.b.instructions.data[i];
+    val code: Opcode           = d.opcode;
+    if (code != table.FTOI_S && code != table.FTOI_U) { ret res[bool, refusal.Error].ok{false}; }
+    if (d.operands.len != 1 || d.results.len != 1)    { ret res[bool, refusal.Error].err{refusal.Error.reason{"a conversion of a float that does not take one value to one integer"}}; }
+    val x:           Value                         = d.operands.data[0];
+    val ty:          Type                          = s.b.values.data[d.results.data[0]].type;
+    val signed:      bool                          = code == table.FTOI_S;
+    val res_lane_of: res[opt[Lane], refusal.Error] = emit.lane_of(s.m, ty);
+    if (sel res_lane_of.err)     { ret res[bool, refusal.Error].err{res_lane_of.err}; }
+    if (sel res_lane_of.ok.none) { ret res[bool, refusal.Error].err{refusal.Error.reason{"a conversion of a float to a value that is no integer"}}; }
+    val res_bounds: res[Bounds, refusal.Error] = bounds(s, x, ty, res_lane_of.ok.some, signed);
+    if (sel res_bounds.err) { ret res[bool, refusal.Error].err{res_bounds.err}; }
+    val k:     Bounds = res_bounds.ok;
+    var least: Value  = 0;
+    if (signed) {
+        val res_least: res[Value, refusal.Error] = emit.constant(s, ty, word.least(res_lane_of.ok.some.bits));
+        if (sel res_least.err) { ret res[bool, refusal.Error].err{res_least.err}; }
+        least = res_least.ok;
+    }
+
+    emit.begin(s, i);
+    val below: Value = emit.ternary(s, table.SELECT, emit.binary(s, table.FLT_O, x, k.top), x, k.zero);
+    val held:  Value = emit.ternary(s, table.SELECT, emit.binary(s, table.FGT_O, x, k.low), below, k.zero);
+    val whole: Value = emit.convert(s, code, held, ty);
+    val over:  Value = emit.binary(s, table.FGE_O, x, k.top);
+    var rest:  Value = whole;
+    if (signed) { rest = emit.ternary(s, table.SELECT, emit.binary(s, table.FLE_O, x, k.low), least, whole); }
+    emit.end(s, i);
+    emit.ternary(s, table.SELECT, over, k.most, rest);
+    val err_built: err[refusal.Error] = emit.done(s);
+    if (sel err_built.err) { ret res[bool, refusal.Error].err{err_built.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# whether a body holds a conversion of a float to an integer
+fun concerned(b: *Body) bool {
+    var code: u32 = 0;
+    for (contents.seek(?b.contents.opcodes, ?code)) {
+        if (code == table.FTOI_S || code == table.FTOI_U) { ret true; }
+        code = code + 1;
+    }
+    ret false;
+}
+
+# bound the conversions of one function
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err)        { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    if (!concerned(res_body.ok)) { ret res[bool, refusal.Error].ok{false}; }
+
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+
+    var site:    Site  = emit.init(c.m, u.f, res_body.ok, ?scratch);
+    var changed: bool  = false;
+    var k:       usize = 0;
+    for (k < res_body.ok.blocks.len) {
+        if (!res_body.ok.blocks.data[k].erased) {
+            var n: Instruction = res_body.ok.blocks.data[k].first;
+            for (n != NO_INSTRUCTION) {
+                arena.reset(?ar);
+                val i: Instruction = n;
+                n = res_body.ok.instructions.data[i].next;
+                val res_rebuilt: res[bool, refusal.Error] = rebuild(?site, i);
+                if (sel res_rebuilt.err) { ret res[bool, refusal.Error].err{res_rebuilt.err}; }
+                if (res_rebuilt.ok)      { changed = true; }
+            }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}

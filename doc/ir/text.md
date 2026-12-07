@@ -43,7 +43,7 @@ Only instructions placed in a block are compared. A detached or erased instructi
 ## An example
 
 ```mach
-mirl "0.9.1";
+mirl "0.10.0";
 target { arch: "riscv64", sys: "linux", env: "gnu", abi: "lp64d", isa: "rv64gc" };
 language { name: "mach", code: 0x804d };
 
@@ -320,8 +320,9 @@ decorators
   #[placed(type, places)]   the abi legalisation has put the body in pieces:
                             the signature the function keeps, then one place
                             per entry parameter
-  #[volatile] #[kept]       an instruction's flags
-  #[bounded] #[checked]
+  #[volatile] #[coherent]   an instruction's flags
+  #[kept] #[bounded]
+  #[checked]
   #[ascending]
   #[descending]
   #[public]                 a load or an atomic access states the memory it
@@ -341,8 +342,10 @@ decorators
                             reaches: that range of the slot of the alloca its
                             address is formed from (see ir.md 5)
 
-  `kept` marks a store or a fill whose write no pass may take away (see the
-  specification's memory section). `bounded` marks a shift whose count is
+  `coherent` marks a load, store, copy or fill whose access is not private
+  to the agent that makes it, and orders nothing (see the specification's
+  memory section). `kept` marks a store or a fill whose write no pass may
+  take away (see the specification's memory section). `bounded` marks a shift whose count is
   below its operand's width. `checked` marks a division whose zero divisor,
   signed overflow and quotient that does not fit are tested before it.
   `ascending` and `descending` mark a copy that may run from its lowest
