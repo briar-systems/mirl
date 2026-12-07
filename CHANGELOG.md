@@ -9,6 +9,8 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-07
+
 ### Added
 
 - A target states the memory each address space reaches, `Space.memory`, and the memory analysis answers that two addresses in spaces of different memories never alias, whatever their bases, where a root against any other base may. SPIR-V states its classes: UniformConstant, Input, Output, Workgroup, Private, Function and PushConstant are each a memory of their own, and Uniform, StorageBuffer, Image and PhysicalStorageBuffer are one, since a buffer bound as a block is also reached by its address. A target that states none states one memory for all its spaces, as every other target does, and its output is unchanged (#913).
