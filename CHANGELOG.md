@@ -9,8 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Added
+
+- A target states what its conversion of a float to an integer gives past the integer's bounds and for a nan, `Arithmetic.truncation`: `saturates`, as the ir does, or `undefined`. The float truncation legalisation (`mirl.legal.truncation.TRUNCATION`), which every family runs right after the helpers, states the saturation in the ir where it is `undefined`, so the optimisations after it fold a bound a constant decides and share what two conversions of one value make. x86-64, AArch64, RISC-V and WebAssembly state `saturates`, and SPIR-V `undefined` (#912).
+
 ### Changed
 
+- SPIR-V writes `OpConvertFToS` and `OpConvertFToU` alone, where the emitter wrapped every conversion in four compares, an and and four selects after every pass. An unsigned conversion makes no compare or select for its lower bound beyond the one that decides whether the value converts (#912).
 - Every family runs the multiply forms and the shift bounding ahead of its optimisations of legal ir, so the bounds of shifts of one count are shared and a bound a constant decides is folded, and runs the shift bounding again after them, which marks the shifts they made. The constant pool runs after the multiply forms (#912).
 
 ## [0.9.1] - 2026-12-04
