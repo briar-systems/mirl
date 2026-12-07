@@ -12,6 +12,11 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 ### Added
 
 - A target states the memory each address space reaches, `Space.memory`, and the memory analysis answers that two addresses in spaces of different memories never alias, whatever their bases, where a root against any other base may. SPIR-V states its classes: UniformConstant, Input, Output, Workgroup, Private, Function and PushConstant are each a memory of their own, and Uniform, StorageBuffer, Image and PhysicalStorageBuffer are one, since a buffer bound as a block is also reached by its address. A target that states none states one memory for all its spaces, as every other target does, and its output is unchanged (#913).
+- A target states what a call's passing of a pointer into each address space costs, `Space.passing`: free, a requirement the build's selection must hold, or refused, stated for a whole object or a parameter passed on and for any other pointer apart (`mirl.target.capability.Passing`, read through `mirl.target.layout.passed`). SPIR-V states its classes there and its judgement of a call's pointer argument reads them in place of its own list: a whole UniformConstant, Function, Private or Workgroup variable or a parameter passes free and part of one is refused, part of a Workgroup variable needs VariablePointers, any StorageBuffer pointer VariablePointersStorageBuffer, and a PhysicalStorageBuffer pointer passes free. Every register and wasm target states free for every pointer (#917).
+
+### Changed
+
+- The inliner expands a call that passes pointers where each is free to pass by the row of its address space, where it expanded no call passing a pointer on a target of logical addressing. On SPIR-V a call passing a whole Function, Private, Workgroup or UniformConstant variable, a parameter of the caller or a PhysicalStorageBuffer pointer is expanded by the size rule as any other call is, and a call whose passing needs a capability or is refused stays a call, so no module is accepted, refused or given a capability by whether the inliner ran. Every other target's output is unchanged (#917).
 
 ### Fixed
 
