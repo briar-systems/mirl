@@ -9,6 +9,31 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-09
+
+### Added
+
+- `mirl.pass.relaxation.members` lists the float relaxations, each with the name a build gives it, and `mirl compile` lists them when it refuses a name `--float-relax` gives (#940).
+- A build declares the facts its target's consumer states, as mink 0.6.0 lets a target declare a fact its host offers but cannot state of every module: Vulkan's `scalarBlockLayout` and `maintenance8`. `mirl compile` takes `--fact <name>` once for each, which narrows the module's own target statement as well as one `-t` names, and mink refuses a name the host does not offer or one declared twice. The SPIR-V back end asks mink's `target.states` of the resolved target, which holds a host fact or a declared one, so `maintenance8` is something a build can hold for the first time. Breaking: `assemble_coded` takes the facts as a new last parameter (#944).
+- Where the target holds `scalarBlockLayout`, every block and the memory a physical pointer reaches are held to Vulkan's scalar alignment (`mirl.target.layout.Alignment.scalar`): a scalar at its size, a vector at its lane's, an array at its element's and a structure at its strictest member's, with no straddle rule. The physical `Aligned` operand follows it. A layout refused under the base or the extended alignment that the scalar alignment keeps names the fact, noting that a build declaring it for a device that enables it takes the layout as written (#944).
+- `VectorRule.bounded` states the narrowest and widest widths the register rule would read from a target's vector registers, for a target that has none (#943).
+
+### Changed
+
+- Breaking: the slot splitting the register and WebAssembly families run after their legalisations is named `resplit`, where it was `placed split`, and `mirl.opt.split.PLACED_SPLIT` and `mirl.pass.rows.PLACED_SPLIT_ROW` are `RESPLIT` and `RESPLIT_ROW` (#940).
+- Breaking: Vulkan's block rules are one set in `mirl.target.layout`, which no space lays a type out by: `Block` states the base or the extended alignment and relaxed layout, `block_align` answers the alignment they place a type at and `breaks` the first byte a layout breaks them at, a union aligned as the member it is held as (`held`) and a wide integer as its words (`words`). The SPIR-V block check, the physical pointee check and the physical `Aligned` operand all ask it. std140, std430 and scalar leave `mirl.target.layout.Rules`, which keeps `c` alone (#941).
+- Breaking: SPIR-V lays a vector out as the hosts that share its memory do, `VectorRule.bounded` at 128 bits: a vector of 16 bytes or more aligns at 16 and is rounded up to it, and a narrower one aligns at its component, so `{ f32, f32x4 }` places its vector at 16 as x86-64, AArch64 and wasm32 do, where SPIR-V placed it at 4 and the std430 check refused the block. A record holding a vector of 16 bytes or more changes layout on SPIR-V (#943).
+- Breaking: every pass reads an instruction's alignment through `mirl.ir.instruction.alignment`, which returns `u64`, in place of seven private copies whose fallbacks no instruction reached. `handover.lent` no longer takes a layout and `handover.stated_align` is gone. Every object the ir corpus emits is unchanged (#942).
+- A layout refusal says where the layout holds a value and where the rules place it, `holds a value at byte 12 that std430 places at byte 16`. A refusal of mink's or masc's is carried whole in `assemble.Error.refused` and written in their words with the place and choices they name. A pointer slot the legalisation cannot take out of memory is refused naming the variable it holds (#944).
+- mink is pinned at 0.6.0 and masc at 0.4.0 (#944).
+
+### Fixed
+
+- An access through a PhysicalStorageBuffer pointer states `Aligned` at the alignment Vulkan's block rules place its type at, where it stated the data layout's, so every vector access said its lane's alignment (`Aligned 4` for an `f32x4`) and drivers split it into scalar accesses (#939).
+- A physical access states the larger of its own `align:` and the block rules' alignment, where it read no `align:`, so a front end that knows an address is more aligned raises the operand and one that states less does not lower it. A logical access states no `Aligned` (#942).
+- The block check checks a union as the member it is held as and a wide integer's words at their stride, where it accepted a union whose held structure breaks the rules and an `i128` in a std140 uniform block, both of which spirv-val refuses. A union held as a vector takes relaxed layout's lane alignment (#941).
+- The memory analysis gives no extent for an access through a pointer with no address, where an optimised SPIR-V build that left a logical pointer in a slot was refused in the effects pass before the pointer-slot legalisation could take it out or say why. Promotion tries a slot again once another's promotion frees its address, so which slots are taken out no longer depends on their order (#944).
+
 ## [0.10.1] - 2026-12-07
 
 ### Fixed
