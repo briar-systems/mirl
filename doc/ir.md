@@ -193,7 +193,7 @@ Each opcode is of one kind, which says who writes it.
 - **source**: a front end writes it. These are the language a front end targets.
 - **lowered**: only mirl's passes make it, out of source opcodes, for a target or an optimisation.
 
-The kind records who writes an opcode. It is not a verifier rule, so the verifier does not refuse a lowered opcode in a front end's module for its kind. A family whose kind is both names its lowered members, and every other member is source.
+The kind records who writes an opcode, and is not a rule the verifier holds. A family whose kind is both names its lowered members, and every other member is source.
 
 | family | opcodes | kind |
 |---|---|---|
@@ -226,7 +226,7 @@ The kind records who writes an opcode. It is not a verifier rule, so the verifie
 
 A new opcode is a row of the opcode table and holds to three rules.
 
-- It is target-neutral. Its semantics are stated in this document without reference to any one instruction set, and a source row that a target has no instruction for is legalised into rows it has. A row a target family owns is a form that family's legalisation makes, and an instruction of one target's set is a target op (section 10), never a row.
+- It is target-neutral. Its semantics are stated in this document without reference to any one instruction set, and a source row that a target has no instruction for is legalised into rows it has. A row only some families serve, as `asm` or the timing switch, is listed as those families' own (see section 5), and an instruction of one target's set is a target op (section 10), never a row.
 - It is not a pattern of existing opcodes. Where a sequence of existing opcodes states the same semantics, selection matches that sequence as a pattern and no row is added. A row is warranted only where the pattern cannot be written or cannot be recognised reliably, as where it would need a type wider than the widest integer.
 - Its kind is stated. A source row is given its family in the table of section 5.5. A lowered row names the pass that makes it, and a front end never needs to write it.
 
