@@ -1,0 +1,439 @@
+# strength reduction: a product of a loop's stepping parameter by a constant becomes a parameter of the loop's header
+# that steps by the step times the constant, so a trip adds where it multiplied
+#
+# a stepping parameter (`mirl.pass.analysis.induction`) of an integer type steps by `c` on every trip. a product in a
+# block of its loop of the parameter, or of the parameter plus or less a constant `j`, by a constant `k` is taken: a
+# `mul` by `k`, or, where the target's addresses are numbers (`physical`), an element address (`ptr.index`) whose
+# array's stride `k` is no power of two and whose index is as wide as the address, which address folding
+# (`mirl.legal.address`) would make the address plus the index times the stride. the header gets one new parameter per
+# stepping parameter and constant, holding the parameter times `k`: each edge into the header from outside the loop
+# passes its start times `k`, made ahead of the edge's branch or folded where the start is a constant, and each edge
+# from inside passes the new parameter plus `c * k`, made ahead of its branch. a `mul` of the parameter reads the new
+# parameter, and one of the parameter plus `j` becomes the new parameter plus `j * k` in its place. an element address
+# becomes its address plus that offset in its place. every product and sum wraps at the parameter's width as the
+# multiply did, and address folding reads an index as wide as the address as it stands, so each trip reads the value
+# or the address it read.
+#
+# the products this finds are the element addresses of records whose size is no power of two, as `a[i].f` of a
+# 24-byte record, and the offsets of rows of a matrix walked by an inner index, which no target's addressing scales:
+# an element of a power of two in size is addressed by a scale where the target has one, and a product by a power of
+# two is a shift by the time the pass runs (`mirl.opt.algebraic`). a stepping parameter that is secret, or whose start
+# is, is left alone, as is a loop whose header is the function's entry, which no edge enters from outside.
+#
+# it runs after vectorisation, which reads the products as the strides of its streams, and before unrolling, which
+# steps the new parameter twice once per pair as any other. it costs each loop the uses of its stepping parameters. it
+# reads the function's loops and inductions. it adds a parameter the loop carries and changes which registers a loop
+# holds, so it breaks constant time and every function that requires it is skipped.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use constants: mirl.ct.global;
+use mirl.ir.body;
+use mirl.ir.body.Records;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
+use mirl.ir.module;
+use opcode_row: mirl.ir.opcode.row;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Indexed;
+use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.legal.emit;
+use mirl.legal.emit.Site;
+use mirl.pass.analysis;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.read;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.target.basis;
+use mirl.target.layout;
+use mirl.target.layout.Layout;
+use target_record: mirl.target.record;
+
+# the pass: it adds header parameters and edge arguments and moves no edge, so the graph and the loops hold
+pub val STRENGTH: Pass = Pass{name: "strength", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS, preserves: analysis.FLOW, time: Time.breaks{}, counts: "products reduced"};
+
+# one run over a function
+# ---
+# c:       the run
+# f:       the function
+# l:       its loops
+# layout:  the target's data layout of the module's types
+# scratch: storage for one loop's lists
+rec Run {
+    c:       *Context;
+    f:       Function;
+    l:       *Loops;
+    layout:  Layout;
+    scratch: *allocator.Allocator;
+}
+
+# a product the pass takes
+# ---
+# at:     the `mul` or the element address
+# offset: the constant the parameter is offset by before the multiply, `j`
+# base:   the address an element address starts at, none for a `mul`
+rec Product {
+    at:     Instruction;
+    offset: u64;
+    base:   opt[Value];
+}
+
+# what a product multiplies, by what, and from where an element address starts
+# ---
+# of:   the value multiplied
+# by:   the constant it is multiplied by
+# base: the address an element address starts at, none for a `mul`
+rec Factors {
+    of:   Value;
+    by:   u64;
+    base: opt[Value];
+}
+
+fun body_of(x: *Run) *Body {
+    ret ?x.c.m.functions.data[x.f].body;
+}
+
+# the bits of an integer type, zero for any other type
+fun integer_bits(x: *Run, ty: Type) u32 {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?x.c.m.types, ty);
+    if (sel res_shape.err)           { ret 0; }
+    if (!(sel res_shape.ok.integer)) { ret 0; }
+    ret res_shape.ok.integer.width;
+}
+
+# a number at a width of `bits`, the bits above it clear
+fun wrapped(v: u64, bits: u32) u64 {
+    if (bits >= 64) { ret v; }
+    ret v & ((1::u64 << bits::u64) - 1);
+}
+
+# the constant `v` is parameter `p` offset by, none where `v` is not `p`, `p + j` or `p - j` of a constant `j`
+fun offset_of(x: *Run, p: Value, v: Value) opt[u64] {
+    if (v == p) { ret opt[u64].some{0}; }
+    val b:        *Body                 = body_of(x);
+    val opt_made: opt[*InstructionData] = read.made(b, v);
+    if (sel opt_made.none) { ret opt[u64].none{}; }
+    val d: *InstructionData = opt_made.some;
+    if (d.operands.len != 2 || d.operands.data[0] != p) { ret opt[u64].none{}; }
+    if (d.opcode != table.ADD && d.opcode != table.SUB) { ret opt[u64].none{}; }
+    val opt_j: opt[i64] = constants.constant_of(x.c.m, b, d.operands.data[1]);
+    if (sel opt_j.none)        { ret opt[u64].none{}; }
+    if (d.opcode == table.SUB) { ret opt[u64].some{0 - opt_j.some::u64}; }
+    ret opt[u64].some{opt_j.some::u64};
+}
+
+# whether instruction `i` stands in a block of loop `n`
+fun in_loop(x: *Run, n: u32, i: Instruction) bool {
+    val place: Place = body_of(x).instructions.data[i].place;
+    if (!(sel place.placed)) { ret false; }
+    ret loops.contains(x.l, n, place.placed);
+}
+
+# the stride of the array element address `d` steps through and the operands it reads, none where `d` is no element
+# address, the target's addresses are no numbers, or the stride is a power of two or one the layout does not give
+fun element_of(x: *Run, d: *InstructionData) opt[Factors] {
+    if (!(sel x.c.t.caps.addressing.physical)) { ret opt[Factors].none{}; }
+    val opt_row: opt[*Row] = table.at(d.opcode);
+    if (sel opt_row.none) { ret opt[Factors].none{}; }
+    val r: *Row = opt_row.some;
+    if (!(sel r.forms.index)) { ret opt[Factors].none{}; }
+    val ix:       Indexed  = r.forms.index;
+    val opt_base: opt[u32] = opcode_row.base(r);
+    if (sel opt_base.none)                                                          { ret opt[Factors].none{}; }
+    if (d.operands.len != 2 || opt_base.some::usize >= 2 || ix.operand::usize >= 2) { ret opt[Factors].none{}; }
+    if (!(sel ix.of.immediate))                                                     { ret opt[Factors].none{}; }
+    val slot: u32 = ix.of.immediate;
+    if (slot::usize >= d.immediates.len) { ret opt[Factors].none{}; }
+    val imm: Immediate = d.immediates.data[slot];
+    if (!(sel imm.ty)) { ret opt[Factors].none{}; }
+    val b:         *Body                                   = body_of(x);
+    val base:      Value                                   = d.operands.data[opt_base.some];
+    val index:     Value                                   = d.operands.data[ix.operand];
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?x.c.m.types, b.values.data[base].type);
+    if (sel res_shape.err)           { ret opt[Factors].none{}; }
+    if (!(sel res_shape.ok.pointer)) { ret opt[Factors].none{}; }
+    val space:     u32                           = res_shape.ok.pointer.space;
+    val res_bytes: res[u64, target_record.Error] = layout.size(?x.layout, b.values.data[base].type, space);
+    val res_step:  res[u64, target_record.Error] = layout.stride(?x.layout, imm.ty, space);
+    if (sel res_bytes.err)                                                   { ret opt[Factors].none{}; }
+    if (sel res_step.err)                                                    { ret opt[Factors].none{}; }
+    if (integer_bits(x, b.values.data[index].type)::u64 != res_bytes.ok * 8) { ret opt[Factors].none{}; }
+    val k: u64 = res_step.ok;
+    if (k == 0 || (k & (k - 1)) == 0) { ret opt[Factors].none{}; }
+    ret opt[Factors].some{Factors{of: index, by: k, base: opt[Value].some{base}}};
+}
+
+# what instruction `d` multiplies by a constant, none where it is no product the pass takes
+fun factors_of(x: *Run, d: *InstructionData) opt[Factors] {
+    if (d.metadata.flags.volatile || d.metadata.flags.kept) { ret opt[Factors].none{}; }
+    if (d.opcode == table.MUL && d.operands.len == 2) {
+        val opt_k: opt[i64] = constants.constant_of(x.c.m, body_of(x), d.operands.data[1]);
+        if (sel opt_k.some) { ret opt[Factors].some{Factors{of: d.operands.data[0], by: opt_k.some::u64, base: opt[Value].none{}}}; }
+        ret opt[Factors].none{};
+    }
+    ret element_of(x, d);
+}
+
+# the products of stepping parameter `p` by one constant in loop `n`, into `out`, answering the constant, none where
+# there is no product
+fun products(x: *Run, n: u32, p: Value, out: *vector.Vector[Product]) res[opt[u64], refusal.Error] {
+    val b:      *Body      = body_of(x);
+    var found:  opt[u64]   = opt[u64].none{};
+    val blocks: Slice[u32] = loops.body(x.l, n);
+    var q:      usize      = 0;
+    for (q < blocks.size) {
+        var i: Instruction = b.blocks.data[blocks.data[q]].first;
+        for (i != NO_INSTRUCTION) {
+            val d:           *InstructionData = ?b.instructions.data[i];
+            val opt_factors: opt[Factors]     = factors_of(x, d);
+            if (sel opt_factors.some) {
+                val fs:      Factors  = opt_factors.some;
+                val opt_off: opt[u64] = offset_of(x, p, fs.of);
+                if (sel opt_off.some) {
+                    var take: bool = true;
+                    if (sel found.some) { take = found.some == fs.by; }
+                    if (take) {
+                        found = opt[u64].some{fs.by};
+                        val res_pushed: res[usize, allocator.Error] = vector.push[Product](out, Product{at: i, offset: opt_off.some, base: fs.base});
+                        if (sel res_pushed.err) { ret res[opt[u64], refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+                    }
+                }
+            }
+            i = d.next;
+        }
+        q = q + 1;
+    }
+    ret res[opt[u64], refusal.Error].ok{found};
+}
+
+# replace the argument at position `index` of every edge of instruction `i` into block `to` by `v`
+fun pass_on(x: *Run, i: Instruction, to: Block, index: usize, v: Value) err[refusal.Error] {
+    var e: usize = 0;
+    for (e < body_of(x).instructions.data[i].edges.len) {
+        val b: *Body = body_of(x);
+        if (b.instructions.data[i].edges.data[e].block == to) {
+            val count:    usize                        = b.instructions.data[i].edges.data[e].arguments.len;
+            val res_room: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, count + 1);
+            if (sel res_room.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_room.err}}; }
+            var a: usize = 0;
+            for (a < count) {
+                res_room.ok[a] = b.instructions.data[i].edges.data[e].arguments.data[a];
+                a              = a + 1;
+            }
+            res_room.ok[index] = v;
+            val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, i, e::u32, to, Slice[Value]{data: res_room.ok, size: count}));
+            if (sel err_moved.err) { ret err_moved; }
+        }
+        e = e + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# the predecessors of block `k`, each instruction once, into `out`
+fun entering(x: *Run, k: Block, out: *vector.Vector[Instruction]) err[refusal.Error] {
+    val b: *Body = body_of(x);
+    var q: usize = 0;
+    for (q < b.blocks.data[k].predecessors.len) {
+        val t:    Instruction = b.blocks.data[k].predecessors.data[q].instruction;
+        var seen: bool        = false;
+        var j:    usize       = 0;
+        for (j < out.len) {
+            if (out.data[j] == t) { seen = true; }
+            j = j + 1;
+        }
+        if (!seen) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](out, t);
+            if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        }
+        q = q + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# reduce the products of one stepping parameter by one constant in its loop: a new header parameter holds the product,
+# and each product reads it. answers whether it took any
+fun reduce(x: *Run, sp: induction.Step) res[bool, refusal.Error] {
+    val head: Block = loops.loop(x.l, sp.loop).header;
+    val b:    *Body = body_of(x);
+    val ty:   Type  = b.values.data[sp.value].type;
+    val bits: u32   = integer_bits(x, ty);
+    if (head == 0 || bits == 0 || bits > 64 || b.values.data[sp.value].secret) { ret res[bool, refusal.Error].ok{false}; }
+    var found:    vector.Vector[Product]       = vector.init[Product](x.scratch);
+    val res_some: res[opt[u64], refusal.Error] = products(x, sp.loop, sp.value, ?found);
+    if (sel res_some.err)     { ret res[bool, refusal.Error].err{res_some.err}; }
+    if (sel res_some.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+    val k: u64 = res_some.ok.some;
+
+    # what each edge into the header passes the stepping parameter, every start public
+    var preds:   vector.Vector[Instruction] = vector.init[Instruction](x.scratch);
+    val err_pre: err[refusal.Error]         = entering(x, head, ?preds);
+    if (sel err_pre.err) { ret res[bool, refusal.Error].err{err_pre.err}; }
+    var j: usize = 0;
+    for (j < preds.len) {
+        if (!in_loop(x, sp.loop, preds.data[j])) {
+            val d: *InstructionData = ?b.instructions.data[preds.data[j]];
+            var e: usize            = 0;
+            for (e < d.edges.len) {
+                if (d.edges.data[e].block == head && b.values.data[d.edges.data[e].arguments.data[sp.index]].secret) { ret res[bool, refusal.Error].ok{false}; }
+                e = e + 1;
+            }
+        }
+        j = j + 1;
+    }
+
+    var st: Site = emit.init(x.c.m, x.f, b, x.scratch);
+    fin { emit.dnit(?st); }
+    val res_k:    res[Value, refusal.Error] = emit.word_constant(?st, ty, wrapped(k, bits));
+    val res_by:   res[Value, refusal.Error] = emit.word_constant(?st, ty, wrapped(sp.step::u64 * k, bits));
+    val res_zero: res[Value, refusal.Error] = emit.word_constant(?st, ty, 0);
+    if (sel res_k.err)    { ret res[bool, refusal.Error].err{res_k.err}; }
+    if (sel res_by.err)   { ret res[bool, refusal.Error].err{res_by.err}; }
+    if (sel res_zero.err) { ret res[bool, refusal.Error].err{res_zero.err}; }
+
+    # the new parameter, every edge passing zero until it passes what it should
+    val count:    usize                        = b.blocks.data[head].predecessors.len;
+    val res_room: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, count + 1);
+    if (sel res_room.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_room.err}}; }
+    j = 0;
+    for (j < count) {
+        res_room.ok[j] = res_zero.ok;
+        j              = j + 1;
+    }
+    val res_param: res[Value, module.Error] = body.add_parameter(x.c.m, x.f, head, Declaration{type: ty, secret: false}, Slice[Value]{data: res_room.ok, size: count});
+    if (sel res_param.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_param.err}}; }
+    val param: Value = res_param.ok;
+    val index: usize = body_of(x).blocks.data[head].parameters.len - 1;
+
+    # each edge from outside passes its start times the constant, each edge from inside the parameter plus the step
+    # times it
+    j = 0;
+    for (j < preds.len) {
+        val t: Instruction = preds.data[j];
+        if (in_loop(x, sp.loop, t)) {
+            emit.begin(?st, t);
+            val next:      Value              = emit.binary(?st, table.ADD, param, res_by.ok);
+            val err_built: err[refusal.Error] = emit.done(?st);
+            if (sel err_built.err) { ret res[bool, refusal.Error].err{err_built.err}; }
+            val err_passed: err[refusal.Error] = pass_on(x, t, head, index, next);
+            if (sel err_passed.err) { ret res[bool, refusal.Error].err{err_passed.err}; }
+        }
+        or {
+            var e: usize = 0;
+            for (e < body_of(x).instructions.data[t].edges.len) {
+                val dd: *InstructionData = ?body_of(x).instructions.data[t];
+                if (dd.edges.data[e].block == head) {
+                    val start:     Value    = dd.edges.data[e].arguments.data[sp.index];
+                    val opt_start: opt[i64] = constants.constant_of(x.c.m, body_of(x), start);
+                    var first:     Value    = 0;
+                    if (sel opt_start.some) {
+                        val res_first: res[Value, refusal.Error] = emit.word_constant(?st, ty, wrapped(opt_start.some::u64 * k, bits));
+                        if (sel res_first.err) { ret res[bool, refusal.Error].err{res_first.err}; }
+                        first = res_first.ok;
+                    }
+                    or {
+                        emit.begin(?st, t);
+                        first = emit.binary(?st, table.MUL, start, res_k.ok);
+                        val err_built: err[refusal.Error] = emit.done(?st);
+                        if (sel err_built.err) { ret res[bool, refusal.Error].err{err_built.err}; }
+                    }
+                    val err_passed: err[refusal.Error] = pass_on(x, t, head, index, first);
+                    if (sel err_passed.err) { ret res[bool, refusal.Error].err{err_passed.err}; }
+                }
+                e = e + 1;
+            }
+        }
+        j = j + 1;
+    }
+
+    # each product reads the parameter, plus the offset times the constant where it multiplied an offset parameter
+    j = 0;
+    for (j < found.len) {
+        val pr:     Product = found.data[j];
+        val result: Value   = body_of(x).instructions.data[pr.at].results.data[0];
+        var offset: Value   = param;
+        if (pr.offset != 0) {
+            val res_more: res[Value, refusal.Error] = emit.word_constant(?st, ty, wrapped(pr.offset * k, bits));
+            if (sel res_more.err) { ret res[bool, refusal.Error].err{res_more.err}; }
+            emit.begin(?st, pr.at);
+            if (sel pr.base.none) { emit.end(?st, pr.at); }
+            offset = emit.binary(?st, table.ADD, param, res_more.ok);
+        }
+        if (sel pr.base.some) {
+            emit.begin(?st, pr.at);
+            emit.end(?st, pr.at);
+            emit.binary(?st, table.PTR_ADD, pr.base.some, offset);
+        }
+        val err_built: err[refusal.Error] = emit.done(?st);
+        if (sel err_built.err) { ret res[bool, refusal.Error].err{err_built.err}; }
+        if (pr.offset == 0 && sel pr.base.none) {
+            val err_moved: err[refusal.Error] = edit(body.replace(x.c.m, x.f, result, param, Records.follow{}));
+            if (sel err_moved.err) { ret res[bool, refusal.Error].err{err_moved.err}; }
+            val err_gone: err[refusal.Error] = edit(body.erase(x.c.m, x.f, pr.at));
+            if (sel err_gone.err) { ret res[bool, refusal.Error].err{err_gone.err}; }
+        }
+        j = j + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# reduce the products of every stepping parameter of one function, one constant at a time, until none is left
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:            *Context                   = u.context;
+    val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+    if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
+    val res_inductions_of: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
+    if (sel res_inductions_of.err) { ret res[bool, refusal.Error].err{res_inductions_of.err}; }
+    val ind:      *Inductions          = res_inductions_of.ok;
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+    var x:       Run   = Run{c: c, f: u.f, l: res_loops_of.ok, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), scratch: ?scratch};
+    var changed: bool  = false;
+    var s:       usize = 0;
+    for (s < ind.steps.len) {
+        arena.reset(?ar);
+        val res_done: res[bool, refusal.Error] = reduce(?x, ind.steps.data[s]);
+        if (sel res_done.err) { ret res_done; }
+        if (res_done.ok) {
+            changed = true;
+            did(c, u.f, 1);
+        }
+        or { s = s + 1; }
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
