@@ -6,9 +6,16 @@
 # every operand is a location, and inserts the set's establishing
 # instructions before each instruction whose state differs from the one in
 # force, of the first of the set's forms that fits that state. the
-# state in force is unknown at a block's start and after a call, and an
+# state in force is unknown at the entry and after a call, and an
 # instruction masc's hooks say sets a state leaves that one in force, while
-# one whose state its operands decide leaves it unknown. a part of the
+# one whose state its operands decide leaves it unknown. a block starts in
+# the state every block that jumps to it ends in, unknown where two differ or
+# one ends in none (`entered`), so a loop whose state its body never changes
+# keeps it across its back edge. a block whose first instruction to need a
+# state needs one that some block jumping to it ends in, and the others do
+# not, has it established at the end of each other one that jumps only to it,
+# ahead of its jumps, so a loop's state is set once before the loop rather
+# than on every trip (`led`). a part of the
 # establishing instruction the set leaves to a scratch register takes an
 # allowed register the convention clobbers or the frame saves that holds no
 # value there. where none is free, an allowed register of the stack
@@ -34,6 +41,7 @@ use std.collections.vector;
 
 use mirl.base.fail.keep;
 use mirl.base.slice;
+use mirl.ir.cfg.graph;
 use mirl.ir.metadata;
 use mirl.ir.metadata.Metadata;
 use mirl.machine.alloc.live;
@@ -187,6 +195,8 @@ pub fun starved(e: Error) opt[allocator.Error] {
 # l:       the liveness of the framed function
 # spares:  the candidate scratch registers, by location, ascending
 # current: the state in force, none where it is unknown
+# start:   per block, the state in force at its start, none where it is unknown
+# lead:    per block, the state established at its end ahead of its jumps, none for none
 rec Writer {
     r:       *Request;
     src:     *Framed;
@@ -194,6 +204,8 @@ rec Writer {
     l:       *Live;
     spares:  vector.Vector[u32];
     current: opt[vstate.State];
+    start:   vector.Vector[opt[vstate.State]];
+    lead:    vector.Vector[opt[vstate.State]];
 }
 
 fun alloc_err(e: allocator.Error) err[Error] {
@@ -476,6 +488,170 @@ fun instruction_of(w: *Writer, b: Block, at: Instruction) err[Error] {
     ret err[Error].ok{};
 }
 
+# the position in a block's instructions where its jumps start: the first of the run of instructions that transfer
+# control it ends in, its length where it ends in none
+fun jumps_from(w: *Writer, list: Slice[Instruction]) usize {
+    val file: *rf.File = function.file(?w.src.function);
+    var k:    usize    = list.size;
+    for (k > 0) {
+        val control: query.Answer[effect.Control] = instruction.transfer(file, function.data(?w.src.function, list.data[k - 1]));
+        if (!(sel control.decided))                                                             { ret k; }
+        if (control.decided.transfer == effect.NONE || control.decided.transfer == effect.CALL) { ret k; }
+        k = k - 1;
+    }
+    ret k;
+}
+
+# the state block `b` leads with established before instruction `at`, the first of its jumps, where another is in force
+fun led(w: *Writer, b: Block, at: Instruction) err[Error] {
+    val opt_lead: opt[vstate.State] = w.lead.data[b::usize];
+    if (sel opt_lead.none)                { ret err[Error].ok{}; }
+    if (vstate.same(w.current, opt_lead)) { ret err[Error].ok{}; }
+    ret establish(w, b, at, function.data(?w.src.function, at), opt_lead.some);
+}
+
+# the state in force at the end of block `b` entered in state `in`, its lead established ahead of its jumps
+fun leaves(w: *Writer, b: Block, in: opt[vstate.State]) opt[vstate.State] {
+    val f:    *Function          = ?w.src.function;
+    val list: Slice[Instruction] = function.instructions(f, b);
+    val tail: usize              = jumps_from(w, list);
+    val lead: opt[vstate.State]  = w.lead.data[b::usize];
+    w.current = in;
+    var k: usize = 0;
+    for (k < list.size) {
+        if (k == tail && sel lead.some) { w.current = lead; }
+        val d: *InstructionData = function.data(f, list.data[k]);
+        if (sel d.state.some) { w.current = d.state; }
+        after(w, d);
+        k = k + 1;
+    }
+    ret w.current;
+}
+
+# the state the first instruction of block `b` that needs one needs, where no instruction before it changes the state
+# in force, none where none does
+fun wants(w: *Writer, b: Block) opt[vstate.State] {
+    val f:    *Function          = ?w.src.function;
+    val list: Slice[Instruction] = function.instructions(f, b);
+    val mark: opt[vstate.State]  = opt[vstate.State].some{vstate.State{}};
+    var k:    usize              = 0;
+    for (k < list.size) {
+        val d: *InstructionData = function.data(f, list.data[k]);
+        if (sel d.state.some) { ret d.state; }
+        # one that changes the state in force sets one where none is known, or leaves another than it is given
+        w.current = vstate.NONE;
+        after(w, d);
+        val from_none: opt[vstate.State] = w.current;
+        if (sel from_none.some) { ret vstate.NONE; }
+        w.current = mark;
+        after(w, d);
+        if (!vstate.same(w.current, mark)) { ret vstate.NONE; }
+        k = k + 1;
+    }
+    ret vstate.NONE;
+}
+
+# the state each block starts in (`start`), every block that jumps to it ending in it, solved over the graph of the
+# function's blocks from the entry's unknown state, a block none of whose predecessors is yet solved standing for any
+# state. then the blocks each block leads with (`lead`): where block `b`'s first need wants a state it does not start
+# in, some predecessor ends in it, and every other jumps only to `b`, those others establish it at their end, and the
+# states are solved again, until no block leads with more
+fun entered(w: *Writer, a: *allocator.Allocator) err[Error] {
+    val f:         *Function                         = ?w.src.function;
+    val n:         usize                             = f.blocks.len;
+    val res_graph: res[graph.Graph, allocator.Error] = function.graph_of(f);
+    if (sel res_graph.err) { ret alloc_err(res_graph.err); }
+    var g: graph.Graph = res_graph.ok;
+    fin { graph.dnit(?g); }
+    var ends: vector.Vector[opt[vstate.State]] = vector.init[opt[vstate.State]](a);
+    var seen: vector.Vector[bool]              = vector.init[bool](a);
+    fin {
+        vector.dnit[opt[vstate.State]](?ends);
+        vector.dnit[bool](?seen);
+    }
+    val err_ends: err[allocator.Error] = slice.fill[opt[vstate.State]](?ends, n, vstate.NONE);
+    if (sel err_ends.err) { ret alloc_err(err_ends.err); }
+    val err_seen: err[allocator.Error] = slice.fill[bool](?seen, n, false);
+    if (sel err_seen.err) { ret alloc_err(err_seen.err); }
+    val err_start: err[allocator.Error] = slice.fill[opt[vstate.State]](?w.start, n, vstate.NONE);
+    if (sel err_start.err) { ret alloc_err(err_start.err); }
+    val err_lead: err[allocator.Error] = slice.fill[opt[vstate.State]](?w.lead, n, vstate.NONE);
+    if (sel err_lead.err) { ret alloc_err(err_lead.err); }
+    var more: bool = true;
+    for (more) {
+        solve(w, ?g, ?ends, ?seen);
+        more = false;
+        var b: usize = 0;
+        for (b < n) {
+            if (lead_into(w, ?g, ?ends, b::u32)) { more = true; }
+            b = b + 1;
+        }
+    }
+    ret err[Error].ok{};
+}
+
+# the start and end state of every block, solved until none changes
+fun solve(w: *Writer, g: *graph.Graph, ends: *vector.Vector[opt[vstate.State]], seen: *vector.Vector[bool]) {
+    val n:       usize = ends.len;
+    var changed: bool  = true;
+    for (changed) {
+        changed = false;
+        var b: usize = 0;
+        for (b < n) {
+            var in:    opt[vstate.State] = vstate.NONE;
+            var known: bool              = b::u32 == graph.entry(g);
+            if (!known) {
+                val preds: Slice[u32] = graph.predecessors(g, b::u32);
+                var first: bool       = true;
+                var k:     usize      = 0;
+                for (k < preds.size) {
+                    val p: usize = preds.data[k]::usize;
+                    k = k + 1;
+                    if (!seen.data[p])                  { cnt; }
+                    if (first)                          { in = ends.data[p]; }
+                    or (!vstate.same(in, ends.data[p])) { in = vstate.NONE; }
+                    first = false;
+                }
+                known = !first;
+            }
+            if (known) {
+                val out: opt[vstate.State] = leaves(w, b::u32, in);
+                if (!seen.data[b] || !vstate.same(out, ends.data[b]) || !vstate.same(in, w.start.data[b])) { changed = true; }
+                seen.data[b]    = true;
+                ends.data[b]    = out;
+                w.start.data[b] = in;
+            }
+            b = b + 1;
+        }
+    }
+}
+
+# whether the predecessors of block `b` that do not end in the state its first need wants now lead with it: some
+# predecessor ends in it, `b` does not start in it, and each that does not jumps to `b` alone
+fun lead_into(w: *Writer, g: *graph.Graph, ends: *vector.Vector[opt[vstate.State]], b: u32) bool {
+    val want: opt[vstate.State] = wants(w, b);
+    if (sel want.none)                             { ret false; }
+    if (vstate.same(w.start.data[b::usize], want)) { ret false; }
+    if (b == graph.entry(g))                       { ret false; }
+    val preds:  Slice[u32] = graph.predecessors(g, b);
+    var agrees: bool       = false;
+    var k:      usize      = 0;
+    for (k < preds.size) {
+        val p: u32 = preds.data[k];
+        k = k + 1;
+        if (vstate.same(ends.data[p::usize], want)) { agrees = true; }
+        or (graph.successors(g, p).size != 1)       { ret false; }
+    }
+    if (!agrees) { ret false; }
+    k = 0;
+    for (k < preds.size) {
+        val p: u32 = preds.data[k];
+        k = k + 1;
+        if (!vstate.same(ends.data[p::usize], want)) { w.lead.data[p::usize] = want; }
+    }
+    ret true;
+}
+
 # the framed function's virtuals, slots and blocks copied into the one
 # written and its instructions written with the establishing ones they need,
 # recording per source instruction where its written ones start in `first`
@@ -504,12 +680,17 @@ fun write(w: *Writer, first: *vector.Vector[u32], made: *vector.Vector[u32], ori
     for (i < f.blocks.len) {
         val b:    Block              = (i::u32);
         val list: Slice[Instruction] = function.instructions(f, b);
-        w.current = vstate.NONE;
+        val tail: usize              = jumps_from(w, list);
+        w.current = w.start.data[i];
         var k: usize = 0;
         for (k < list.size) {
-            val at:       Instruction = list.data[k];
-            val from:     usize       = w.out.instructions.len;
-            val err_done: err[Error]  = instruction_of(w, b, at);
+            val at:   Instruction = list.data[k];
+            val from: usize       = w.out.instructions.len;
+            if (k == tail) {
+                val err_led: err[Error] = led(w, b, at);
+                if (sel err_led.err) { ret err_led; }
+            }
+            val err_done: err[Error] = instruction_of(w, b, at);
             if (sel err_done.err) { ret err_done; }
             first.data[at] = from::u32;
             made.data[at]  = (w.out.instructions.len - from)::u32;
@@ -537,6 +718,8 @@ fun per_instruction(v: *vector.Vector[u32], n: usize) err[Error] {
 fun configured(a: *allocator.Allocator, w: *Writer, out: *Framed) err[Error] {
     val err_ready: err[Error] = candidates(w, a);
     if (sel err_ready.err) { ret err_ready; }
+    val err_entered: err[Error] = entered(w, a);
+    if (sel err_entered.err) { ret err_entered; }
     var first: vector.Vector[u32] = vector.init[u32](a);
     var made:  vector.Vector[u32] = vector.init[u32](a);
     fin {
@@ -586,8 +769,12 @@ pub fun configure(a: *allocator.Allocator, x: *Framed, r: *Request) err[Error] {
     var l: Live = res_computed.ok;
     fin { live.dnit(?l); }
     var out: Framed = Framed{function: function.init(a, x.function.set, x.function.checked), layout: x.layout, facts: vector.init[Fact](a), origins: vector.init[u32](a)};
-    var w:   Writer = Writer{r: r, src: x, out: ?out.function, l: ?l, spares: vector.init[u32](a), current: vstate.NONE};
-    fin { vector.dnit[u32](?w.spares); }
+    var w:   Writer = Writer{r: r, src: x, out: ?out.function, l: ?l, spares: vector.init[u32](a), current: vstate.NONE, start: vector.init[opt[vstate.State]](a), lead: vector.init[opt[vstate.State]](a)};
+    fin {
+        vector.dnit[u32](?w.spares);
+        vector.dnit[opt[vstate.State]](?w.start);
+        vector.dnit[opt[vstate.State]](?w.lead);
+    }
     val err_done: err[Error] = configured(a, ?w, ?out);
     if (sel err_done.err) {
         function.dnit(?out.function);
