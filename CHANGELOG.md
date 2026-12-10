@@ -9,6 +9,31 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-10
+
+### Added
+
+- Identical code folding support: every object states address significance. Each symbol is marked significant except section symbols and functions that are only ever called directly. Functions run at start-up, named by inline assembly, or paired by an arm64ec bridge stay significant. The `entered` analysis records functions whose address is taken as a value, so a linker folds called-only functions on every format (#231).
+- Indirect branch landings under BTI and IBT. A `landing` record names the jumps, entries and guards, `entered` finds what an indirect branch may reach, and the object states the GNU property through masc (#415).
+- `rotl` and `rotr` opcodes, recognised from shift-or pairs where the target rotates natively (#756).
+- A frame slot as an address base, so an indexed access to a local is one address form on x86 (`[rsp + rax - 72]`), falling back to a separate address when the offset doesn't fit. aarch64 and riscv have no such form and don't opt in (#750).
+- Widening sums and counts vectorise: the `ext.low`, `ext.high` and `ext.sum` forms, staged extension through halves, and unsigned compares from signed ones with flipped sign bits. Forms per target are `psadbw` and `punpck` on x86, `uaddlp` and `ushll` on aarch64, `vzext` on riscv V, and `extadd_pairwise` on wasm (#755).
+- Counted loops are pair-unrolled, and the new `strength` pass reduces stride products (#757).
+- The `narrow-globals` pass carries a narrow module value read through memory at 32 bits on vulkan-spirv without Int8 or Int16. The new error `exposed` names a narrow value the target can't carry (#753).
+- The corpus validates every SPIR-V object and module it writes with spirv-val (#971).
+
+### Changed
+
+- mirl builds on mink 0.7.0 and masc 0.5.0. A consumer pinning mirl pins those with it.
+- Constants are shared within a function and rematerialised rather than spilled. Register copies are pseudo-instructions. `Arithmetic.swap` swaps narrow integers natively on riscv (#758, #962).
+- A physical pointer step stays in pointer form (#930).
+
+### Fixed
+
+- A SPIR-V resource variable without a descriptor set and binding is refused (`Rule.unbound`), where it reached the module unbound (#972).
+- On x86-64 a displacement in [2^31, 2^32) was accepted by selection and refused by masc. The address check now takes the target's address width (#750).
+- Under AVX a 16-byte rule copying into an xmm scratch failed with "the set states no move for a pair" (#755).
+
 ## [0.12.0] - 2026-12-10
 
 ### Added
