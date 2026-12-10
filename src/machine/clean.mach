@@ -1,0 +1,480 @@
+# the insertion of the instruction that cleans a register state the convention wants clean at calls and returns
+#
+# a set's cleaning (`isa.Cleaning`) names a state of its register file that an
+# instruction naming a register of some classes leaves dirty and one row makes
+# clean, as x86's upper halves of the ymm registers and vzeroupper. the state
+# is clean at the function's entry and after a call, since the convention
+# wants every callee to leave it so, and dirty after an instruction naming a
+# register of the classes or an inline block, whose registers nothing here
+# reads. a block starts dirty where any block before it may end dirty. the
+# cleaning row is written before a call, a return, a jump out of the
+# function and an instruction of a row the cleaning calls slow, wherever the
+# state may be dirty there, so no callee, caller or slow instruction runs
+# beside a dirty state. it is not written where it would clear a value: before
+# an exit that reads a register of the classes, as a call passing or a return
+# giving a vector in one, or before a slow instruction while a register sharing
+# storage with one of the classes holds a value into or across it. the row is
+# written only where the build admits it, so a build without the extension
+# that dirties the state writes none. this runs after encoding, the last stage
+# that changes a row, and before layout. every other instruction is copied,
+# and the call frame facts and origins follow the instructions they name.
+#
+# nothing here names a set: the classes, the row and what is slow are the
+# set's cleaning, read as data.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.base.fail.keep;
+use mirl.base.slice;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.graph.Graph;
+use mirl.ir.metadata;
+use mirl.ir.metadata.Metadata;
+use mirl.machine.alloc.live;
+use mirl.machine.alloc.live.Live;
+use mirl.machine.alloc.live.Segment;
+use mirl.machine.alloc.location;
+use mirl.machine.alloc.location.Locations;
+use mirl.machine.class;
+use mirl.machine.class.Physical;
+use mirl.machine.frame.record;
+use mirl.machine.frame.record.Fact;
+use mirl.machine.frame.record.Framed;
+use mirl.machine.function;
+use mirl.machine.function.Function;
+use mirl.machine.instruction;
+use mirl.machine.instruction.InstructionData;
+use mirl.machine.instruction.Opcode;
+use mirl.machine.isa.Cleaning;
+use mirl.machine.operand;
+use mirl.machine.operand.Block;
+use mirl.machine.operand.Instruction;
+use mirl.machine.operand.Operand;
+use mirl.machine.operand.Register;
+use mirl.machine.operand.Slot;
+use mirl.machine.operand.Virtual;
+use mirl.machine.vstate;
+
+use masc.core.effect;
+use masc.core.query;
+use rf:         masc.core.register;
+use core_state: masc.core.state;
+
+# the most classes a cleaning names
+val MOST_CLASSES: usize = 4;
+
+# what the insertion reads beside the framed function
+# ---
+# at:       the locations of the target
+# context:  the build's context, which admits the cleaning row
+# cleaning: the set's cleaning, nil for a set with none
+pub rec Request {
+    at:       *Locations;
+    context:  *core_state.Context;
+    cleaning: *Cleaning;
+}
+
+# why a function's state was not cleaned
+# ---
+# alloc:   the allocator refused storage
+# live:    the liveness of the framed function was refused
+# made:    the function's maker refused an instruction or a block
+# classes: the cleaning names more classes than the stage holds, or one of no row of the register file
+pub tag Error: u8 {
+    alloc: allocator.Error;
+    live:  live.Error;
+    made:  function.Error;
+    classes;
+}
+
+# the allocator's refusal `e` stands for, its own or a step's it carries, none for any other
+pub fun starved(e: Error) opt[allocator.Error] {
+    if (sel e.alloc) { ret opt[allocator.Error].some{e.alloc}; }
+    if (sel e.live)  { ret live.starved(e.live); }
+    if (sel e.made)  { ret function.starved(e.made); }
+    ret opt[allocator.Error].none{};
+}
+
+# what one function's insertion works with
+# ---
+# r:       the request
+# src:     the framed function
+# classes: the class rows of the cleaning's classes
+# count:   how many there are
+# l:       the liveness of the framed function, computed at its first slow instruction while dirty
+# lived:   whether `l` is computed
+rec Writer {
+    r:       *Request;
+    src:     *Framed;
+    classes: [MOST_CLASSES]u16;
+    count:   usize;
+    l:       Live;
+    lived:   bool;
+}
+
+fun alloc_err(e: allocator.Error) err[Error] {
+    ret err[Error].err{Error.alloc{e}};
+}
+
+fun made_err(e: function.Error) err[Error] {
+    ret err[Error].err{Error.made{e}};
+}
+
+# whether register `r` is of one of the cleaning's classes
+fun dirtying(w: *Writer, r: rf.Id) bool {
+    val k: u16   = rf.class_of(r);
+    var i: usize = 0;
+    for (i < w.count) {
+        if (w.classes[i] == k) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# whether an operand names a register of one of the cleaning's classes
+fun names_dirtying(w: *Writer, o: Operand) bool {
+    var names: [operand.MOST_NAMED]Register;
+    val n:     u32 = operand.named(o, ?names[0]);
+    var i:     u32 = 0;
+    for (i < n) {
+        val r: Register = names[i];
+        if (sel r.physical) {
+            val p: Physical = r.physical;
+            if (sel p.register) {
+                if (dirtying(w, p.register)) { ret true; }
+            }
+        }
+        i = i + 1;
+    }
+    if (sel o.physical) {
+        val p: Physical = o.physical;
+        if (sel p.register) { ret dirtying(w, p.register); }
+    }
+    ret false;
+}
+
+# whether an instruction names a register of one of the cleaning's classes at an operand, or reads one implicitly
+# where `reads`, else reads or writes one
+fun touches(w: *Writer, d: *InstructionData, reads: bool) bool {
+    var k: usize = 0;
+    for (k < d.operands.size) {
+        if (names_dirtying(w, d.operands.data[k])) { ret true; }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < d.implicit.size) {
+        val im: instruction.Implicit = d.implicit.data[k];
+        val p:  Physical             = im.location;
+        if (!(reads && im.write)) {
+            if (sel p.register) {
+                if (dirtying(w, p.register)) { ret true; }
+            }
+        }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# what an instruction is to the state
+# ---
+# exit:  it calls, returns or jumps out of the function, which wants the state clean
+# call:  it calls, after which the state is clean
+# slow:  its row runs slowly while the state is dirty
+# dirty: it leaves the state dirty
+rec Kind {
+    exit:  bool;
+    call:  bool;
+    slow:  bool;
+    dirty: bool;
+}
+
+# whether an instruction jumps out of the function, as a tail call does: a jump that names no block of it
+fun leaves(d: *InstructionData) bool {
+    var k: usize = 0;
+    for (k < d.operands.size) {
+        if (sel d.operands.data[k].block) { ret false; }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# what instruction `d` is to the state
+fun kind_of(w: *Writer, d: *InstructionData) Kind {
+    var out: Kind   = Kind{exit: false, call: false, slow: false, dirty: false};
+    val op:  Opcode = d.opcode;
+    if (sel op.inline) {
+        out.dirty = true;
+        ret out;
+    }
+    val control: query.Answer[effect.Control] = instruction.transfer(function.file(?w.src.function), d);
+    if (sel control.decided) {
+        val t: effect.Transfer = control.decided.transfer;
+        out.call = t == effect.CALL;
+        out.exit = t == effect.CALL || t == effect.RETURN || (t == effect.JUMP && leaves(d));
+    }
+    or              { out.dirty = true; }
+    if (sel op.row) { out.slow = w.r.cleaning.slow(op.row); }
+    out.dirty = out.dirty || touches(w, d, false);
+    ret out;
+}
+
+# whether a register sharing storage with one of the cleaning's classes holds a value into or across instruction `at`
+fun held_at(w: *Writer, a: *allocator.Allocator, at: Instruction) res[bool, Error] {
+    if (!w.lived) {
+        val res_computed: res[Live, live.Error] = live.compute(a, ?w.src.function, w.r.context, w.r.at, live.unclobbered());
+        if (sel res_computed.err) { ret res[bool, Error].err{Error.live{res_computed.err}}; }
+        w.l     = res_computed.ok;
+        w.lived = true;
+    }
+    val opt_slot: opt[u32] = live.use_slot(?w.l, at);
+    if (sel opt_slot.none) { ret res[bool, Error].ok{true}; }
+    var span: [1]Segment = [1]Segment{Segment{from: opt_slot.some, to: opt_slot.some + 1}};
+    val file: *rf.File   = w.r.at.file;
+    var i:    u32        = 0;
+    for (i < file.register_count) {
+        val id: rf.Id = rf.id_of(?file.registers[i]);
+        if (dirtying(w, id)) {
+            val res_locate: res[u32, location.Unlocated] = location.locate(w.r.at, Physical.register{id});
+            if (sel res_locate.ok) {
+                val opt_blocked: opt[u32] = live.blocked_over(?w.l, w.r.at, res_locate.ok, Slice[Segment]{data: ?span[0], size: 1}, Slice[u32]{data: nil, size: 0});
+                if (sel opt_blocked.some) { ret res[bool, Error].ok{true}; }
+            }
+        }
+        i = i + 1;
+    }
+    ret res[bool, Error].ok{false};
+}
+
+# whether the cleaning row goes before instruction `at` of data `d` and kind `k` while the state is `dirty`
+fun cleans(w: *Writer, a: *allocator.Allocator, at: Instruction, d: *InstructionData, k: Kind, dirty: bool) res[bool, Error] {
+    if (!dirty)  { ret res[bool, Error].ok{false}; }
+    if (k.exit)  { ret res[bool, Error].ok{!touches(w, d, true)}; }
+    if (!k.slow) { ret res[bool, Error].ok{false}; }
+    val res_held: res[bool, Error] = held_at(w, a, at);
+    if (sel res_held.err) { ret res_held; }
+    ret res[bool, Error].ok{!res_held.ok};
+}
+
+# the state after instruction `d` of kind `k`, `dirty` before it and cleaned before it where `cleaned`
+fun after(k: Kind, dirty: bool, cleaned: bool) bool {
+    if (k.call)  { ret false; }
+    if (k.dirty) { ret true; }
+    ret dirty && !cleaned;
+}
+
+# the state at the end of block `b` starting `dirty`
+fun ended(w: *Writer, a: *allocator.Allocator, b: Block, start: bool) res[bool, Error] {
+    val f:     *Function          = ?w.src.function;
+    val list:  Slice[Instruction] = function.instructions(f, b);
+    var dirty: bool               = start;
+    var i:     usize              = 0;
+    for (i < list.size) {
+        val d:         *InstructionData = function.data(f, list.data[i]);
+        val k:         Kind             = kind_of(w, d);
+        val res_clean: res[bool, Error] = cleans(w, a, list.data[i], d, k, dirty);
+        if (sel res_clean.err) { ret res_clean; }
+        dirty = after(k, dirty, res_clean.ok);
+        i     = i + 1;
+    }
+    ret res[bool, Error].ok{dirty};
+}
+
+# whether each block may start dirty, in `starts`: none at the entry, and a block after one that may end dirty
+fun flow(w: *Writer, a: *allocator.Allocator, g: *Graph, starts: *vector.Vector[bool]) err[Error] {
+    val err_filled: err[allocator.Error] = slice.fill[bool](starts, w.src.function.blocks.len, false);
+    if (sel err_filled.err) { ret alloc_err(err_filled.err); }
+    var changed: bool = true;
+    for (changed) {
+        changed = false;
+        var b: u32 = 0;
+        for (b < g.count) {
+            val res_ended: res[bool, Error] = ended(w, a, b::Block, starts.data[b]);
+            if (sel res_ended.err) { ret err[Error].err{res_ended.err}; }
+            if (res_ended.ok) {
+                val next: Slice[u32] = graph.successors(g, b);
+                var s:    usize      = 0;
+                for (s < next.size) {
+                    if (!starts.data[next.data[s]] && next.data[s] != graph.entry(g)) {
+                        starts.data[next.data[s]] = true;
+                        changed                   = true;
+                    }
+                    s = s + 1;
+                }
+            }
+            b = b + 1;
+        }
+    }
+    ret err[Error].ok{};
+}
+
+# the metadata of the cleaning row written before an instruction, its source position that instruction's
+fun made_for(md: Metadata) Metadata {
+    ret Metadata{location: md.location, site: md.site, flags: metadata.NO_FLAGS, secret: false, bindings: metadata.UNBOUND};
+}
+
+# the framed function's virtuals, slots and blocks copied into `out` and its instructions written with the cleaning
+# row before each that needs it, recording per source instruction where its written ones start in `first` and how
+# many there are in `made`, and an origin per written instruction
+fun write(w: *Writer, a: *allocator.Allocator, starts: Slice[bool], out: *Function, first: *vector.Vector[u32], made: *vector.Vector[u32], origins: *vector.Vector[u32]) err[Error] {
+    val f: *Function = ?w.src.function;
+    var i: usize     = 0;
+    for (i < f.virtuals.len) {
+        val res_virtual: res[Virtual, function.Error] = function.virtual(out, f.virtuals.data[i], f.secret.data[i], f.widths.data[i]);
+        if (sel res_virtual.err) { ret made_err(res_virtual.err); }
+        i = i + 1;
+    }
+    i = 0;
+    for (i < f.slots.len) {
+        val res_slot: res[Slot, function.Error] = function.slot(out, f.slots.data[i]);
+        if (sel res_slot.err) { ret made_err(res_slot.err); }
+        i = i + 1;
+    }
+    i = 0;
+    for (i < f.blocks.len) {
+        val res_block: res[Block, function.Error] = function.block(out);
+        if (sel res_block.err) { ret made_err(res_block.err); }
+        i = i + 1;
+    }
+    i = 0;
+    for (i < f.blocks.len) {
+        val b:     Block              = (i::u32);
+        val list:  Slice[Instruction] = function.instructions(f, b);
+        var dirty: bool               = starts.data[i];
+        var k:     usize              = 0;
+        for (k < list.size) {
+            val at:        Instruction      = list.data[k];
+            val d:         *InstructionData = function.data(f, at);
+            val kind:      Kind             = kind_of(w, d);
+            val from:      usize            = out.instructions.len;
+            val res_clean: res[bool, Error] = cleans(w, a, at, d, kind, dirty);
+            if (sel res_clean.err) { ret err[Error].err{res_clean.err}; }
+            if (res_clean.ok) {
+                val res_made: res[Instruction, function.Error] = function.append(out, b, Opcode.row{w.r.cleaning.clean}, Slice[Operand]{data: nil, size: 0}, made_for(d.metadata), false, vstate.NONE);
+                if (sel res_made.err) { ret made_err(res_made.err); }
+            }
+            val res_carried: res[Instruction, function.Error] = function.carry(out, b, d, d.operands);
+            if (sel res_carried.err) { ret made_err(res_carried.err); }
+            dirty          = after(kind, dirty, res_clean.ok);
+            first.data[at] = from::u32;
+            made.data[at]  = (out.instructions.len - from)::u32;
+            var o: usize = from;
+            for (o < out.instructions.len) {
+                val res_pushed: res[usize, allocator.Error] = vector.push[u32](origins, w.src.origins.data[at]);
+                if (sel res_pushed.err) { ret alloc_err(res_pushed.err); }
+                o = o + 1;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    ret err[Error].ok{};
+}
+
+# whether a function names a register of one of the cleaning's classes anywhere, or holds an inline block
+fun dirties(w: *Writer) bool {
+    val f: *Function = ?w.src.function;
+    var b: usize     = 0;
+    for (b < f.blocks.len) {
+        val list: Slice[Instruction] = function.instructions(f, b::Block);
+        var k:    usize              = 0;
+        for (k < list.size) {
+            val d:  *InstructionData = function.data(f, list.data[k]);
+            val op: Opcode           = d.opcode;
+            if (sel op.inline || touches(w, d, false)) { ret true; }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    ret false;
+}
+
+fun per_instruction(v: *vector.Vector[u32], n: usize) err[Error] {
+    val err_filled: err[allocator.Error] = slice.fill[u32](v, n, 0);
+    if (sel err_filled.err) { ret alloc_err(err_filled.err); }
+    ret err[Error].ok{};
+}
+
+# the written framed function in `out`, its facts following the instructions they name and the source function's
+# written state carried over
+fun cleaned(w: *Writer, a: *allocator.Allocator, out: *Framed) err[Error] {
+    val res_graph: res[Graph, allocator.Error] = function.graph_of(?w.src.function);
+    if (sel res_graph.err) { ret alloc_err(res_graph.err); }
+    var g: Graph = res_graph.ok;
+    fin { graph.dnit(?g); }
+    var starts: vector.Vector[bool] = vector.init[bool](a);
+    var first:  vector.Vector[u32]  = vector.init[u32](a);
+    var made:   vector.Vector[u32]  = vector.init[u32](a);
+    fin {
+        vector.dnit[bool](?starts);
+        vector.dnit[u32](?first);
+        vector.dnit[u32](?made);
+    }
+    val err_flowed: err[Error] = flow(w, a, ?g, ?starts);
+    if (sel err_flowed.err) { ret err_flowed; }
+    val count:      usize      = w.src.function.instructions.len;
+    val err_starts: err[Error] = per_instruction(?first, count);
+    if (sel err_starts.err) { ret err_starts; }
+    val err_counts: err[Error] = per_instruction(?made, count);
+    if (sel err_counts.err) { ret err_counts; }
+    val err_written: err[Error] = write(w, a, Slice[bool]{data: starts.data, size: starts.len}, ?out.function, ?first, ?made, ?out.origins);
+    if (sel err_written.err) { ret err_written; }
+    val err_followed: err[allocator.Error] = record.follow(?w.src.facts, Slice[u32]{data: first.data, size: first.len}, Slice[u32]{data: made.data, size: made.len}, ?out.facts);
+    if (sel err_followed.err) { ret alloc_err(err_followed.err); }
+    val err_carried: err[allocator.Error] = function.carry_written(?out.function, ?w.src.function, Slice[u32]{data: first.data, size: first.len}, Slice[u32]{data: made.data, size: made.len});
+    if (sel err_carried.err) { ret alloc_err(err_carried.err); }
+    val err_inherited: err[allocator.Error] = function.inherit(?out.function, ?w.src.function);
+    if (sel err_inherited.err) { ret alloc_err(err_inherited.err); }
+    ret err[Error].ok{};
+}
+
+# insert the cleaning row of a set's cleaning before each call, return, jump out and slow instruction of a framed
+# function where the state may be dirty
+# ---
+# a:   the allocator the written function takes
+# x:   the framed function, every operand a location or a slot, replaced by the one written when the row is written
+#      somewhere and unchanged when none is or a cleaning is refused
+# r:   what the insertion reads beside it
+# ret: ok, or why the state was not cleaned
+pub fun clean(a: *allocator.Allocator, x: *Framed, r: *Request) err[Error] {
+    if (r.cleaning == nil || !core_state.admits(r.context, r.cleaning.clean.requires)) { ret err[Error].ok{}; }
+    var w: Writer = Writer{r: r, src: x, count: 0, l: live.init(a), lived: false};
+    fin { live.dnit(?w.l); }
+    val file: *rf.File = r.at.file;
+    if (r.cleaning.dirty.size > MOST_CLASSES) { ret err[Error].err{Error.classes{}}; }
+    var i: usize = 0;
+    for (i < r.cleaning.dirty.size) {
+        val opt_class: opt[class.Class] = class.handled(file, r.cleaning.dirty.data[i]);
+        if (sel opt_class.none) { ret err[Error].err{Error.classes{}}; }
+        val k: class.Class = opt_class.some;
+        if (!(sel k.hardware)) { ret err[Error].err{Error.classes{}}; }
+        w.classes[i] = k.hardware.index;
+        i            = i + 1;
+    }
+    w.count = r.cleaning.dirty.size;
+    if (!dirties(?w)) { ret err[Error].ok{}; }
+    var out:      Framed     = Framed{function: function.init(a, x.function.set, x.function.checked), layout: x.layout, facts: vector.init[Fact](a), origins: vector.init[u32](a)};
+    val err_done: err[Error] = cleaned(?w, a, ?out);
+    if (sel err_done.err) {
+        function.dnit(?out.function);
+        vector.dnit[Fact](?out.facts);
+        vector.dnit[u32](?out.origins);
+        ret err_done;
+    }
+    var err_failed: err[allocator.Error] = function.dnit(?x.function);
+    keep(?err_failed, vector.dnit[Fact](?x.facts));
+    keep(?err_failed, vector.dnit[u32](?x.origins));
+    x.function = out.function;
+    x.facts    = out.facts;
+    x.origins  = out.origins;
+    ret err[Error].ok{};
+}
