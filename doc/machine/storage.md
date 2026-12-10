@@ -61,7 +61,7 @@ A call leaves undefined what the convention row it runs under states for its cal
 ## Limits
 
 - A view is total or none: a class some registers of which lie in another and some do not is no view.
-- A value of a never-spilled class is refused where it would spill, and is never remade by its producer. Remaking needs the allocator to re-emit an instruction of the input at a later position.
+- A value of a never-spilled class is refused where it would spill, even a constant the allocator could make again by its instruction (doc/machine/frame.md).
 - The configure step reads the state in force within a block only. A block always starts with the state unknown, so a loop of vector instructions establishes its state again in every iteration.
 - A literal prints in the machine text as `bytes(...)`.
 - No rule source makes a list or a literal yet. A member whose selection emits one builds that source. An address is built by `Source.address` (see select.md) and, in a loop, by a step's `address` source.
