@@ -59,7 +59,8 @@ puts the library's version statement, `mirl "<mirl --version>";`, before a file 
 `python3 test/run.py` is that harness: once mirl is built (`mach build . -a cli`) it
 compiles every file unoptimised and optimised with `--verify`, for its own target or for
 each target a `# targets:` line under its target statement names, and fails on any
-refusal.
+refusal. Every SPIR-V module it writes must pass `spirv-val`, so a run that compiles a
+file for SPIR-V needs spirv-tools installed and refuses to start without it.
 
 
 ## Branching

@@ -19,14 +19,127 @@
 # an `# emits:` line names mnemonics the listing of every compile of the file holds, and a
 # `# never:` line mnemonics none holds, as a case the selection must or must not take on the
 # targets the file compiles for.
+# every SPIR-V module a compile writes passes spirv-val. an object declares Linkage, which no
+# consumer takes, so it is held to the universal rules of the version it declares, and a finished
+# module to its target's environment with the facts that environment holds and the file's
+# `--fact` flags state. an object that states an entry point is also built as the finished
+# module, with the same flags, which must compile and pass. a refused compile writes no module. spirv-val comes from spirv-tools,
+# which a run that compiles a file for SPIR-V needs.
 # exit 0: nothing failed.
-import argparse, concurrent.futures, os, re, subprocess, sys
+import argparse, concurrent.futures, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 # the two states of a build, as `mirl compile` spells them
 STATES = (('off', ['--no-optimize']), ('on', ['--optimize']))
+
+# the spirv-val flag each fact a vulkan consumer states turns on, as mink's catalog names the
+# facts, None for one spirv-val takes from the environment alone
+FACT_FLAGS = {
+    'relaxed block layout': '--relax-block-layout',
+    'uniformBufferStandardLayout': '--uniform-buffer-standard-layout',
+    'shaderZeroInitializeWorkgroupMemory': None,
+    'maintenance4': '--allow-localsizeid',
+    'scalarBlockLayout': '--scalar-block-layout',
+    'maintenance8': '--allow-offset-texture-operand',
+}
+
+# the facts each vulkan environment holds, as mink's catalog states them. the host with no
+# environment holds vulkan 1.3's
+VULKAN_1_3 = ('relaxed block layout', 'uniformBufferStandardLayout', 'shaderZeroInitializeWorkgroupMemory', 'maintenance4')
+VULKAN_ENVS = {
+    'vulkan1.0': (),
+    'vulkan1.1': ('relaxed block layout',),
+    'vulkan1.2': ('relaxed block layout', 'uniformBufferStandardLayout'),
+    'vulkan1.3': VULKAN_1_3,
+    None: VULKAN_1_3,
+}
+
+
+def own_target(path):
+    # the fields of a file's own target statement
+    first = open(path, encoding='utf-8').readline()
+    return dict(re.findall(r'(\w+):\s*"([^"]*)"', first))
+
+
+def option(words, name):
+    # the value of the last `name <value>` in words, or None
+    out = None
+    for i, w in enumerate(words[:-1]):
+        if w == name:
+            out = words[i + 1]
+    return out
+
+
+def spirv_module(path):
+    # the version a SPIR-V module declares, as spirv-val spells its universal environment,
+    # whether it declares Linkage and whether it states an entry point, or None where the file
+    # holds no SPIR-V module
+    data = open(path, 'rb').read()
+    if len(data) < 20 or len(data) % 4:
+        return None
+    words = [int.from_bytes(data[i:i + 4], 'little') for i in range(0, len(data), 4)]
+    if words[0] != 0x07230203:
+        return None
+    version, linkage, entry, i = f'spv{words[1] >> 16 & 0xff}.{words[1] >> 8 & 0xff}', False, False, 5
+    while i < len(words):
+        count, opcode = words[i] >> 16, words[i] & 0xffff
+        if count == 0:
+            return None
+        # OpCapability Linkage
+        linkage |= opcode == 17 and count == 2 and words[i + 1] == 5
+        entry |= opcode == 15
+        i += count
+    return version, linkage, entry
+
+
+def spirv_validation(module, path, t, flags):
+    # the spirv-val arguments for a module a compile of path for t (None for its own target)
+    # with flags wrote, or a string saying why none can be made. an object declares Linkage,
+    # which no consumer takes, so it holds to the rules of its version alone, and a finished
+    # module to its consumer's environment and the facts that environment and the flags state
+    version, linkage, _ = module
+    if linkage:
+        return ['--target-env', version]
+    sys_, env = (t.rpartition('-')[0], None) if t else (own_target(path).get('sys'), own_target(path).get('env'))
+    env = option(flags, '--env') or env
+    if sys_ != 'vulkan' or env not in VULKAN_ENVS:
+        return f'spirv-val knows no environment for sys `{sys_}` env `{env}`'
+    facts = list(VULKAN_ENVS[env]) + [flags[i + 1] for i, w in enumerate(flags[:-1]) if w == '--fact']
+    words = ['--target-env', env or 'vulkan1.3']
+    for f in facts:
+        if f not in FACT_FLAGS:
+            return f'spirv-val has no flag for the fact `{f}`'
+        if FACT_FLAGS[f] and FACT_FLAGS[f] not in words:
+            words.append(FACT_FLAGS[f])
+    return words
+
+
+def validate(cfg, path, t, flags, written):
+    # the module a compile of path for t with flags wrote, once spirv-val accepts it, or a string
+    # saying why it does not
+    module = spirv_module(written)
+    if module is None:
+        return 'wrote no SPIR-V module'
+    check = spirv_validation(module, path, t, flags)
+    if isinstance(check, str):
+        return check
+    v = subprocess.run([cfg.spirv_val, *check, written], capture_output=True, text=True)
+    if v.returncode != 0:
+        told = ' '.join(l.strip() for l in (v.stdout + v.stderr).splitlines() if l.strip())
+        return f'spirv-val {" ".join(check)}: {told}'
+    return module
+
+
+def spirv_target(path, t):
+    # whether a compile of path for t (None for its own target) is for SPIR-V
+    return (t.rpartition('-')[2] if t else own_target(path).get('arch')) == 'spirv'
+
+
+def targets_of(path):
+    # the targets a file compiles for, None naming its own
+    return [None if t == 'own' else t for t in header(path).get('targets', '').replace(',', ' ').split()] or [None]
 
 
 def header(path):
@@ -83,7 +196,7 @@ def one(cfg, version, path):
     with open(text, 'w', encoding='utf-8') as f:
         f.write(f'mirl "{version}";\n' + open(path, encoding='utf-8').read())
     h = header(path)
-    targets = [None if t == 'own' else t for t in h.get('targets', '').replace(',', ' ').split()] or [None]
+    targets = targets_of(path)
     fails, done = [], 0
     for t in targets:
         for state, words in STATES:
@@ -91,7 +204,8 @@ def one(cfg, version, path):
             base = [cfg.mirl, 'compile', text, *words, '--verify', *h.get('flags', '').split()]
             if t:
                 base += ['-t', t]
-            cmd = base + ['-o', os.path.join(out, f'{name}.{where}.{state}.o')]
+            obj = os.path.join(out, f'{name}.{where}.{state}.o')
+            cmd = base + ['-o', obj]
             p = subprocess.run(cmd, capture_output=True, text=True)
             done += 1
             said = said_of(p.stderr)
@@ -101,9 +215,26 @@ def one(cfg, version, path):
                     fails.append(f'{rel} [{where}, {state}] compiled, where it must be refused: {refuse}')
                 elif refuse not in ' '.join(said):
                     fails.append(f'{rel} [{where}, {state}] refused without `{refuse}`: ' + ' '.join(said[:3]))
-            elif p.returncode != 0:
+                continue
+            if p.returncode != 0:
                 fails.append(f'{rel} [{where}, {state}] exit {p.returncode}: ' + ' '.join(said[:3]))
-            elif 'emits' in h or 'never' in h:
+                continue
+            flags = h.get('flags', '').split()
+            if spirv_target(path, t) and option(flags, '--emit') in (None, 'obj', 'exe'):
+                module = validate(cfg, path, t, flags, obj)
+                if isinstance(module, str):
+                    fails.append(f'{rel} [{where}, {state}] {module}')
+                elif module[1] and module[2]:
+                    # an object with an entry point is also built as the finished module a consumer takes
+                    image = os.path.join(out, f'{name}.{where}.{state}.spv')
+                    q = subprocess.run(base + ['--emit', 'exe', '-o', image], capture_output=True, text=True)
+                    if q.returncode != 0:
+                        fails.append(f'{rel} [{where}, {state}] image exit {q.returncode}: ' + ' '.join(said_of(q.stderr)[:3]))
+                    else:
+                        told = validate(cfg, path, t, flags, image)
+                        if isinstance(told, str):
+                            fails.append(f'{rel} [{where}, {state}] image {told}')
+            if 'emits' in h or 'never' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
                 q = subprocess.run(base + ['--emit', 'asm', '-o', listing], capture_output=True, text=True)
                 if q.returncode != 0:
@@ -130,6 +261,10 @@ def main():
     version = subprocess.run([cfg.mirl, '--version'], capture_output=True, text=True).stdout.strip()
     os.makedirs(os.path.join(HERE, 'out', 'ir'), exist_ok=True)
     files = [p for p in corpus() if not cfg.filter or any(f in p for f in cfg.filter)]
+    cfg.spirv_val = shutil.which('spirv-val')
+    spirv = [p for p in files if 'refuse' not in header(p) and any(spirv_target(p, t) for t in targets_of(p))]
+    if spirv and not cfg.spirv_val:
+        sys.exit(f'spirv-val is not installed: {len(spirv)} files write SPIR-V, which spirv-val from spirv-tools validates')
     fails, done = [], 0
     with concurrent.futures.ThreadPoolExecutor(cfg.jobs) as pool:
         for n, f in pool.map(lambda p: one(cfg, version, p), files):
