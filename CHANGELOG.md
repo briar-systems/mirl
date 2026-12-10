@@ -9,6 +9,28 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-10
+
+### Added
+
+- Unroll and jam (`jam`, between loop-invariant motion and vectorise): two trips of an outer loop around one counted loop run together, so each element the inner loop stores is loaded and stored once per two trips. Float order is kept. f32_matmul against `cc -O3` went from 1.30x to 1.02x at baseline and from 1.43x to 1.08x at x86-64-v3 (#981).
+- Product-sum reductions and widening-multiply halves: `mul.ext.low/high.{u,s}` and `mul.sum.{u,s}`, selected as `pmaddwd`/`vpmaddwd` and even/odd `pmuldq` on x86, `smull2`/`smlal(2)` and `sdot`/`udot` on aarch64, and `vwmul`/`vwmacc` on riscv V. A counter truncated before a multiply vectorises as a narrow ramp. i32_madd at x86-64-v3 went from about 1.8x of C to 0.94x (#997).
+- Literals whose bytes say what they are go into the formats' mergeable sections (ELF `.rodata.strN`/`.cstN`, Mach-O `__cstring`/`__literalN`, COFF select-any), so a link keeps one copy of equal literals across modules, and ELF merges tails. mach's release binary is 264 KB smaller (#996).
+- Tail duplication: a block a lone unconditional jump reaches, up to `Isa.tail` instructions through its run of jumps, is copied in place of the jump in optimised code. tag_dispatch went from 1.22x of C to 1.11x (#983).
+- doc/ir.md classifies every opcode family as source (a front end writes it) or lowered (only mirl's passes make it), and states the rule for adding an opcode (#1021).
+
+### Changed
+
+- The address form is factored out of the selection rules: each target states its address forms as a table, and the engine combines every memory rule with every form. x86 has 16 forms, aarch64 8 with pre- and post-index write-back, riscv64 base plus imm12, and wasm folds a constant offset into the memarg. x86's rules file went from 5657 to 3714 lines with #982's folds included (#1007).
+- x86 folds a single-use load into the operation that reads it (legacy SSE only at a stated 16-byte alignment, VEX at any), unties VEX forms, commutes two-address forms and forms three-part `lea` (#982).
+- The text form writes each attribute on its own line above what it marks. The parser reads both layouts (#1020).
+- A difference of a constant is canonicalised to a sum of its negation, so offset folding sees one form (#988).
+- Builds against masc 0.7.0 and mink 0.9.0. A vector constant is shared and re-formed only under the configuration state it was made in, read from masc's `held` registers, so riscv V shares `vmv.v.i` across blocks (#1017).
+
+### Fixed
+
+- riscv V: the configuration pass carries the state a block starts in from its predecessors, and a preheader sets a loop's state once, where `vsetivli` was re-issued inside loops and peeled trips (#995).
+
 ## [0.14.0] - 2026-12-10
 
 ### Added
