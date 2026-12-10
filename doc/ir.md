@@ -186,6 +186,50 @@ A row states what executing an instance may do beyond giving its results.
 - whether it is **keepable**, so that an instance may carry the `kept` flag (see section 6.5). A keepable row writes memory, never reads it, is not mergeable and has no memory ordering. The keepable rows are `store` and `mem.fill`.
 - whether it is **orientable**, so that an instance may carry the `ascending` and `descending` flags. An orientable row reads one range of memory and writes another that may overlap it. The orientable row is `mem.copy`.
 
+### 5.5 Source and lowered opcodes
+
+Each opcode is of one kind, which says who writes it.
+
+- **source**: a front end writes it. These are the language a front end targets.
+- **lowered**: only mirl's passes make it, out of source opcodes, for a target or an optimisation.
+
+The kind records who writes an opcode. It is not a verifier rule, so the verifier does not refuse a lowered opcode in a front end's module for its kind. A family whose kind is both names its lowered members, and every other member is source.
+
+| family | opcodes | kind |
+|---|---|---|
+| integer arithmetic | `add`, `sub`, `mul`, `div.s`, `div.u`, `rem.s`, `rem.u`, `neg` | source |
+| bitwise and shifts | `and`, `or`, `xor`, `not`, `shl`, `shr.u`, `shr.s` | source |
+| rotates | `rotl`, `rotr` | lowered, by the algebraic pass from shifts (`mirl.opt.algebraic`) |
+| integer comparisons | `eq`, `ne`, `lt.s`, `le.s`, `gt.s`, `ge.s`, `lt.u`, `le.u`, `gt.u`, `ge.u` | both: `gt.*` and `ge.*` are lowered, as passes exchange operands (`mirl.opt.unroll`, `mirl.legal.narrow`, `mirl.legal.vector`) |
+| bit counting | `popcnt`, `clz`, `ctz`, `bswap` | source |
+| overflow flags | `add.ov.s`, `add.ov.u`, `sub.ov.s`, `sub.ov.u`, `mul.ov.s`, `mul.ov.u` | both: `add.ov.u` and `sub.ov.u` are lowered, the carries of wide arithmetic (`mirl.legal.wide.words`) |
+| wide multiply and divide | `mul.high.u`, `mul.high.s`, `mul.high.su`, `div.wide.u` | lowered (`mirl.legal.multiply`, `mirl.opt.reduce`, `mirl.legal.helper`) |
+| widening vector forms | `ext.low.u`, `ext.high.u`, `ext.low.s`, `ext.high.s`, `ext.sum.u`, `ext.sum.s`, `mul.ext.u`, `mul.ext.s` | lowered (`mirl.legal.vector`, `mirl.opt.vectorise`) |
+| float arithmetic | `fadd`, `fsub`, `fmul`, `fdiv`, `frem`, `fneg` | source |
+| float functions | `fabs`, `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum`, `fmaxnum` | source |
+| float comparisons | `feq.o`, `fne.o`, `flt.o`, `fle.o`, `fgt.o`, `fge.o`, `ford`, `feq.u`, `fne.u`, `flt.u`, `fle.u`, `fgt.u`, `fge.u`, `funo` | both: `fgt.o`, `fge.o` and `ford` are lowered (`mirl.legal.truncation`, `mirl.legal.helper`, `mirl.legal.floats`) |
+| conversions | `ext.u`, `ext.s`, `trunc`, `itof.s`, `itof.u`, `ftoi.s`, `ftoi.u`, `fpromote`, `fdemote`, `bitcast`, `ptrtoint`, `inttoptr` | source |
+| memory | `load`, `store`, `alloca`, `mem.copy`, `mem.fill` | source |
+| addresses | `ptr.add`, `ptr.member`, `ptr.index`, `func.addr` | source |
+| aggregates | `extract`, `insert` | source |
+| vector lanes | `vsplat`, `vbuild`, `vshuffle`, `vextract`, `vinsert` | source |
+| reductions | `reduce.add`, `reduce.mul`, `reduce.and`, `reduce.or`, `reduce.xor`, `reduce.smin`, `reduce.smax`, `reduce.umin`, `reduce.umax`, `reduce.fadd.seq`, `reduce.fadd.any`, `reduce.fmul.seq`, `reduce.fmul.any`, `reduce.fmin`, `reduce.fmax`, `reduce.fminnum`, `reduce.fmaxnum` | both: `reduce.add`, `reduce.mul`, `reduce.and`, `reduce.or`, `reduce.xor`, `reduce.fadd.any` and `reduce.fmul.any` are lowered (`mirl.opt.vectorise`, `mirl.pass.relaxation`) |
+| atomics | `atomic.load`, `atomic.store`, `atomic.cmpxchg`, `atomic.cmpxchg.words`, `atomic.add`, `atomic.sub`, `atomic.and`, `atomic.or`, `atomic.xor`, `atomic.nand`, `atomic.xchg`, `atomic.smax`, `atomic.smin`, `atomic.umax`, `atomic.umin`, `fence` | both: `atomic.cmpxchg.words` is lowered (`mirl.legal.wide`) |
+| control flow | `br`, `cbr`, `switch`, `unreachable` | source |
+| select | `select` | lowered (`mirl.opt.ifconvert` and the legalisations) |
+| calls and returns | `call`, `ret`, `call.placed`, `ret.placed`, `arg.incoming`, `arg.outgoing` | both: the placed forms and the argument areas are lowered (`mirl.legal.abi`) |
+| secrecy and timing | `declassify`, `timing.read`, `timing.set`, `timing.restore` | both: `timing.*` is lowered (`mirl.legal.timing`) |
+| slot lifetimes | `slot.begin`, `slot.end` | source |
+| escapes | `asm`, `target.op`, `target.op.memory` | source |
+
+### 5.6 Adding an opcode
+
+A new opcode is a row of the opcode table and holds to three rules.
+
+- It is target-neutral. Its semantics are stated in this document without reference to any one instruction set, and a source row that a target has no instruction for is legalised into rows it has. A row a target family owns is a form that family's legalisation makes, and an instruction of one target's set is a target op (section 10), never a row.
+- It is not a pattern of existing opcodes. Where a sequence of existing opcodes states the same semantics, selection matches that sequence as a pattern and no row is added. A row is warranted only where the pattern cannot be written or cannot be recognised reliably, as where it would need a type wider than the widest integer.
+- Its kind is stated. A source row is given its family in the table of section 5.5. A lowered row names the pass that makes it, and a front end never needs to write it.
+
 
 ## 6. Semantics
 
