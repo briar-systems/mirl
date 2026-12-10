@@ -277,6 +277,9 @@ decorators
                             local_exec
   #[debug(name)]            the debug variable a global is, by its name in
                             the debug table, a variable with no parameter
+  #[literal]                a global holds the bytes of a value its source
+                            writes in place, as a string, which emission
+                            places at exactly its alignment (see ir.md 1)
   #[secret([o, n], ...)]    the byte ranges of a global that are secret, each
                             its offset and length, at least one, ascending and
                             none overlapping or touching the one before it
