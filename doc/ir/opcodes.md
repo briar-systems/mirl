@@ -166,6 +166,8 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `ext.high.s` | `operand` | `to` a type | none | propagates |
 | `ext.sum.u` | `operand` | `to` a type | none | propagates |
 | `ext.sum.s` | `operand` | `to` a type | none | propagates |
+| `mul.ext.u` | `lhs`, `rhs` | `to` a type | none | propagates |
+| `mul.ext.s` | `lhs`, `rhs` | `to` a type | none | propagates |
 
 ### `add`
 
@@ -2453,6 +2455,34 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - targets: 0
 - typing:
   - the type in `to` and `operand` are vectors of integers of the same bits in all, the first holding fewer lanes, each wider, a whole number of the second's to each
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `mul.ext.u`
+
+- operands: `lhs`, `rhs`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - `lhs` and `rhs` are the same type
+  - the type in `to` and `lhs` are vectors of integers of the same lane count, the first's lanes wider
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `mul.ext.s`
+
+- operands: `lhs`, `rhs`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - `lhs` and `rhs` are the same type
+  - the type in `to` and `lhs` are vectors of integers of the same lane count, the first's lanes wider
 - results:
   - one result of the type in `to`
 - effects: speculatable, mergeable
