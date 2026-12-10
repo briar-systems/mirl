@@ -168,6 +168,12 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `ext.sum.s` | `operand` | `to` a type | none | propagates |
 | `mul.ext.u` | `lhs`, `rhs` | `to` a type | none | propagates |
 | `mul.ext.s` | `lhs`, `rhs` | `to` a type | none | propagates |
+| `mul.ext.low.u` | `lhs`, `rhs` | `to` a type | none | propagates |
+| `mul.ext.high.u` | `lhs`, `rhs` | `to` a type | none | propagates |
+| `mul.ext.low.s` | `lhs`, `rhs` | `to` a type | none | propagates |
+| `mul.ext.high.s` | `lhs`, `rhs` | `to` a type | none | propagates |
+| `mul.sum.u` | `lhs`, `rhs` | `to` a type | none | propagates |
+| `mul.sum.s` | `lhs`, `rhs` | `to` a type | none | propagates |
 
 ### `add`
 
@@ -2483,6 +2489,90 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - typing:
   - `lhs` and `rhs` are the same type
   - the type in `to` and `lhs` are vectors of integers of the same lane count, the first's lanes wider
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `mul.ext.low.u`
+
+- operands: `lhs`, `rhs`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - `lhs` and `rhs` are the same type
+  - the type in `to` and `lhs` are vectors of integers, the first holding half the lanes of the second, each twice as wide
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `mul.ext.high.u`
+
+- operands: `lhs`, `rhs`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - `lhs` and `rhs` are the same type
+  - the type in `to` and `lhs` are vectors of integers, the first holding half the lanes of the second, each twice as wide
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `mul.ext.low.s`
+
+- operands: `lhs`, `rhs`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - `lhs` and `rhs` are the same type
+  - the type in `to` and `lhs` are vectors of integers, the first holding half the lanes of the second, each twice as wide
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `mul.ext.high.s`
+
+- operands: `lhs`, `rhs`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - `lhs` and `rhs` are the same type
+  - the type in `to` and `lhs` are vectors of integers, the first holding half the lanes of the second, each twice as wide
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `mul.sum.u`
+
+- operands: `lhs`, `rhs`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - `lhs` and `rhs` are the same type
+  - the type in `to` and `lhs` are vectors of integers of the same bits in all, the first holding fewer lanes, each wider, a whole number of the second's to each
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `mul.sum.s`
+
+- operands: `lhs`, `rhs`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - `lhs` and `rhs` are the same type
+  - the type in `to` and `lhs` are vectors of integers of the same bits in all, the first holding fewer lanes, each wider, a whole number of the second's to each
 - results:
   - one result of the type in `to`
 - effects: speculatable, mergeable
