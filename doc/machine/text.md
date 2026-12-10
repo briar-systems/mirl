@@ -15,7 +15,8 @@ The grammar is stated once, in `src/machine/text/print.mach`.
 `#[placed(...)]` before a function is where its parameters arrive, and `places` after an instruction is where the pieces of the call it makes travel, the arguments' and then the results'. Both are printed from what the abi legalisation stored, the entry's places and the `call.placed` instruction's, which selection carries to the machine function and every later stage keeps. The printer classifies nothing, and nothing reads the annotation to decide anything. A place reads as the IR text's place does, with the register spelled by the register file's name in place of its class and number.
 
 ```
-#[placed([{reg(x10), fixed, exact}, {reg(x11), fixed, exact}])] fun caller {
+#[placed([{reg(x10), fixed, exact}, {reg(x11), fixed, exact}])]
+fun caller {
     slot %s0: size 8, align 8;
 %b0:
     ...
