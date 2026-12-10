@@ -19,6 +19,13 @@
 # an `# emits:` line names mnemonics the listing of every compile of the file holds, and a
 # `# never:` line mnemonics none holds, as a case the selection must or must not take on the
 # targets the file compiles for.
+# a `# shows:` line names fragments of instruction text, separated by `;`, each held by some
+# instruction line of the listing of every compile, its spaces as the listing spaces them, as a
+# case an operand's form must take, such as an address written back.
+# a `# hides:` line names fragments of instruction text, separated by `;`, that no instruction
+# line of any listing holds, as a form a case must not take.
+# a `# bytes:` line names runs of bytes, in hex and separated by `;`, that the object of every
+# compile holds, for a target that writes no listing, as wasm's encoding of a memarg's offset.
 # every SPIR-V module a compile writes passes spirv-val. an object declares Linkage, which no
 # consumer takes, so it is held to the universal rules of the version it declares, and a finished
 # module to its target's environment with the facts that environment holds and the file's
@@ -169,6 +176,15 @@ def said_of(stderr):
     return out
 
 
+def instructions(path):
+    # the text of every instruction line of a listing, its spaces collapsed
+    out = []
+    for line in open(path, encoding='utf-8'):
+        if line[:1].isspace() and line.strip() and not line.strip().startswith('.'):
+            out.append(' '.join(line.split()))
+    return out
+
+
 def mnemonics(path):
     # the mnemonic of every instruction line of a listing
     out = set()
@@ -234,7 +250,12 @@ def one(cfg, version, path):
                         told = validate(cfg, path, t, flags, image)
                         if isinstance(told, str):
                             fails.append(f'{rel} [{where}, {state}] image {told}')
-            if 'emits' in h or 'never' in h:
+            if 'bytes' in h:
+                held = open(obj, 'rb').read()
+                lost = [r.strip() for r in h['bytes'].split(';') if r.strip() and bytes.fromhex(r.strip()) not in held]
+                if lost:
+                    fails.append(f'{rel} [{where}, {state}] object holds no ' + '; '.join(lost))
+            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
                 q = subprocess.run(base + ['--emit', 'asm', '-o', listing], capture_output=True, text=True)
                 if q.returncode != 0:
@@ -247,6 +268,13 @@ def one(cfg, version, path):
                     fails.append(f'{rel} [{where}, {state}] listing lacks ' + ' '.join(missing))
                 if present:
                     fails.append(f'{rel} [{where}, {state}] listing holds ' + ' '.join(present))
+                lines = instructions(listing)
+                absent = [f for f in (x.strip() for x in h.get('shows', '').split(';')) if f and not any(f in l for l in lines)]
+                if absent:
+                    fails.append(f'{rel} [{where}, {state}] listing shows no ' + '; '.join(absent))
+                shown = [f for f in (x.strip() for x in h.get('hides', '').split(';')) if f and any(f in l for l in lines)]
+                if shown:
+                    fails.append(f'{rel} [{where}, {state}] listing shows ' + '; '.join(shown))
     return done, fails
 
 
