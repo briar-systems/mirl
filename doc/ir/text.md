@@ -12,7 +12,7 @@ The text form has no stability or backward compatibility promise. A text written
 
 ## Comments
 
-A comment is no part of the module, so `parse` drops it and two texts that differ only in comments read as the same module. `mirl.ir.text.parse.parse_noted` keeps them in a `mirl.ir.text.notes.Notes` beside the module, and `mirl.ir.text.item.print_noted` writes them back, which is how `mirl fmt` keeps a file's comments. Each comment is given to the statement it was written beside: a comment on a line of its own to the first statement after it, and one after code to the statement its line belongs to. A statement is an item, a typedef's member, a debug entry, a block's label, an instruction, a binding record, a closing brace or the version, target and language statements, and a comment after the last of them stays at the end of the text. The printer writes each comment on its own line before its statement, at the statement's indent, or after the statement on its line, so a comment moves with what it was written beside when the printer reorders items. A typedef printed on one line is spread over one line per member when a comment stands beside a member or its closing brace.
+A comment is no part of the module, so `parse` drops it and two texts that differ only in comments read as the same module. `mirl.ir.text.parse.parse_noted` keeps them in a `mirl.ir.text.notes.Notes` beside the module, and `mirl.ir.text.item.print_noted` writes them back, which is how `mirl fmt` keeps a file's comments. Each comment is given to the statement it was written beside: a comment on a line of its own to the first statement after it, and one after code to the statement its line belongs to. A statement is an item, a typedef's member, a debug entry, a block's label, an instruction, a binding record, a closing brace or the version, target and language statements, and a comment after the last of them stays at the end of the text. The printer writes each comment on its own line before its statement and the statement's decorators, at the statement's indent, or after the statement at the end of its last line, so a comment moves with what it was written beside when the printer reorders items. A typedef printed on one line is spread over one line per member when a comment stands beside a member or its closing brace.
 
 ## Names
 
@@ -51,7 +51,8 @@ rec Weight { id: i32; w: i64; }
 
 val weights: [3]Weight = {{1, 10}, {2, 20}, {3, 30}};
 
-#[align(64)] #[tls(initial_exec)]
+#[align(64)]
+#[tls(initial_exec)]
 pub var counter: i64 = 0;
 
 ext fun printf(ptr) i32;
@@ -73,7 +74,9 @@ done:
     ret(acc);
 }
 
-#[constant_time(soft)] #[secret_parameters(0, 1, 2)] #[secret_result]
+#[constant_time(soft)]
+#[secret_parameters(0, 1, 2)]
+#[secret_result]
 pub fun pick(a: ^i64, b: ^i64, c: ^i1) i64 {
     val r: ^i64 = select(c, a, b);
     ret(r);
@@ -246,8 +249,10 @@ decorators
   argument    = uint | string | name | type | literal | "[" [ argument { "," argument } ] "]"
               | ident ":" argument ;
 
-  a decorator states one fact of the item or instruction after it, and a
-  run of them may share a line. the decorators below are mirl's. any other
+  a decorator states one fact of the item or instruction after it. the
+  printer writes each on a line of its own, at the indent of what it marks,
+  directly above it, and a reader, which skips newlines as it skips spaces,
+  takes them in any layout. the decorators below are mirl's. any other
   path with a `.` in it is an attribute record of a target family: its first
   ident is the family, the rest its name, and its one argument the datum, a
   number, a list of numbers or a string: `#[spirv.execution_mode(17)]`.
