@@ -9,6 +9,29 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-10
+
+### Added
+
+- The `recurse` pass rewrites recursion: a self call whose result is returned becomes a loop, a self call combined by integer `add`, `mul`, `and`, `or` or `xor` becomes a loop carrying an accumulator, and a remaining self call is expanded into itself up to two levels. Mutual recursion, calls through a pointer, replaceable functions, constant-time functions and float, vector or secret combines are left alone (#749).
+- AVX2 integer reductions at 8 to 64 bits, with a fallback to a narrower unit for a reduction that can't fill the widest one. The widening products `mul.ext.u` and `mul.ext.s` are new IR ops, with rows for x86 `pmuludq`/`pmuldq` and their VEX forms, aarch64 `umull`/`smull` and riscv V `vwmulu`/`vwmul`. A lanewise operation may read the loop index, which turns a counter-weighted loop into `vpmuldq` when the index fits in 32 bits (#978).
+- A wide vector loop runs its rest at each narrower unit of the target's chain before the scalar loop, for the vectoriser and for copy and fill lowering alike. The chain is target data (`narrower_for`). Fills, copies that may run in either order and lanewise loops over disjoint objects end with one overlapping vector instead of a scalar tail (#984).
+- A defined global at or above a target's threshold is placed at the widest vector unit the build selects. x86 states 32 bytes. A global marked `literal` (`#[literal]` in the text form) keeps exactly its own alignment (#980).
+- A vector unit states its zero idiom as target data: neon `movi`, riscv V `vmv.v.i`, x86 `xorps`/`vpxor` (#986).
+
+### Changed
+
+- mirl builds on mink 0.8.0 and masc 0.6.0. A consumer pinning mirl pins those with it.
+- A whole-slot zero fill counts as a store of zero, so a zeroed local vector is promoted to a register instead of being reloaded before every store (#986).
+- A vectorised fill over a run with a constant start and bound gets a constant length, so it lowers to the target's fill instruction (`rep stosb` on x86). A copy keeps its computed length (#979).
+- x86 selection folds an unrolled index's constant step into extending loads, byte-indexed addresses, stores, atomics and `lea` (#977).
+- aarch64 materialises zero as one `movz` and all ones as one `movn`, and drops an address plus a zero offset (#986).
+
+### Fixed
+
+- A fill whose length is near 2^64, from a loop that never runs or an explicit negative length, hung the compiler (#979).
+- The vectoriser gave a loop-index lane the flags of the load made before it, so a counter-weighted loop over a `#[public]` load left an invalid module under `--verify` (#1001).
+
 ## [0.13.0] - 2026-12-10
 
 ### Added
