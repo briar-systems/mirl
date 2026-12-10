@@ -41,6 +41,11 @@ use mirl.base.slice;
 use mct: mirl.ct;
 use ia:  mirl.ir.assembly;
 use mirl.ir.block.BlockData;
+use mirl.ir.cfg.dominance;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.cfg.view;
 use mirl.ir.constant.Address;
 use mirl.ir.constant.ConstantData;
 use mirl.ir.debug.record.Binding;
@@ -978,6 +983,8 @@ rec Move {
 # writing:   per place of the current block, how many instructions before it
 #            trap or touch memory other than by only reading it, which a load
 #            that only reads may not move past (`reading`)
+# nest:      the function's loops, made the first time a choice asks (`nest_of`)
+# nested:    whether `nest` is made
 # choices:   the current block's choices, its last instruction's first
 # targets:   the machine block of each edge of the current root
 # moves:     the current edge's moves
@@ -1044,6 +1051,8 @@ rec State {
     position:  vector.Vector[u32];
     impure:    vector.Vector[u32];
     writing:   vector.Vector[u32];
+    nest:      Loops;
+    nested:    bool;
     choices:   vector.Vector[Choice];
     targets:   vector.Vector[u32];
     moves:     vector.Vector[Move];
@@ -1083,6 +1092,7 @@ fun state_dnit(st: *State) {
     vector.dnit[u32](?st.position);
     vector.dnit[u32](?st.impure);
     vector.dnit[u32](?st.writing);
+    if (st.nested) { loops.dnit(?st.nest); }
     vector.dnit[Choice](?st.choices);
     vector.dnit[u32](?st.targets);
     vector.dnit[Move](?st.moves);
@@ -1960,29 +1970,82 @@ fun key_atom(st: *State, d: *InstructionData, s: *candidates.Split) u32 {
 # instruction or as a parameter, so no edge carries it past `at` back into the block
 fun dies_at(st: *State, v: id.Value, at: id.Instruction, home: id.Block) bool {
     if (!only_use(st, v, at)) { ret false; }
-    val d: *ValueData = value(st, v);
-    if (sel d.def.parameter) { ret d.def.parameter.block == home; }
-    if (!(sel d.def.result)) { ret false; }
-    val made: *InstructionData = instruction(st, d.def.result.instruction);
-    ret sel made.place.placed && made.place.placed == home;
+    val opt_made: opt[id.Block] = made_in(st, v);
+    ret sel opt_made.some && opt_made.some == home;
 }
 
-# 1 where the two operands of instruction `i` are best taken the other way round: its first is read again after it and
-# its second dies there, so a rule that writes its result over the operand it states first, as x86's two-address forms
-# tie it, overwrites the one that dies and allocation keeps the other with no copy. a first operand read nowhere else
-# keeps the order, as one that dies at `i` though made in another block, as a loop's carried value, is best overwritten
-# itself. 0 otherwise, the order they are tried in where the root commutes and no other order where it does not
-fun overwritten(st: *State, i: id.Instruction, d: *InstructionData) u32 {
-    if (d.operands.len < 2)    { ret 0; }
-    if (!(sel d.place.placed)) { ret 0; }
+# the block value `v` is made in, by an instruction placed there or as its parameter, none for a constant
+fun made_in(st: *State, v: id.Value) opt[id.Block] {
+    val d: *ValueData = value(st, v);
+    if (sel d.def.parameter) { ret opt[id.Block].some{d.def.parameter.block}; }
+    if (!(sel d.def.result)) { ret opt[id.Block].none{}; }
+    val made: *InstructionData = instruction(st, d.def.result.instruction);
+    if (!(sel made.place.placed)) { ret opt[id.Block].none{}; }
+    ret opt[id.Block].some{made.place.placed};
+}
+
+# whether instruction `d` is placed in block `home`
+fun placed_in(d: *InstructionData, home: id.Block) bool {
+    ret sel d.place.placed && d.place.placed == home;
+}
+
+# the function's loops, made the first time they are asked for
+fun nest_of(st: *State) res[*Loops, *Error] {
+    if (st.nested) { ret res[*Loops, *Error].ok{?st.nest}; }
+    val res_graph: res[graph.Graph, module.Error] = view.of(st.m, st.f);
+    if (sel res_graph.err) { ret res[*Loops, *Error].err{stop(st, Error.module{res_graph.err})}; }
+    var g: graph.Graph = res_graph.ok;
+    fin { graph.dnit(?g); }
+    val res_dom: res[dominance.Dominance, allocator.Error] = dominance.compute(st.s.a, ?g);
+    if (sel res_dom.err) { ret res[*Loops, *Error].err{stop(st, Error.alloc{res_dom.err})}; }
+    var d: dominance.Dominance = res_dom.ok;
+    fin { dominance.dnit(?d); }
+    val res_nest: res[Loops, allocator.Error] = loops.compute(st.s.a, ?g, ?d);
+    if (sel res_nest.err) { ret res[*Loops, *Error].err{stop(st, Error.alloc{res_nest.err})}; }
+    st.nest   = res_nest.ok;
+    st.nested = true;
+    ret res[*Loops, *Error].ok{?st.nest};
+}
+
+# whether value `v` is read after instruction `i` of block `home`: by an instruction after it in the block, or on
+# every turn of a loop round `home` that `v` is made outside, so it lives through the loop. a value read on another
+# path only, or made inside the loop and carried round it, is not
+fun lives_past(st: *State, v: id.Value, i: id.Instruction, home: id.Block) res[bool, *Error] {
+    val uses: *Growing[Use] = ?value(st, v).uses;
+    val at:   u32           = st.position.data[i];
+    var k:    usize         = 0;
+    for (k < uses.len) {
+        val by: id.Instruction = uses.data[k].instruction;
+        if (by != i && placed_in(instruction(st, by), home) && st.position.data[by] > at) { ret res[bool, *Error].ok{true}; }
+        k = k + 1;
+    }
+    val opt_made: opt[id.Block] = made_in(st, v);
+    if (sel opt_made.none) { ret res[bool, *Error].ok{false}; }
+    val res_nest: res[*Loops, *Error] = nest_of(st);
+    if (sel res_nest.err) { ret res[bool, *Error].err{res_nest.err}; }
+    val opt_loop: opt[u32] = loops.innermost(res_nest.ok, home::u32);
+    if (sel opt_loop.none) { ret res[bool, *Error].ok{false}; }
+    ret res[bool, *Error].ok{!loops.contains(res_nest.ok, opt_loop.some, opt_made.some::u32)};
+}
+
+# 1 where the two operands of instruction `i` are best taken the other way round: its first lives past it
+# (`lives_past`) and its second dies there, so a rule that writes its result over the operand it states first, as
+# x86's two-address forms tie it, overwrites the one that dies and allocation keeps the other with no copy. 0
+# otherwise, the order they are tried in where the root commutes and no other order where it does not
+fun overwritten(st: *State, i: id.Instruction, d: *InstructionData) res[u32, *Error] {
+    if (d.operands.len < 2)    { ret res[u32, *Error].ok{0}; }
+    if (!(sel d.place.placed)) { ret res[u32, *Error].ok{0}; }
     val home: id.Block   = d.place.placed;
     val a:    id.Value   = d.operands.data[0];
     val b:    id.Value   = d.operands.data[1];
     val x:    *ValueData = value(st, a);
     val y:    *ValueData = value(st, b);
-    if (a == b || sel x.def.constant || sel y.def.constant) { ret 0; }
-    if (!only_use(st, a, i) && dies_at(st, b, i, home))     { ret 1; }
-    ret 0;
+    if (a == b || sel x.def.constant || sel y.def.constant) { ret res[u32, *Error].ok{0}; }
+    if (!dies_at(st, b, i, home))                           { ret res[u32, *Error].ok{0}; }
+    val res_lives: res[bool, *Error] = lives_past(st, a, i, home);
+    if (sel res_lives.err) { ret res[u32, *Error].err{res_lives.err}; }
+    if (res_lives.ok)      { ret res[u32, *Error].ok{1}; }
+    ret res[u32, *Error].ok{0};
 }
 
 # the least cost rule for an instruction whose pattern matches and guard
@@ -2008,8 +2071,10 @@ fun choose(st: *State, i: id.Instruction) res[Choice, *Error] {
         end  = cs.starts.data[at + 1];
         home = d.place.placed;
     }
-    val held:   u32 = constants_of(st, d);
-    val turned: u32 = overwritten(st, i, d);
+    val held:       u32              = constants_of(st, d);
+    val res_turned: res[u32, *Error] = overwritten(st, i, d);
+    if (sel res_turned.err) { ret res[Choice, *Error].err{res_turned.err}; }
+    val turned: u32 = res_turned.ok;
     for (k < end) {
         val index: u32   = cs.rules.data[k];
         val r:     *Rule = ?st.s.index.isa.table.rules.at[index];
@@ -4789,6 +4854,7 @@ pub fun select(s: *Selector, m: *Module, f: id.Function, calls: *Calls, context:
         position:  vector.init[u32](s.a),
         impure:    vector.init[u32](s.a),
         writing:   vector.init[u32](s.a),
+        nested:    false,
         choices:   vector.init[Choice](s.a),
         targets:   vector.init[u32](s.a),
         moves:     vector.init[Move](s.a),
