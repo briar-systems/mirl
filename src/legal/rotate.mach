@@ -1,0 +1,165 @@
+# rotates the target does not run natively, made two shifts and an or
+#
+# a target states the widths its rotates run at and what must hold for them (`mirl.target.capability.Rotate`), as
+# x86-64's rol and ror at every width, aarch64's ror at 32 and 64 bits and risc-v's at 32 and 64 under zbb or zbkb. a
+# rotate at any other width, of a vector, or on a build that does not meet the condition, is rewritten: the operand is
+# shifted one way by the count masked to the width less one and the other way by the negated count masked alike, the
+# two or'd together, a constant count's masks folded here. the widths are powers of two, so the masks take the counts
+# modulo the width, both are below it, and a count of zero shifts the operand by zero both ways and gives it back.
+# the shifts then go to the narrow and wide legalisations and the shift bounding as any other, so the pass runs ahead
+# of them.
+#
+# the rewrite is a negation, two ands, two shifts and an or, with no branch and no memory access, so it keeps constant
+# time, and every instruction it makes reads as the rotate it replaces, which carries the secrecy over.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+
+use mirl.fold.word;
+use mirl.ir.contents;
+use mirl.ir.function.Body;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.opcode.table;
+use mirl.ir.type.table.Type;
+use mirl.legal.emit;
+use mirl.legal.emit.Lane;
+use mirl.legal.emit.Site;
+use mirl.pass.analysis;
+use mirl.pass.record.Context;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+use target_basis: mirl.target.basis;
+use mirl.target.basis.Basis;
+use mirl.target.capability;
+use mirl.target.capability.Capabilities;
+
+# the pass: it adds instructions in front of the rotates it rewrites and never touches an edge or a block
+pub val ROTATES: Pass = Pass{name: "rotates", kind: Kind.legalise{}, scope: Scope.function{visit}, preserves: analysis.FLOW, time: Time.keeps{}};
+
+# whether a scalar rotate of `bits` runs natively on a build of a target, as its capabilities state
+# ---
+# caps:  the target's declarations
+# basis: the build's basis, none when it has none
+# bits:  the rotate's width
+# ret:   whether it runs natively, or why the condition could not be read
+pub fun native(caps: *Capabilities, basis: opt[*Basis], bits: u32) res[bool, refusal.Error] {
+    if (!capability.computes_in(caps.arithmetic.rotate.widths, bits)) { ret res[bool, refusal.Error].ok{false}; }
+    val res_met: res[bool, target_basis.Error] = target_basis.meets(basis, caps.arithmetic.rotate.condition);
+    if (sel res_met.err) { ret res[bool, refusal.Error].err{refusal.Error.condition{res_met.err}}; }
+    ret res[bool, refusal.Error].ok{res_met.ok};
+}
+
+# rewrite a rotate as two shifts and an or, the last in its slot
+fun unrolled(s: *Site, i: Instruction, lane: Lane) err[refusal.Error] {
+    val d:     *InstructionData = ?s.b.instructions.data[i];
+    val left:  bool             = d.opcode == table.ROTL;
+    val x:     Value            = d.operands.data[0];
+    val count: Value            = d.operands.data[1];
+    val ty:    Type             = s.b.values.data[x].type;
+    val last:  u64              = (lane.bits - 1)::u64;
+
+    emit.begin(s, i);
+    var k:         Value    = count;
+    var rest:      Value    = count;
+    val opt_known: opt[u64] = emit.known(s, count);
+    if (sel opt_known.some) {
+        val turned:   u64                       = opt_known.some & last;
+        val res_k:    res[Value, refusal.Error] = emit.constant(s, ty, word.small(turned));
+        val res_rest: res[Value, refusal.Error] = emit.constant(s, ty, word.small((0 - turned) & last));
+        if (sel res_k.err)    { ret err[refusal.Error].err{res_k.err}; }
+        if (sel res_rest.err) { ret err[refusal.Error].err{res_rest.err}; }
+        k    = res_k.ok;
+        rest = res_rest.ok;
+    }
+    or {
+        val res_last: res[Value, refusal.Error] = emit.constant(s, ty, word.small(last));
+        if (sel res_last.err) { ret err[refusal.Error].err{res_last.err}; }
+        k    = emit.binary(s, table.AND, count, res_last.ok);
+        rest = emit.binary(s, table.AND, emit.unary(s, table.NEG, count), res_last.ok);
+    }
+    var up:   Value = k;
+    var down: Value = rest;
+    if (!left) {
+        up   = rest;
+        down = k;
+    }
+    val high: Value = emit.binary(s, table.SHL, x, up);
+    val low:  Value = emit.binary(s, table.SHR_U, x, down);
+    emit.end(s, i);
+    emit.binary(s, table.OR, high, low);
+    ret emit.done(s);
+}
+
+# rewrite an instruction if it is a rotate the build does not run natively
+fun consider(c: *Context, s: *Site, i: Instruction) res[bool, refusal.Error] {
+    val d: *InstructionData = ?s.b.instructions.data[i];
+    if (d.opcode != table.ROTL && d.opcode != table.ROTR) { ret res[bool, refusal.Error].ok{false}; }
+    if (d.operands.len != 2 || d.results.len != 1)        { ret res[bool, refusal.Error].err{refusal.Error.reason{"a rotate that does not take a value and a count"}}; }
+    val res_lane: res[opt[Lane], refusal.Error] = emit.lane_of(s.m, s.b.values.data[d.operands.data[0]].type);
+    if (sel res_lane.err)     { ret res[bool, refusal.Error].err{res_lane.err}; }
+    if (sel res_lane.ok.none) { ret res[bool, refusal.Error].err{refusal.Error.reason{"a rotate of a value that is no integer"}}; }
+    val lane: Lane = res_lane.ok.some;
+    if (lane.lanes == 0) {
+        val res_native: res[bool, refusal.Error] = native(?c.t.caps, c.basis, lane.bits);
+        if (sel res_native.err) { ret res[bool, refusal.Error].err{res_native.err}; }
+        if (res_native.ok)      { ret res[bool, refusal.Error].ok{false}; }
+    }
+    val err_unrolled: err[refusal.Error] = unrolled(s, i, lane);
+    if (sel err_unrolled.err) { ret res[bool, refusal.Error].err{err_unrolled.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# whether a body holds a rotate
+fun concerned(b: *Body) bool {
+    ret contents.holds(?b.contents.opcodes, table.ROTL) || contents.holds(?b.contents.opcodes, table.ROTR);
+}
+
+# rewrite the rotates of one function the build does not run natively
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err)        { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    if (!concerned(res_body.ok)) { ret res[bool, refusal.Error].ok{false}; }
+
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+
+    var s:       Site  = emit.init(c.m, u.f, res_body.ok, ?scratch);
+    var changed: bool  = false;
+    var k:       usize = 0;
+    for (k < res_body.ok.blocks.len) {
+        if (!res_body.ok.blocks.data[k].erased) {
+            var n: Instruction = res_body.ok.blocks.data[k].first;
+            for (n != NO_INSTRUCTION) {
+                arena.reset(?ar);
+                val i: Instruction = n;
+                n = res_body.ok.instructions.data[i].next;
+                val res_done: res[bool, refusal.Error] = consider(c, ?s, i);
+                if (sel res_done.err) { ret res[bool, refusal.Error].err{res_done.err}; }
+                if (res_done.ok)      { changed = true; }
+            }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}

@@ -158,6 +158,8 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `arg.outgoing` | none | `type` a type, `pointer` a type, `places` a place list | none | propagates |
 | `slot.begin` | `slot` | none | none | no results |
 | `slot.end` | `slot` | none | none | no results |
+| `rotl` | `lhs`, `rhs` | none | lanewise | propagates |
+| `rotr` | `lhs`, `rhs` | none | lanewise | propagates |
 
 ### `add`
 
@@ -2344,4 +2346,32 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - effects: writes memory
 - secrecy: no results
 - vector: none
+
+### `rotl`
+
+- operands: `lhs`, `rhs`
+- immediates: none
+- targets: 0
+- typing:
+  - `lhs` is an integer
+  - `lhs` and `rhs` are the same type
+- results:
+  - one result of the type of `lhs`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: lanewise
+
+### `rotr`
+
+- operands: `lhs`, `rhs`
+- immediates: none
+- targets: 0
+- typing:
+  - `lhs` is an integer
+  - `lhs` and `rhs` are the same type
+- results:
+  - one result of the type of `lhs`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: lanewise
 
