@@ -216,7 +216,7 @@ Integer arithmetic wraps. `add`, `sub` and `mul` give the low bits of the exact 
 
 A `checked` flag on a division or remainder says its zero divisor and, for a signed one, its least value over minus one, or for `div.wide.u` its quotient that does not fit, are tested before it and trap there, so it never meets them and a machine division that gives a result for them runs it as it stands. Only a row with a zero, overflow or quotient trap takes it. The helpers legalisation sets it where it puts the tests, and where a constant operand rules out every trap the target's division does not take, and reads it so it never tests a division twice. Selection takes a division without it only on a target whose division traps for every trap its row states, so every pass after the helpers legalisation that makes or rewrites a division keeps the flag of the one it replaces or tests it again.
 
-A shift takes its count as an unsigned integer of the same type as the shifted operand. A shift by the width or more gives 0 for `shl` and `shr.u`, and for `shr.s` it gives every bit equal to the sign bit of the shifted operand.
+A shift takes its count as an unsigned integer of the same type as the shifted operand. A shift by the width or more gives 0 for `shl` and `shr.u`, and for `shr.s` it gives every bit equal to the sign bit of the shifted operand. `rotl` and `rotr` rotate an integer left or right, the bits shifted out at one end coming back in at the other, by a count of the same type taken modulo the width, so every count is defined.
 
 `and`, `or` and `xor` are bitwise. The comparisons `eq`, `ne` and the signed and unsigned orderings give an `i1`, or a vector of `i1` for vector operands.
 
