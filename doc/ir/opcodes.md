@@ -160,6 +160,12 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `slot.end` | `slot` | none | none | no results |
 | `rotl` | `lhs`, `rhs` | none | lanewise | propagates |
 | `rotr` | `lhs`, `rhs` | none | lanewise | propagates |
+| `ext.low.u` | `operand` | `to` a type | none | propagates |
+| `ext.high.u` | `operand` | `to` a type | none | propagates |
+| `ext.low.s` | `operand` | `to` a type | none | propagates |
+| `ext.high.s` | `operand` | `to` a type | none | propagates |
+| `ext.sum.u` | `operand` | `to` a type | none | propagates |
+| `ext.sum.s` | `operand` | `to` a type | none | propagates |
 
 ### `add`
 
@@ -2374,4 +2380,82 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - effects: speculatable, mergeable
 - secrecy: propagates
 - vector: lanewise
+
+### `ext.low.u`
+
+- operands: `operand`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - the type in `to` and `operand` are vectors of integers, the first holding half the lanes of the second, each twice as wide
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `ext.high.u`
+
+- operands: `operand`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - the type in `to` and `operand` are vectors of integers, the first holding half the lanes of the second, each twice as wide
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `ext.low.s`
+
+- operands: `operand`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - the type in `to` and `operand` are vectors of integers, the first holding half the lanes of the second, each twice as wide
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `ext.high.s`
+
+- operands: `operand`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - the type in `to` and `operand` are vectors of integers, the first holding half the lanes of the second, each twice as wide
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `ext.sum.u`
+
+- operands: `operand`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - the type in `to` and `operand` are vectors of integers of the same bits in all, the first holding fewer lanes, each wider, a whole number of the second's to each
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+
+### `ext.sum.s`
+
+- operands: `operand`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - the type in `to` and `operand` are vectors of integers of the same bits in all, the first holding fewer lanes, each wider, a whole number of the second's to each
+- results:
+  - one result of the type in `to`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
 
