@@ -16,6 +16,9 @@
 # a `# refuse:` line states that every compile of the file is refused, its error blocks on
 # stderr, their lines joined by spaces, holding the line's text, as a case the walk of
 # constant-time code must refuse on each target it names.
+# an `# emits:` line names mnemonics the listing of every compile of the file holds, and a
+# `# never:` line mnemonics none holds, as a case the selection must or must not take on the
+# targets the file compiles for.
 # exit 0: nothing failed.
 import argparse, concurrent.futures, os, re, subprocess, sys
 
@@ -53,6 +56,17 @@ def said_of(stderr):
     return out
 
 
+def mnemonics(path):
+    # the mnemonic of every instruction line of a listing
+    out = set()
+    for line in open(path, encoding='utf-8'):
+        if line[:1].isspace():
+            word = line.split(None, 1)[0] if line.strip() else ''
+            if word and not word.startswith('.'):
+                out.add(word)
+    return out
+
+
 def corpus():
     found = []
     for d, _, fs in os.walk(os.path.join(HERE, 'ir')):
@@ -74,10 +88,10 @@ def one(cfg, version, path):
     for t in targets:
         for state, words in STATES:
             where = t or 'own'
-            cmd = [cfg.mirl, 'compile', text, *words, '--verify', *h.get('flags', '').split(),
-                   '-o', os.path.join(out, f'{name}.{where}.{state}.o')]
+            base = [cfg.mirl, 'compile', text, *words, '--verify', *h.get('flags', '').split()]
             if t:
-                cmd += ['-t', t]
+                base += ['-t', t]
+            cmd = base + ['-o', os.path.join(out, f'{name}.{where}.{state}.o')]
             p = subprocess.run(cmd, capture_output=True, text=True)
             done += 1
             said = said_of(p.stderr)
@@ -89,6 +103,19 @@ def one(cfg, version, path):
                     fails.append(f'{rel} [{where}, {state}] refused without `{refuse}`: ' + ' '.join(said[:3]))
             elif p.returncode != 0:
                 fails.append(f'{rel} [{where}, {state}] exit {p.returncode}: ' + ' '.join(said[:3]))
+            elif 'emits' in h or 'never' in h:
+                listing = os.path.join(out, f'{name}.{where}.{state}.s')
+                q = subprocess.run(base + ['--emit', 'asm', '-o', listing], capture_output=True, text=True)
+                if q.returncode != 0:
+                    fails.append(f'{rel} [{where}, {state}] listing exit {q.returncode}: ' + ' '.join(said_of(q.stderr)[:3]))
+                    continue
+                held = mnemonics(listing)
+                missing = [m for m in h.get('emits', '').split() if m not in held]
+                present = [m for m in h.get('never', '').split() if m in held]
+                if missing:
+                    fails.append(f'{rel} [{where}, {state}] listing lacks ' + ' '.join(missing))
+                if present:
+                    fails.append(f'{rel} [{where}, {state}] listing holds ' + ' '.join(present))
     return done, fails
 
 
