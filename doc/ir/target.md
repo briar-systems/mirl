@@ -453,7 +453,7 @@ The SPIR-V family (`mirl.target.spirv.schema`) defines its entry points and inte
 | name | on | datum | rule |
 | --- | --- | --- | --- |
 | `attachment` | a global | integer | the input attachment index a subpass input reads, `InputAttachmentIndex`, on a UniformConstant variable (Vulkan's `VUID-StandaloneSpirv-InputAttachmentIndex-06678`), at most 32 bits |
-| `binding` | a global | integer | a resource's binding, stated with `set` on a UniformConstant, Uniform or StorageBuffer variable |
+| `binding` | a global | integer | a resource's binding, stated with `set` on a UniformConstant, Uniform or StorageBuffer variable, each of which the SPIR-V back end refuses without both, in an object as in a finished module, since a link decorates no variable (Vulkan's `VUID-StandaloneSpirv-UniformConstant-06677`) |
 | `builtin` | a global | integer | the built-in an Input or Output variable is, which states no `location` |
 | `component` | a global | integer | the component of a located Input or Output variable, 0 to 3 |
 | `decorate` | a global | integers | decorations taking no operand, as `Flat` or `NonWritable` |
