@@ -9,6 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-10
+
+### Added
+
+- `mirl.opt.coalesce` (pass key `coalesce`) combines adjacent narrow loads that an `or` of shifted, zero-extended pieces assembles into one 16, 32 or 64-bit value into one wide load, with a byte swap for the mirrored order. It takes a misaligned wide load only where the target's address model carries one out and its hardware loads such an integer at any byte address as one access, and an aligned one everywhere. A target states both through the new `Capabilities.bytes` (`unaligned` and `swap`, each `none` or offered under a condition): x86-64 and aarch64 always, riscv under Zicclsm and under Zbb or Zbkb, wasm unaligned only. A write or ordered access between the loads keeps them narrow, and constant-time functions are skipped. Breaking: a target's `Capabilities` states `bytes` (#954).
+- The x86 selector takes `shlx`, `shrx` and `sarx` for variable shifts where BMI2 is in the target, so a shift no longer pins `rcx`, and `blsr`, `blsi`, `blsmsk` and `andn` for their patterns where BMI1 is. `sarx` and the three `bls` forms are not data-independent in timing, so constant-time functions keep the base forms. `test/run.py` reads `# emits:` and `# never:` header lines that check a listing's mnemonics (#958).
+
+### Fixed
+
+- Loop invariant motion moves a read-only load past the header when a load already chosen to move reads every byte it reads at an alignment that holds of it, so a load unrolling copied after a mid-loop exit test leaves the loop with the copy in the header, where it stayed and reloaded on every trip (#953).
+- A soft constant-time function returning a secret 128-bit value compiles for win64 at `x86-64-v3` and `x86-64-v4`, where the placed vectors pass refused it. A ymm register copy is `vmovdqa`, which Intel's data-independent timing list names, where `vmovaps` kept a constant-time function on an AVX build from holding any integer vector. The ABI legalisation asks whether a vector crossing a boundary is held whole under the function's constant-time requirement, as the vector legalisation does (#956).
+- x86 at an AVX level no longer mixes VEX with legacy SSE or leaves the upper ymm state dirty, which cost up to 147x at `x86-64-v3`. A copy is named at the narrowest register that holds the value, so a 128-bit vector copies as xmm. A new `encode` stage rewrites each instruction to the first encoding the build admits from the set's table (`Isa.encodings`, 578 SSE rows to their VEX forms on x86), never to a weaker timing class in a constant-time function. A new `clean` stage writes the set's cleaning row (`Isa.cleaning`, `vzeroupper` on x86) before a call, a return, a jump out of the function or a legacy SSE row with no VEX form wherever the state may be dirty, and never where it would clear a live value. Breaking: an instruction set states `encodings` and `cleaning` (#957).
+- At `x86-64-v4` the allocator offers an operand only the registers its row's encoding reaches, as masc states it, so a VEX row is never given ymm16 to ymm31 (#959).
+
 ## [0.11.0] - 2026-12-09
 
 ### Added
