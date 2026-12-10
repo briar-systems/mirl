@@ -59,16 +59,42 @@ while read -r _ arch _ _ _ _; do
     command -v "qemu-$arch" >/dev/null || { echo "example.sh: qemu-$arch is not on the path" >&2; exit 2; }
 done <<<"$lanes"
 
+# the dependencies the pinned dependency `$1` reaches, directly or through
+# another, each by its id in mirl's own dep/, which must hold it
+reach() {
+    local todo=$1 seen=" " id d
+    while [ -n "$todo" ]; do
+        set -- $todo
+        id=$1
+        shift
+        todo="$*"
+        [ -f "$repo/dep/$id/mach.toml" ] || { echo "example.sh: dep/$id is not in mirl's dep/" >&2; return 1; }
+        for d in $(sed -n 's/^\[dep\.\([^]]*\)\]$/\1/p' "$repo/dep/$id/mach.toml"); do
+            case "$seen" in
+                *" $d "*) ;;
+                *) seen="$seen$d " todo="$todo $d" ;;
+            esac
+        done
+    done
+    echo $seen
+}
+
 # a shadow project of the pinned dependency `$1` in `$2`: its tracked files at
-# the pin, with every dependency it declares taken from mirl's own dep/
+# the pin, with every dependency it reaches declared as a path into mirl's own
+# dep/, since a path dependency is a copy without its own dep/ and its
+# dependencies resolve at the shadow's root
 shadow() {
+    local reached d
+    reached=$(reach "$1") || return 1
     mkdir -p "$2" || return 1
     git -C "$repo/dep/$1" archive HEAD | tar -x -C "$2" || return 1
-    awk -v dep="$repo/dep" '
-        /^\[dep\./ { name = substr($0, 6, length($0) - 6); print; print "path = \"" dep "/" name "\""; skip = 1; next }
+    awk '
+        /^\[dep\./ { skip = 1; next }
         /^\[/ { skip = 0 }
-        skip && /^(git|ref|range) *=/ { next }
-        { print }' "$repo/dep/$1/mach.toml" >"$2/mach.toml" || return 1
+        !skip { print }' "$repo/dep/$1/mach.toml" >"$2/mach.toml" || return 1
+    for d in $reached; do
+        printf '\n[dep.%s]\npath = "%s"\n' "$d" "$repo/dep/$d" >>"$2/mach.toml" || return 1
+    done
     "${MACH:-mach}" dep pull "$2" >/dev/null
 }
 
@@ -85,8 +111,8 @@ tool() {
 
 pins=$(git -C "$repo" submodule status dep | awk '{ sub(/^[-+ U]/, "", $1); printf "%s", substr($1, 1, 12) }')
 tools=$repo/out/example/tools/$pins
-masc=${MASC:-$(tool masc cli masc)} || exit 2
-mink=${MINK:-$(tool mink cli mink)} || exit 2
+masc=${MASC:-$(tool masc masc masc)} || exit 2
+mink=${MINK:-$(tool mink mink mink)} || exit 2
 
 fails=0
 fail() { echo "FAIL $1: $2"; fails=$((fails + 1)); }
