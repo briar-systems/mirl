@@ -268,6 +268,11 @@ decorators
                             object needing it holding a copy and the link
                             keeping one (see ir.md 1). the verifier takes it
                             on a defined global function alone
+  #[naming(name)]           which code may name the symbol: program, only
+                            units its front end made, or unit, only its own
+                            unit and its offer's pieces. foreign, any code,
+                            when left out (see ir.md 1). written before its
+                            visibility
   #[visibility(name)]       its visibility, by the name of mink's row:
                             protected, hidden, internal. default when left out
   #[extensions(string, ...)] the extensions a function's code may use past
