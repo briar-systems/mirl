@@ -200,14 +200,14 @@ The kind records who writes an opcode, and is not a rule the verifier holds. A f
 | integer arithmetic | `add`, `sub`, `mul`, `div.s`, `div.u`, `rem.s`, `rem.u`, `neg` | source |
 | bitwise and shifts | `and`, `or`, `xor`, `not`, `shl`, `shr.u`, `shr.s` | source |
 | rotates | `rotl`, `rotr` | lowered, by the algebraic pass from shifts (`mirl.opt.algebraic`) |
-| integer comparisons | `eq`, `ne`, `lt.s`, `le.s`, `gt.s`, `ge.s`, `lt.u`, `le.u`, `gt.u`, `ge.u` | both: `gt.*` and `ge.*` are lowered, as passes exchange operands (`mirl.opt.unroll`, `mirl.legal.narrow`, `mirl.legal.vector`) |
+| integer comparisons | `eq`, `ne`, `lt.s`, `le.s`, `lt.u`, `le.u` | source |
 | bit counting | `popcnt`, `clz`, `ctz`, `bswap` | source |
-| overflow flags | `add.ov.s`, `add.ov.u`, `sub.ov.s`, `sub.ov.u`, `mul.ov.s`, `mul.ov.u` | both: `add.ov.u` and `sub.ov.u` are lowered, the carries of wide arithmetic (`mirl.legal.wide.words`) |
+| overflow flags | `add.ov.s`, `add.ov.u`, `sub.ov.s`, `sub.ov.u`, `mul.ov.s`, `mul.ov.u` | both: `add.ov.u` and `sub.ov.u` are lowered, the carries of wide arithmetic (`mirl.legal.wide.words`), and all six are evaluated by a front end's constant folding through their rows |
 | wide multiply and divide | `mul.high.u`, `mul.high.s`, `mul.high.su`, `div.wide.u` | lowered (`mirl.legal.multiply`, `mirl.opt.reduce`, `mirl.legal.helper`) |
 | widening vector forms | `ext.low.u`, `ext.high.u`, `ext.low.s`, `ext.high.s`, `ext.sum.u`, `ext.sum.s`, `mul.ext.u`, `mul.ext.s` | lowered (`mirl.legal.vector`, `mirl.opt.vectorise`) |
 | float arithmetic | `fadd`, `fsub`, `fmul`, `fdiv`, `frem`, `fneg` | source |
 | float functions | `fabs`, `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum`, `fmaxnum` | source |
-| float comparisons | `feq.o`, `fne.o`, `flt.o`, `fle.o`, `fgt.o`, `fge.o`, `ford`, `feq.u`, `fne.u`, `flt.u`, `fle.u`, `fgt.u`, `fge.u`, `funo` | both: `fgt.o`, `fge.o` and `ford` are lowered (`mirl.legal.truncation`, `mirl.legal.helper`, `mirl.legal.floats`) |
+| float comparisons | `feq.o`, `fne.u`, `flt.o`, `fle.o`, `ford` | both: `ford` is lowered (`mirl.legal.floats`, `mirl.legal.helper`) |
 | conversions | `ext.u`, `ext.s`, `trunc`, `itof.s`, `itof.u`, `ftoi.s`, `ftoi.u`, `fpromote`, `fdemote`, `bitcast`, `ptrtoint`, `inttoptr` | source |
 | memory | `load`, `store`, `alloca`, `mem.copy`, `mem.fill` | source |
 | addresses | `ptr.add`, `ptr.member`, `ptr.index`, `func.addr` | source |
@@ -262,7 +262,7 @@ A `checked` flag on a division or remainder says its zero divisor and, for a sig
 
 A shift takes its count as an unsigned integer of the same type as the shifted operand. A shift by the width or more gives 0 for `shl` and `shr.u`, and for `shr.s` it gives every bit equal to the sign bit of the shifted operand. `rotl` and `rotr` rotate an integer left or right, the bits shifted out at one end coming back in at the other, by a count of the same type taken modulo the width, so every count is defined.
 
-`and`, `or` and `xor` are bitwise. The comparisons `eq`, `ne` and the signed and unsigned orderings give an `i1`, or a vector of `i1` for vector operands.
+`and`, `or` and `xor` are bitwise. The comparisons `eq`, `ne` and the signed and unsigned orderings give an `i1`, or a vector of `i1` for vector operands. An ordering is less than or less than or equal, and the other two are those with their operands exchanged: `a > b` is `lt.s(b, a)`. Either operand of an ordering may be a constant, and only `eq` and `ne` are exchanged freely.
 
 `popcnt` counts one bits and `bswap` reverses the bytes of an integer whose width is a whole number of bytes. `clz` and `ctz` count leading and trailing zero bits, and both give the width of the operand when it is zero.
 
@@ -290,7 +290,7 @@ The results this section states for float operations are exact on the CPU target
 
 A not-a-number that float arithmetic gives has an unspecified sign and payload, and only its being a not-a-number is defined. Operations that act on bits keep every bit exactly. These are `fneg`, `fabs`, `fcopysign`, `bitcast`, and loads and stores of floats.
 
-The ordered comparisons (`feq.o`, `fne.o`, `flt.o`, `fle.o`, `fgt.o`, `fge.o`) are false when either operand is a not-a-number, and `ford` is true when neither is. The unordered comparisons (`feq.u` and the rest of that family) are true when either operand is a not-a-number, and `funo` is true when either is.
+The ordered comparisons (`feq.o`, `flt.o`, `fle.o`) are false when either operand is a not-a-number, and `ford` is true when neither is. `fne.u` is true when either operand is a not-a-number. Every other float relation is one of these with its operands exchanged, its result negated, or both: `a > b` is `flt.o(b, a)`, unordered less than is `not(fle.o(b, a))`, and unordered is `not(ford(a, b))`.
 
 `fmin` and `fmax` give a not-a-number when either operand is one, and order negative zero below positive zero. `fminnum` and `fmaxnum` give the other operand when exactly one operand is a not-a-number. `frem` has the sign of the dividend. `fma` computes first times second plus third with one rounding. `ffloor`, `fceil`, `fint` and `fnearest` round toward negative infinity, toward positive infinity, toward zero and to nearest with ties to even.
 

@@ -25,12 +25,8 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `ne` | `lhs`, `rhs` | none | lanewise | propagates |
 | `lt.s` | `lhs`, `rhs` | none | lanewise | propagates |
 | `le.s` | `lhs`, `rhs` | none | lanewise | propagates |
-| `gt.s` | `lhs`, `rhs` | none | lanewise | propagates |
-| `ge.s` | `lhs`, `rhs` | none | lanewise | propagates |
 | `lt.u` | `lhs`, `rhs` | none | lanewise | propagates |
 | `le.u` | `lhs`, `rhs` | none | lanewise | propagates |
-| `gt.u` | `lhs`, `rhs` | none | lanewise | propagates |
-| `ge.u` | `lhs`, `rhs` | none | lanewise | propagates |
 | `load` | `address` | `type` a type, `align` an alignment | none | declared |
 | `store` | `address`, `value` | `align` an alignment | none | no results |
 | `alloca` | none | `type` a type, `pointer` a type, `align` an alignment | none | propagates |
@@ -86,18 +82,9 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `fnearest` | `operand` | none | lanewise | propagates |
 | `fma` | `first`, `second`, `third` | none | lanewise | propagates |
 | `feq.o` | `lhs`, `rhs` | none | lanewise | propagates |
-| `fne.o` | `lhs`, `rhs` | none | lanewise | propagates |
 | `fle.o` | `lhs`, `rhs` | none | lanewise | propagates |
-| `fgt.o` | `lhs`, `rhs` | none | lanewise | propagates |
-| `fge.o` | `lhs`, `rhs` | none | lanewise | propagates |
 | `ford` | `lhs`, `rhs` | none | lanewise | propagates |
-| `feq.u` | `lhs`, `rhs` | none | lanewise | propagates |
 | `fne.u` | `lhs`, `rhs` | none | lanewise | propagates |
-| `flt.u` | `lhs`, `rhs` | none | lanewise | propagates |
-| `fle.u` | `lhs`, `rhs` | none | lanewise | propagates |
-| `fgt.u` | `lhs`, `rhs` | none | lanewise | propagates |
-| `fge.u` | `lhs`, `rhs` | none | lanewise | propagates |
-| `funo` | `lhs`, `rhs` | none | lanewise | propagates |
 | `ext.s` | `operand` | `to` a type | lanewise | propagates |
 | `itof.u` | `operand` | `to` a type | lanewise | propagates |
 | `ftoi.u` | `operand` | `to` a type | lanewise | propagates |
@@ -448,34 +435,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - secrecy: propagates
 - vector: lanewise
 
-### `gt.s`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is an integer
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-
-### `ge.s`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is an integer
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-
 ### `lt.u`
 
 - operands: `lhs`, `rhs`
@@ -491,34 +450,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - vector: lanewise
 
 ### `le.u`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is an integer
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-
-### `gt.u`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is an integer
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-
-### `ge.u`
 
 - operands: `lhs`, `rhs`
 - immediates: none
@@ -1314,52 +1245,7 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - vector: lanewise
 - order: ordered
 
-### `fne.o`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is a float
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-- order: ordered
-
 ### `fle.o`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is a float
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-- order: ordered
-
-### `fgt.o`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is a float
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-- order: ordered
-
-### `fge.o`
 
 - operands: `lhs`, `rhs`
 - immediates: none
@@ -1389,97 +1275,7 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - vector: lanewise
 - order: ordered
 
-### `feq.u`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is a float
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-- order: unordered
-
 ### `fne.u`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is a float
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-- order: unordered
-
-### `flt.u`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is a float
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-- order: unordered
-
-### `fle.u`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is a float
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-- order: unordered
-
-### `fgt.u`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is a float
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-- order: unordered
-
-### `fge.u`
-
-- operands: `lhs`, `rhs`
-- immediates: none
-- targets: 0
-- typing:
-  - `lhs` is a float
-  - `lhs` and `rhs` are the same type
-- results:
-  - one result of i1, or of a vector of i1 with the lanes of `lhs` when it is a vector
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: lanewise
-- order: unordered
-
-### `funo`
 
 - operands: `lhs`, `rhs`
 - immediates: none
