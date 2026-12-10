@@ -44,7 +44,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `fpromote` | `operand` | `to` a type | lanewise | propagates |
 | `bitcast` | `operand` | `to` a type | none | propagates |
 | `ptrtoint` | `operand` | `to` a type | none | propagates |
-| `vsplat` | `scalar` | `vector` a type | none | propagates |
 | `vbuild` | any number of value operands | `vector` a type | none | propagates |
 | `vshuffle` | `lhs`, `rhs` | `vector` a type, `lanes` a lane list | none | propagates |
 | `vextract` | `vector` | `lane` a lane index | none | propagates |
@@ -704,21 +703,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - secrecy: propagates
 - vector: none
 - address: formed or read as a number, so only under physical addressing once legal, or of pointers the build's addressing model holds as addresses
-
-### `vsplat`
-
-- operands: `scalar`
-- immediates: `vector` a type
-- targets: 0
-- typing:
-  - `scalar` is an integer, a float or a pointer
-  - the type in `vector` is a vector
-  - `scalar` and the type in `vector` have the same lane type, a scalar being its own lane
-- results:
-  - one result of the type in `vector`
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: none
 
 ### `vbuild`
 

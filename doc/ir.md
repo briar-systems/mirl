@@ -212,7 +212,7 @@ The kind records who writes an opcode, and is not a rule the verifier holds. A f
 | memory | `load`, `store`, `alloca`, `mem.copy`, `mem.fill` | source |
 | addresses | `ptr.add`, `ptr.member`, `ptr.index`, `func.addr` | source |
 | aggregates | `extract`, `insert` | source |
-| vector lanes | `vsplat`, `vbuild`, `vshuffle`, `vextract`, `vinsert` | source |
+| vector lanes | `vbuild`, `vshuffle`, `vextract`, `vinsert` | source |
 | reductions | `reduce.add`, `reduce.mul`, `reduce.and`, `reduce.or`, `reduce.xor`, `reduce.smin`, `reduce.smax`, `reduce.umin`, `reduce.umax`, `reduce.fadd.seq`, `reduce.fadd.any`, `reduce.fmul.seq`, `reduce.fmul.any`, `reduce.fmin`, `reduce.fmax`, `reduce.fminnum`, `reduce.fmaxnum` | both: `reduce.add`, `reduce.mul`, `reduce.and`, `reduce.or`, `reduce.xor`, `reduce.fadd.any` and `reduce.fmul.any` are lowered (`mirl.opt.vectorise`, `mirl.pass.relaxation`) |
 | atomics | `atomic.load`, `atomic.store`, `atomic.cmpxchg`, `atomic.cmpxchg.words`, `atomic.add`, `atomic.sub`, `atomic.and`, `atomic.or`, `atomic.xor`, `atomic.nand`, `atomic.xchg`, `atomic.smax`, `atomic.smin`, `atomic.umax`, `atomic.umin`, `fence` | both: `atomic.cmpxchg.words` is lowered (`mirl.legal.wide`) |
 | control flow | `br`, `cbr`, `switch`, `unreachable` | source |
@@ -229,6 +229,14 @@ A new opcode is a row of the opcode table and holds to three rules.
 - It is target-neutral. Its semantics are stated in this document without reference to any one instruction set, and a source row that a target has no instruction for is legalised into rows it has. A row only some families serve, as `asm` or the timing switch, is listed as those families' own (see section 5), and an instruction of one target's set is a target op (section 10), never a row.
 - It is not a pattern of existing opcodes. Where a sequence of existing opcodes states the same semantics, selection matches that sequence as a pattern and no row is added. A row is warranted only where the pattern cannot be written or cannot be recognised reliably, as where it would need a type wider than the widest integer.
 - Its kind is stated. A source row is given its family in the table of section 5.5. A lowered row names the pass that makes it, and a front end never needs to write it.
+
+### 5.7 Named forms
+
+A named form is an operation the IR spells as a pattern of its own opcodes, which a target may compute as one: its root is an instruction of an opcode, and what the form takes of the definitions the root reads is a condition on them (`mirl.ir.form`). A target states a form it computes packed as a row of its own (`mirl.target.capability.Operation`), selection's rules match it by a node of the form (`mirl.machine.select.rule.Node`), a pass that would make the form asks for its row before making it, and an emitter without rules asks the form of each instruction it emits. A target that states no row of a form computes the root as the opcode it is, which is always correct, so a form adds what a target computes and never what the IR means.
+
+| form | root | condition |
+|---|---|---|
+| splat | `vbuild` | every operand is the first |
 
 
 ## 6. Semantics
@@ -328,7 +336,7 @@ An atomic access is over integers only. `atomic.load` and `atomic.store` access 
 
 ### 6.6 Vectors
 
-`vsplat` repeats a scalar into every lane of the stated vector type. `vbuild` builds a vector from one scalar per lane. `vextract` reads one lane and `vinsert` replaces one, each with a constant lane index immediate. `vshuffle` picks lanes of the two operands joined, by a lane list immediate with one index per lane of the result.
+`vbuild` builds a vector of the stated type from one scalar per lane, and one value at every operand repeats it into every lane, the splat form (section 5.7). `vextract` reads one lane and `vinsert` replaces one, each with a constant lane index immediate. `vshuffle` picks lanes of the two operands joined, by a lane list immediate with one index per lane of the result.
 
 The reductions take one vector and give a scalar of its lane type. The integer reductions (`reduce.add`, `reduce.mul`, `reduce.and`, `reduce.or`, `reduce.xor` and the signed and unsigned minimum and maximum) are exact. A float reduction states its order. A **sequential** reduction (`reduce.fadd.seq`, `reduce.fmul.seq`) combines the lanes one after another from the first, so the result is exactly the one that order gives. A **reassociable** reduction (`reduce.fadd.any`, `reduce.fmul.any`) combines the lanes in any order and grouping, so the result is any one such an order gives. A sequential reduction becomes the reassociable one only where the build permits float reassociation ([target.md](ir/target.md), Float relaxations). The minimum and maximum reductions combine as `fmin`, `fmax`, `fminnum` and `fmaxnum` do.
 
