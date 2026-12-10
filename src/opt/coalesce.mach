@@ -1,0 +1,561 @@
+# the coalescing of narrow loads: adjacent narrow loads a function joins into one integer become one load of it
+#
+# a front end reads a word at a byte offset as its bytes, each loaded, widened and shifted to its place and joined by
+# `or`, since a wide load through a pointer of no stated alignment is a misaligned access its language refuses. this
+# pass makes that join one load of the integer, and a byte reversal of it where the join puts the bytes in the order
+# opposite the target's.
+#
+# a join is an `or` of an integer of 16, 32 or 64 bits and the tree of operations beneath it: an `or` of two
+# subtrees, a `shl` of a subtree by a constant whole number of bytes below its width, a zero extension of a subtree of
+# a narrower integer, and at each leaf a plain load of an integer of whole bytes. the walk follows each subtree with
+# the shift it is placed at, and holds every operation's width over it, so a bit a narrower operation or a shift
+# drops is a leaf that does not fit, never a byte of the join. any other leaf, a sign extension, a shift by a
+# variable, a shift not a whole number of bytes or a leaf past `PIECES` loads is no join. the operands of an `or`
+# may come in any order and nest any way.
+#
+# every load of a join stands in the join's block, none is volatile, kept, coherent or ordered, and the memory
+# analysis places each at one base and one offset form, apart only in the constant: they are the bytes of one run.
+# each byte of the integer is then one byte of the run, the byte that piece loads, at the place the piece's own byte
+# order and its shift put it: a gap, a byte twice, a byte the integer does not hold or a run longer than the
+# integer is no join. where each byte stands where a load of the run in the target's byte order puts it, the join is
+# that load, and where each stands where it puts the byte at the mirrored place, the join is that load reversed
+# (`bswap`), taken only where the target reverses bytes in one instruction (`Bytes.swap`), since elsewhere the
+# reversal costs what the join did.
+#
+# the load is made at the join's root, after every load of the join, and reads exactly the bytes they read, so it
+# reaches no page they did not. it reads them later than the first of them, so nothing between that first load and
+# the root may write memory or order an access, as the memory analysis states each instruction there
+# (`memory.effect_of`): with no write between, it reads what they read, and where one of them would fault it faults
+# with memory as that one found it. it is one access where they were several, which is a misaligned one unless the run's start
+# is known aligned to the integer: a slot or a global the module defines whose alignment and offset form keep it
+# so, or the first load stating that alignment. a misaligned one is made only where the target's address model
+# carries out a misaligned access (`Target.misaligned`) and its hardware does so as one access, never a fault or a
+# trap a system's handler stands in for (`Bytes.unaligned`): x86-64 and aarch64 under a system, risc-v with
+# zicclsm, and webassembly, whose alignment is a hint. elsewhere the loads are left.
+#
+# the load states the alignment the run is known to have, and is public where every load of the join is. the root
+# takes the result, and the pass erases each load, extension, shift and `or` beneath it that nothing reads any more,
+# since dead code removal keeps a load that may fault, and leaves each one another reader keeps. a join beneath another, as a
+# 32-bit join widened into a 64-bit one, is made first, since its root stands first in the block, and the outer one
+# then reads it as a load of four bytes. it removes loads, which changes when a function's memory traffic happens,
+# so it breaks constant time and every function that requires it is skipped. it costs, per `or`, a walk of at most
+# `NODES` operations, and per join it makes, the instructions between its first load and its root.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+
+use mink.bytes.reader;
+
+use mirl.ir.body;
+use mirl.ir.contents;
+use mirl.ir.function.Body;
+use mirl.ir.global.GlobalData;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Symbol;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.metadata.Flags;
+use mirl.ir.metadata.NO_FLAGS;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
+use mirl.legal.emit;
+use mirl.legal.emit.Site;
+use mirl.pass.analysis;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Base;
+use mirl.pass.analysis.memory.Effect;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.memory.Place;
+use mirl.pass.record;
+use mirl.pass.record.Context;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.target.basis;
+use target_layout: mirl.target.layout;
+use target_record: mirl.target.record;
+
+# the pass: it adds a load, and a byte reversal, in front of each join it takes, and changes no edge
+pub val COALESCE: Pass = Pass{name: "coalesce", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_MEMORY, preserves: analysis.FLOW, time: Time.breaks{}, applies: physical, counts: "wide loads made"};
+
+# the most loads one join takes, the bytes of the widest integer
+val PIECES: usize = 8;
+
+# the most operations the walk of one join reads
+val NODES: u32 = 32;
+
+# whether a target addresses memory physically, so a load reads bytes at an address
+fun physical(g: *Ground) bool {
+    ret sel g.t.caps.addressing.physical;
+}
+
+# one load of a join
+# ---
+# load:  the load
+# bytes: the bytes it loads
+# shift: the bits its value is shifted up by in the join
+rec Piece {
+    load:  Instruction;
+    bytes: u64;
+    shift: u64;
+}
+
+# the loads a walk found beneath a root
+# ---
+# pieces: the loads, `count` of them
+# read:   the operations read, `nodes` of them, the root first
+# nodes:  how many
+# failed: the tree is no join
+rec Found {
+    pieces: [8]Piece;
+    count:  usize;
+    read:   [32]Instruction;
+    nodes:  u32;
+    failed: bool;
+}
+
+# one visit
+# ---
+# c:       the run
+# site:    the function being rewritten
+# mem:     its memory analysis
+# little:  the target's byte order puts the low byte first
+# misread: a load at any byte address is one access the target carries out
+# swap:    one instruction reverses the bytes of an integer
+# changed: a join was taken
+rec Work {
+    c:       *Context;
+    site:    Site;
+    mem:     *Memory;
+    little:  bool;
+    misread: bool;
+    swap:    bool;
+    changed: bool;
+}
+
+# the width in bits of an integer type, none for any other type
+fun width_of(w: *Work, ty: Type) opt[u64] {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?w.site.m.types, ty);
+    if (sel res_shape.err)           { ret opt[u64].none{}; }
+    if (!(sel res_shape.ok.integer)) { ret opt[u64].none{}; }
+    ret opt[u64].some{res_shape.ok.integer.width::u64};
+}
+
+fun least(a: u64, b: u64) u64 {
+    if (a < b) { ret a; }
+    ret b;
+}
+
+# follow value `v`, of `width` bits and placed at `shift` bits up in the join, whose bits at or past `ceiling` an
+# operation above it drops, adding each load beneath it to `f`
+fun walk(w: *Work, f: *Found, v: Value, shift: u64, ceiling: u64, width: u64) {
+    if (f.failed) { ret; }
+    val def: Def = w.site.b.values.data[v].def;
+    if (!(sel def.result)) {
+        f.failed = true;
+        ret;
+    }
+    if (f.nodes >= NODES || (shift % 8) != 0) {
+        f.failed = true;
+        ret;
+    }
+    val i: Instruction = def.result.instruction;
+    f.read[f.nodes] = i;
+    f.nodes         = f.nodes + 1;
+    val top:  u64 = least(ceiling, shift + width);
+    val code: u32 = w.site.b.instructions.data[i].opcode;
+    if (code == table.OR && w.site.b.instructions.data[i].operands.len == 2) {
+        val a: Value = w.site.b.instructions.data[i].operands.data[0];
+        val b: Value = w.site.b.instructions.data[i].operands.data[1];
+        walk(w, f, a, shift, top, width);
+        walk(w, f, b, shift, top, width);
+        ret;
+    }
+    if (code == table.SHL && w.site.b.instructions.data[i].operands.len == 2) {
+        val opt_by: opt[u64] = emit.known(?w.site, w.site.b.instructions.data[i].operands.data[1]);
+        if (sel opt_by.none) {
+            f.failed = true;
+            ret;
+        }
+        val by: u64 = opt_by.some;
+        if (by >= width) {
+            f.failed = true;
+            ret;
+        }
+        walk(w, f, w.site.b.instructions.data[i].operands.data[0], shift + by, top, width);
+        ret;
+    }
+    if (code == table.EXT_U && w.site.b.instructions.data[i].operands.len == 1) {
+        val x:         Value    = w.site.b.instructions.data[i].operands.data[0];
+        val opt_inner: opt[u64] = width_of(w, w.site.b.values.data[x].type);
+        if (sel opt_inner.none) {
+            f.failed = true;
+            ret;
+        }
+        val inner: u64 = opt_inner.some;
+        if (inner >= width) {
+            f.failed = true;
+            ret;
+        }
+        walk(w, f, x, shift, top, inner);
+        ret;
+    }
+    if (code == table.LOAD && (width % 8) == 0 && shift + width <= top && f.count < PIECES) {
+        f.pieces[f.count] = Piece{load: i, bytes: width / 8, shift: shift};
+        f.count           = f.count + 1;
+        ret;
+    }
+    f.failed = true;
+}
+
+# whether two places are at one base and one offset form, apart only in the constant
+fun beside(a: *Place, b: *Place) bool {
+    if (a.offset.has != b.offset.has || a.offset.bits != b.offset.bits) { ret false; }
+    if (a.offset.has) {
+        if (a.offset.value != b.offset.value || a.offset.scale != b.offset.scale || a.offset.unsigned != b.offset.unsigned) { ret false; }
+    }
+    val x: Base = a.base;
+    val y: Base = b.base;
+    if (sel x.slot) {
+        if (sel y.slot) { ret x.slot == y.slot; }
+        ret false;
+    }
+    if (sel x.value) {
+        if (sel y.value) { ret x.value == y.value; }
+        ret false;
+    }
+    if (sel x.symbol) {
+        if (sel y.symbol) {
+            val s: Symbol = x.symbol;
+            val t: Symbol = y.symbol;
+            if (sel s.global) {
+                if (sel t.global) { ret s.global == t.global; }
+                ret false;
+            }
+            if (sel s.function) {
+                if (sel t.function) { ret s.function == t.function; }
+                ret false;
+            }
+        }
+    }
+    ret false;
+}
+
+# the greatest power of two dividing `x`, none for zero, which every power divides
+fun lowest(x: i64) opt[u64] {
+    if (x == 0) { ret opt[u64].none{}; }
+    val u: u64 = x:~u64;
+    ret opt[u64].some{u & ~(u - 1)};
+}
+
+# the alignment a place's address is known to have from its base and offset form, 1 where nothing is known
+fun aligned_by(w: *Work, p: *Place) u64 {
+    var a: u64  = 0;
+    val b: Base = p.base;
+    if (sel b.slot) {
+        val d: *InstructionData = ?w.site.b.instructions.data[b.slot];
+        var k: usize            = 0;
+        for (k < d.immediates.len) {
+            val imm: Immediate = d.immediates.data[k];
+            if (sel imm.alignment) { a = imm.alignment; }
+            k = k + 1;
+        }
+    }
+    or (sel b.symbol) {
+        val s: Symbol = b.symbol;
+        if (sel s.global) {
+            if (s.global::usize < w.site.m.globals.len) {
+                val g: *GlobalData = ?w.site.m.globals.data[s.global].data;
+                if (!g.linkage.replaceable) {
+                    if (sel g.alignment.some) { a = g.alignment.some; }
+                    or {
+                        val res_own: res[u64, target_record.Error] = target_layout.align(?w.mem.layout, g.type, type_table.DEFAULT_SPACE);
+                        if (sel res_own.ok) { a = res_own.ok; }
+                    }
+                }
+            }
+        }
+    }
+    if (a == 0) { ret 1; }
+    if (p.offset.has) {
+        val opt_scale: opt[u64] = lowest(p.offset.scale);
+        if (sel opt_scale.some) { a = least(a, opt_scale.some); }
+    }
+    val opt_constant: opt[u64] = lowest(p.offset.constant);
+    if (sel opt_constant.some) { a = least(a, opt_constant.some); }
+    ret a;
+}
+
+# the alignment a load states, its type's own where it states none
+fun stated(w: *Work, i: Instruction) u64 {
+    val d: *InstructionData = ?w.site.b.instructions.data[i];
+    var k: usize            = 0;
+    for (k < d.immediates.len) {
+        val imm: Immediate = d.immediates.data[k];
+        if (sel imm.alignment) { ret imm.alignment; }
+        k = k + 1;
+    }
+    val res_own: res[u64, target_record.Error] = target_layout.align(?w.mem.layout, w.site.b.values.data[d.results.data[0]].type, type_table.DEFAULT_SPACE);
+    if (sel res_own.ok) { ret res_own.ok; }
+    ret 1;
+}
+
+# whether a load is one a join may take: a plain load of one sized place of its bytes, in block `at`
+fun plain(w: *Work, p: *Piece, at: Block, e: *Effect) bool {
+    val d:  *InstructionData = ?w.site.b.instructions.data[p.load];
+    val fl: Flags            = d.metadata.flags;
+    if (fl.volatile || fl.kept || fl.coherent || e.ordered || e.anywhere) { ret false; }
+    if (!(sel d.place.placed))                                            { ret false; }
+    if (d.place.placed != at || d.results.len != 1)                       { ret false; }
+    ret e.places.len == 1 && e.places.data[0].sized && e.places.data[0].size == p.bytes;
+}
+
+# whether an instruction between the first load of a join and its root writes memory or orders an access, so the
+# load made at the root could read a byte it wrote, or fault after a write where a narrow load faulted before it
+fun clobbers(w: *Work, i: Instruction) res[bool, refusal.Error] {
+    var res_effect: res[Effect, refusal.Error] = memory.effect_of(w.mem, i);
+    if (sel res_effect.err) { ret res[bool, refusal.Error].err{res_effect.err}; }
+    var e: Effect = res_effect.ok;
+    fin { memory.dnit(?e); }
+    ret res[bool, refusal.Error].ok{e.writes || e.ordered};
+}
+
+# whether instruction `i` is one of the loads of `f`
+fun taken(f: *Found, i: Instruction) bool {
+    var k: usize = 0;
+    for (k < f.count) {
+        if (f.pieces[k].load == i) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# whether nothing between the first load of `f` and root `root` writes memory or orders an access
+fun undisturbed(w: *Work, f: *Found, root: Instruction) res[bool, refusal.Error] {
+    var seen: usize       = 0;
+    var i:    Instruction = w.site.b.instructions.data[root].prev;
+    for (i != NO_INSTRUCTION && seen < f.count) {
+        if (taken(f, i)) { seen = seen + 1; }
+        or {
+            val res_clobbers: res[bool, refusal.Error] = clobbers(w, i);
+            if (sel res_clobbers.err) { ret res_clobbers; }
+            if (res_clobbers.ok)      { ret res[bool, refusal.Error].ok{false}; }
+        }
+        i = w.site.b.instructions.data[i].prev;
+    }
+    ret res[bool, refusal.Error].ok{seen == f.count};
+}
+
+# how a join's bytes stand against a load of its run
+# ---
+# none:     neither way
+# native:   as the load in the target's byte order puts them
+# reversed: each at the place mirrored from it
+tag Order: u8 {
+    none;
+    native;
+    reversed;
+}
+
+# how the bytes of the join `f` of `n` bytes, whose loads' places `places` are, stand against a load of the run
+# starting at the least constant offset among them, `low`
+fun order_of(w: *Work, f: *Found, places: *[8]Place, n: u64, low: i64) Order {
+    # the byte of the run each byte of the integer is, by its place in the integer counted from the low byte
+    var from:   [8]u64 = [8]u64{8, 8, 8, 8, 8, 8, 8, 8};
+    var filled: u64    = 0;
+    var k:      usize  = 0;
+    for (k < f.count) {
+        val p:     *Piece = ?f.pieces[k];
+        val start: i128   = places[0][k].offset.constant::i128 - low::i128;
+        if (start < 0 || start + p.bytes::i128 > n::i128) { ret Order.none{}; }
+        var j: u64 = 0;
+        for (j < p.bytes) {
+            var within: u64 = j;
+            if (!w.little) { within = p.bytes - 1 - j; }
+            val at: u64 = p.shift / 8 + within;
+            if (at >= n || from[at] != 8) { ret Order.none{}; }
+            from[at] = start::u64 + j;
+            filled   = filled + 1;
+            j        = j + 1;
+        }
+        k = k + 1;
+    }
+    if (filled != n) { ret Order.none{}; }
+    var native:   bool = true;
+    var reversed: bool = true;
+    var at:       u64  = 0;
+    for (at < n) {
+        var own: u64 = at;
+        if (!w.little)               { own = n - 1 - at; }
+        if (from[at] != own)         { native = false; }
+        if (from[at] != n - 1 - own) { reversed = false; }
+        at = at + 1;
+    }
+    if (native)   { ret Order.native{}; }
+    if (reversed) { ret Order.reversed{}; }
+    ret Order.none{};
+}
+
+# take the join rooted at `or` instruction `root` if it is one, answering whether it was
+fun join(w: *Work, root: Instruction) res[bool, refusal.Error] {
+    val no:    res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    val d:     *InstructionData         = ?w.site.b.instructions.data[root];
+    val ty:    Type                     = w.site.b.values.data[d.results.data[0]].type;
+    val opt_w: opt[u64]                 = width_of(w, ty);
+    if (sel opt_w.none) { ret no; }
+    val bits: u64 = opt_w.some;
+    if (bits != 16 && bits != 32 && bits != 64) { ret no; }
+    if (!(sel d.place.placed))                  { ret no; }
+    val at: Block = d.place.placed;
+    var f:  Found;
+    walk(w, ?f, d.results.data[0], 0, bits, bits);
+    if (f.failed || f.count < 2) { ret no; }
+    # each load's one place, all beside the first
+    var places: [8]Place;
+    var public: bool  = true;
+    var k:      usize = 0;
+    for (k < f.count) {
+        var res_effect: res[Effect, refusal.Error] = memory.effect_of(w.mem, f.pieces[k].load);
+        if (sel res_effect.err) { ret res[bool, refusal.Error].err{res_effect.err}; }
+        var e: Effect = res_effect.ok;
+        fin { memory.dnit(?e); }
+        if (!plain(w, ?f.pieces[k], at, ?e)) { ret no; }
+        places[k] = e.places.data[0];
+        if (!beside(?places[0], ?places[k])) { ret no; }
+        public = public && w.site.b.instructions.data[f.pieces[k].load].metadata.flags.public;
+        k      = k + 1;
+    }
+    var low:   i64   = places[0].offset.constant;
+    var first: usize = 0;
+    k = 1;
+    for (k < f.count) {
+        if (places[k].offset.constant < low) {
+            low   = places[k].offset.constant;
+            first = k;
+        }
+        k = k + 1;
+    }
+    val n:     u64   = bits / 8;
+    val order: Order = order_of(w, ?f, ?places, n, low);
+    if (sel order.none)                { ret no; }
+    if (sel order.reversed && !w.swap) { ret no; }
+    var align: u64 = least(n, aligned_by(w, ?places[first]));
+    val own:   u64 = stated(w, f.pieces[first].load);
+    if (own > align)             { align = least(n, own); }
+    if (align < n && !w.misread) { ret no; }
+    val res_still: res[bool, refusal.Error] = undisturbed(w, ?f, root);
+    if (sel res_still.err) { ret res_still; }
+    if (!res_still.ok)     { ret no; }
+    make(w, root, ty, w.site.b.instructions.data[f.pieces[first].load].operands.data[0], align, public, sel order.reversed);
+    val err_made: err[refusal.Error] = emit.done(?w.site);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{err_made.err}; }
+    val err_cleared: err[refusal.Error] = clear(w, ?f);
+    if (sel err_cleared.err) { ret res[bool, refusal.Error].err{err_cleared.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# erase each operation of a taken join that nothing reads any more, until none is left: dead code removal keeps a
+# load, which may fault, but the load made at the root faults wherever one of these would have, with no write
+# between them (`undisturbed`)
+fun clear(w: *Work, f: *Found) err[refusal.Error] {
+    var again: bool = true;
+    for (again) {
+        again = false;
+        var k: u32 = 0;
+        for (k < f.nodes) {
+            val i: Instruction      = f.read[k];
+            val d: *InstructionData = ?w.site.b.instructions.data[i];
+            if (sel d.place.placed && d.results.len == 1 && w.site.b.values.data[d.results.data[0]].uses.len == 0) {
+                val err_erased: err[refusal.Error] = edit(body.erase(w.site.m, w.site.f, i));
+                if (sel err_erased.err) { ret err_erased; }
+                again = true;
+            }
+            k = k + 1;
+        }
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# make the load of `ty` at `address`, reversed where `reversed`, in place of root `root`
+fun make(w: *Work, root: Instruction, ty: Type, address: Value, align: u64, public: bool, reversed: bool) {
+    val s:   *Site        = ?w.site;
+    var fl:  Flags        = NO_FLAGS;
+    var ops: [1]Value     = [1]Value{address};
+    var imm: [2]Immediate = [2]Immediate{Immediate.ty{ty}, Immediate.alignment{align}};
+    fl.public = public;
+    emit.begin(s, root);
+    if (!reversed) { emit.end(s, root); }
+    emit.flags(s, fl);
+    val i: Instruction = emit.emit(s, table.LOAD, Slice[Value]{data: ?ops[0], size: 1}, Slice[Immediate]{data: ?imm[0], size: 2});
+    emit.flags(s, NO_FLAGS);
+    val loaded: Value = emit.result(s, i, 0);
+    if (reversed) {
+        emit.end(s, root);
+        emit.unary(s, table.BSWAP, loaded);
+    }
+}
+
+# take each join of one function
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val b: *Body = res_body.ok;
+    if (!contents.has_opcode(?b.contents, table.LOAD) || !contents.has_opcode(?b.contents, table.OR)) { ret res[bool, refusal.Error].ok{false}; }
+    val res_unaligned: res[bool, basis.Error] = basis.offers(c.basis, c.t.caps.bytes.unaligned);
+    if (sel res_unaligned.err) { ret res[bool, refusal.Error].err{refusal.Error.reason{"the target leaves unstated whether it loads an integer at any byte address"}}; }
+    val res_swap: res[bool, basis.Error] = basis.offers(c.basis, c.t.caps.bytes.swap);
+    if (sel res_swap.err) { ret res[bool, refusal.Error].err{refusal.Error.reason{"the target leaves unstated whether it reverses the bytes of an integer"}}; }
+    val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(c.cache, u.f);
+    if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
+
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+
+    var w: Work = Work{c: c, site: emit.init(c.m, u.f, b, ?scratch), mem: res_memory_of.ok, little: c.t.arch.order == reader.LITTLE, misread: c.t.misaligned && res_unaligned.ok, swap: res_swap.ok, changed: false};
+    fin { emit.dnit(?w.site); }
+    var k: usize = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            var n: Instruction = b.blocks.data[k].first;
+            for (n != NO_INSTRUCTION) {
+                val i: Instruction = n;
+                n = b.instructions.data[i].next;
+                if (b.instructions.data[i].opcode == table.OR && b.instructions.data[i].results.len == 1) {
+                    val res_joined: res[bool, refusal.Error] = join(?w, i);
+                    if (sel res_joined.err) { ret res_joined; }
+                    if (res_joined.ok) {
+                        w.changed = true;
+                        record.did(c, u.f, 1);
+                    }
+                }
+            }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{w.changed};
+}
