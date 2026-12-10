@@ -230,6 +230,8 @@ The overflow-checked rows (`add.ov.s`, `add.ov.u`, `sub.ov.s`, `sub.ov.u`, `mul.
 
 `ext.u` fills the new high bits with zeros and `ext.s` with the sign bit. `trunc` keeps the low bits. Each takes the target type as an immediate and the operand and target are both scalars or both vectors of the same lane count.
 
+`ext.low.u`, `ext.high.u`, `ext.low.s` and `ext.high.s` take a vector of integers to one of half its lanes, each twice as wide: lane `k` of the result is lane `k` of the operand (`low`) or lane `k` plus the result's lane count (`high`), extended as `ext.u` or `ext.s` would. `ext.sum.u` and `ext.sum.s` take a vector of integers to one of fewer lanes whose count divides the operand's, with the same total bits: lane `k` of the result is the sum, wrapped to its width, of the `k`-th run of adjacent operand lanes, each extended as `ext.u` or `ext.s` would. These are the forms a target widens in halves or in pairwise sums (`punpckl` and `punpckh`, `psadbw`, `uaddlp`, `extend_low` and `extadd_pairwise`), and the vectoriser forms them where a unit states them (the vectors section of [the target interface](ir/target.md)).
+
 `bitcast` gives the same bits as the stated type of the same bit width. It applies to integers, floats and vectors of them, since only those have a bit width in the type table.
 
 `ptrtoint` gives a pointer's address as an integer of the stated width, and `inttoptr` gives an integer as a pointer to that address.
