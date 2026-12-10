@@ -22,7 +22,8 @@
 # every SPIR-V module a compile writes passes spirv-val. an object declares Linkage, which no
 # consumer takes, so it is held to the universal rules of the version it declares, and a finished
 # module to its target's environment with the facts that environment holds and the file's
-# `--fact` flags state. a refused compile writes no module. spirv-val comes from spirv-tools,
+# `--fact` flags state. an object that states an entry point is also built as the finished
+# module, with the same flags, which must compile and pass. a refused compile writes no module. spirv-val comes from spirv-tools,
 # which a run that compiles a file for SPIR-V needs.
 # exit 0: nothing failed.
 import argparse, concurrent.futures, os, re, shutil, subprocess, sys
@@ -72,23 +73,25 @@ def option(words, name):
 
 
 def spirv_module(path):
-    # the version a SPIR-V module declares, as spirv-val spells its universal environment, and
-    # whether it declares Linkage, or None where the file holds no SPIR-V module
+    # the version a SPIR-V module declares, as spirv-val spells its universal environment,
+    # whether it declares Linkage and whether it states an entry point, or None where the file
+    # holds no SPIR-V module
     data = open(path, 'rb').read()
     if len(data) < 20 or len(data) % 4:
         return None
     words = [int.from_bytes(data[i:i + 4], 'little') for i in range(0, len(data), 4)]
     if words[0] != 0x07230203:
         return None
-    version, linkage, i = f'spv{words[1] >> 16 & 0xff}.{words[1] >> 8 & 0xff}', False, 5
+    version, linkage, entry, i = f'spv{words[1] >> 16 & 0xff}.{words[1] >> 8 & 0xff}', False, False, 5
     while i < len(words):
         count, opcode = words[i] >> 16, words[i] & 0xffff
         if count == 0:
             return None
         # OpCapability Linkage
         linkage |= opcode == 17 and count == 2 and words[i + 1] == 5
+        entry |= opcode == 15
         i += count
-    return version, linkage
+    return version, linkage, entry
 
 
 def spirv_validation(module, path, t, flags):
@@ -96,7 +99,7 @@ def spirv_validation(module, path, t, flags):
     # with flags wrote, or a string saying why none can be made. an object declares Linkage,
     # which no consumer takes, so it holds to the rules of its version alone, and a finished
     # module to its consumer's environment and the facts that environment and the flags state
-    version, linkage = module
+    version, linkage, _ = module
     if linkage:
         return ['--target-env', version]
     sys_, env = (t.rpartition('-')[0], None) if t else (own_target(path).get('sys'), own_target(path).get('env'))
@@ -111,6 +114,22 @@ def spirv_validation(module, path, t, flags):
         if FACT_FLAGS[f] and FACT_FLAGS[f] not in words:
             words.append(FACT_FLAGS[f])
     return words
+
+
+def validate(cfg, path, t, flags, written):
+    # the module a compile of path for t with flags wrote, once spirv-val accepts it, or a string
+    # saying why it does not
+    module = spirv_module(written)
+    if module is None:
+        return 'wrote no SPIR-V module'
+    check = spirv_validation(module, path, t, flags)
+    if isinstance(check, str):
+        return check
+    v = subprocess.run([cfg.spirv_val, *check, written], capture_output=True, text=True)
+    if v.returncode != 0:
+        told = ' '.join(l.strip() for l in (v.stdout + v.stderr).splitlines() if l.strip())
+        return f'spirv-val {" ".join(check)}: {told}'
+    return module
 
 
 def spirv_target(path, t):
@@ -201,17 +220,20 @@ def one(cfg, version, path):
                 fails.append(f'{rel} [{where}, {state}] exit {p.returncode}: ' + ' '.join(said[:3]))
                 continue
             flags = h.get('flags', '').split()
-            check = None
             if spirv_target(path, t) and option(flags, '--emit') in (None, 'obj', 'exe'):
-                module = spirv_module(obj)
-                check = spirv_validation(module, path, t, flags) if module else 'wrote no SPIR-V module'
-            if isinstance(check, str):
-                fails.append(f'{rel} [{where}, {state}] {check}')
-            elif check is not None:
-                v = subprocess.run([cfg.spirv_val, *check, obj], capture_output=True, text=True)
-                if v.returncode != 0:
-                    told = ' '.join(l.strip() for l in (v.stdout + v.stderr).splitlines() if l.strip())
-                    fails.append(f'{rel} [{where}, {state}] spirv-val {" ".join(check)}: {told}')
+                module = validate(cfg, path, t, flags, obj)
+                if isinstance(module, str):
+                    fails.append(f'{rel} [{where}, {state}] {module}')
+                elif module[1] and module[2]:
+                    # an object with an entry point is also built as the finished module a consumer takes
+                    image = os.path.join(out, f'{name}.{where}.{state}.spv')
+                    q = subprocess.run(base + ['--emit', 'exe', '-o', image], capture_output=True, text=True)
+                    if q.returncode != 0:
+                        fails.append(f'{rel} [{where}, {state}] image exit {q.returncode}: ' + ' '.join(said_of(q.stderr)[:3]))
+                    else:
+                        told = validate(cfg, path, t, flags, image)
+                        if isinstance(told, str):
+                            fails.append(f'{rel} [{where}, {state}] image {told}')
             if 'emits' in h or 'never' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
                 q = subprocess.run(base + ['--emit', 'asm', '-o', listing], capture_output=True, text=True)
