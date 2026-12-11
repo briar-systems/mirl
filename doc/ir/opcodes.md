@@ -104,7 +104,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `reduce.fminnum` | `operand` | none | across | propagates |
 | `reduce.fmaxnum` | `operand` | none | across | propagates |
 | `reduce.fmul.seq` | `operand` | none | across | propagates |
-| `atomic.sub` | `address`, `value` | `order` a memory ordering | none | declared |
 | `atomic.and` | `address`, `value` | `order` a memory ordering | none | declared |
 | `atomic.or` | `address`, `value` | `order` a memory ordering | none | declared |
 | `atomic.xor` | `address`, `value` | `order` a memory ordering | none | declared |
@@ -1552,22 +1551,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - secrecy: propagates
 - vector: across
 - order: sequential
-
-### `atomic.sub`
-
-- operands: `address`, `value`
-- immediates: `order` a memory ordering
-- targets: 0
-- typing:
-  - `address` is a pointer
-  - `value` is an integer
-  - `order` is one of relaxed, acquire, release, acq_rel, seq_cst
-- results:
-  - one result of the type of `value`
-- effects: reads memory, writes memory
-  - traps when the address in `address` cannot be accessed
-- secrecy: declared
-- vector: none
 
 ### `atomic.and`
 
