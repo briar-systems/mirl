@@ -28,6 +28,7 @@ Equality is **insensitive** to
 - the order of a symbol's attributes, compared as a multiset,
 - type ids and the names of types and their members, since a type is compared by its structure, and an interned type that nothing names is not compared,
 - constant ids, their order and repetition, since a constant is compared by what it is,
+- the order and repetition of the target's extensions, compared as a set,
 - the names of values and blocks,
 - value, instruction and block ids, the order in which blocks were made, and the order of a block's predecessors and of a value's uses,
 - debug table ids and order, since a file, location, site or variable is compared by what it holds wherever it is named and the debug types are compared as a set keyed by their keys.
@@ -148,7 +149,7 @@ module
   items       = { item } ;
   version     = "mirl" string ";" ;
   target      = "target" "{" field { "," field } "}" ";" ;
-  field       = ident ":" string ;
+  field       = ident ":" string | "ext" ":" "[" [ string { "," string } ] "]" ;
   language    = "language" "{" "name" ":" string "," "code" ":" uint "}" ";" ;
   item        = typedef | debug | global | function ;
 
@@ -159,7 +160,13 @@ module
   run under none), `abi` the member of the architecture's convention axis and
   `isa` the instruction set every machine of the target has, as masc spells
   the selection. a reader refuses an empty part, a missing one and one it
-  does not know. the language statement spells the source language's name
+  does not know. `ext`, which may be left out, lists the extensions the
+  build adds over `isa`, each as masc spells it, as mach.toml's `ext` and
+  mirl's `--ext` add them, and the printer writes it only when the build
+  adds one. a compile opens its basis with them and refuses a module whose
+  extensions are not the ones its build was opened with, so a text names
+  what its build compiled. `-t` states a target in place of the module's,
+  with the extensions `--ext` adds. the language statement spells the source language's name
   and its DW_LANG code: a pair one of mirl's rows in `mirl.ir.language`
   states is that row, any other the module holds as a row of its own, and a
   name of one of mirl's rows with another code is refused. the version is
