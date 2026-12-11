@@ -324,9 +324,13 @@ val c: *Convention = mirl.target.abi.call.of(target);                           
 val r: Resolved    = mirl.target.abi.convention.resolve(a, c, opt[*Context].some{?ctx});     # res[Resolved, convention.Error]
 mirl.target.abi.call.classify(a, ?layout, ?r, signature, statement)                    # res[Assignment, Error]
 mirl.target.abi.call.tail(?r, ?assignment)                                             # bool
+mirl.target.abi.call.row_of(target, calling)                                           # opt[*Convention]
+mirl.target.abi.call.interchangeable(a, ?layout, ?caller, ?callee, entered, own)       # res[bool, Error]
 ```
 
 `classify` describes each argument and result type through the **type view**, a tree of nodes whose every size, alignment and offset was asked of the data layout, and runs the row's result classifier and then its argument classifier over it. It is the only caller of a row's classifiers, as `tail` is of its tail rule. The **assignment** it returns states, for each argument and result, whether it travels by value or by reference to a copy the caller makes and owns, and its **pieces**: for each piece a place (a register by masc's identity, a stack offset that is fixed or scales, or an operand of the target's own call form), the offset and size of the bytes it carries, how the offset and size scale, and how the rest of its place is filled. A narrow integer piece in an operand place is extended to the row's word, as wasm's basic C ABI passes an `i8` as an `i32`.
+
+`row_of` is the row a function type's convention picks on a target. `interchangeable` says whether a call through `entered` under the row `caller` reaches a function defined as `own` under the row `callee` with no code between, so a front end may name the function itself where a function of `entered` is expected. It holds where both signatures classify into the same pieces, place for place and fill for fill, with no result by reference, where `callee` keeps every register `caller` preserves at least as wide and reserves each it reserves, and where the two frames keep one alignment at a call, leave the return address in one place, return through no exit routine, and `callee` uses no more of the red zone or the shadow area than `caller` grants. Neither row may take a leading argument. A `(ptr, ptr) i32` comparator under the mach row is interchangeable with the platform's on x86-64 System V, AAPCS64, darwinpcs and Windows on Arm, and not on win64, whose mach row clobbers `rsi`, `rdi` and `xmm6` to `xmm15`, which win64 preserves.
 
 ### The placement query
 
