@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Fixed
+
+- A tag or other aggregate wider than mach's own row carries in registers is built in place where a call's result by reference is stored. Before, forwarding read its case and payload out of the stored value, which took it apart word by word into its slot. That made mach 8.0's own binary 41% larger and its builds 20% slower than 7.17's (#1085).
+
 ## [0.19.0] - 2026-12-11
 
 ### Changed
