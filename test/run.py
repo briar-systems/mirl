@@ -24,6 +24,8 @@
 # case an operand's form must take, such as an address written back.
 # a `# hides:` line names fragments of instruction text, separated by `;`, that no instruction
 # line of any listing holds, as a form a case must not take.
+# an `# omits:` line names fragments, separated by `;`, that no line of any listing holds, its
+# directives and labels included, as a symbol a case must not define, such as a pooled constant.
 # a `# bytes:` line names runs of bytes, in hex and separated by `;`, that the object of every
 # compile holds, for a target that writes no listing, as wasm's encoding of a memarg's offset.
 # every SPIR-V module a compile writes passes spirv-val. an object declares Linkage, which no
@@ -255,7 +257,7 @@ def one(cfg, version, path):
                 lost = [r.strip() for r in h['bytes'].split(';') if r.strip() and bytes.fromhex(r.strip()) not in held]
                 if lost:
                     fails.append(f'{rel} [{where}, {state}] object holds no ' + '; '.join(lost))
-            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h:
+            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'omits' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
                 q = subprocess.run(base + ['--emit', 'asm', '-o', listing], capture_output=True, text=True)
                 if q.returncode != 0:
@@ -275,6 +277,10 @@ def one(cfg, version, path):
                 shown = [f for f in (x.strip() for x in h.get('hides', '').split(';')) if f and any(f in l for l in lines)]
                 if shown:
                     fails.append(f'{rel} [{where}, {state}] listing shows ' + '; '.join(shown))
+                whole = open(listing, encoding='utf-8').read()
+                kept = [f for f in (x.strip() for x in h.get('omits', '').split(';')) if f and f in whole]
+                if kept:
+                    fails.append(f'{rel} [{where}, {state}] listing holds ' + '; '.join(kept))
     return done, fails
 
 
