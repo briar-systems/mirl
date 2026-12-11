@@ -44,7 +44,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `fpromote` | `operand` | `to` a type | lanewise | propagates |
 | `bitcast` | `operand` | `to` a type | none | propagates |
 | `ptrtoint` | `operand` | `to` a type | none | propagates |
-| `vsplat` | `scalar` | `vector` a type | none | propagates |
 | `vbuild` | any number of value operands | `vector` a type | none | propagates |
 | `vshuffle` | `lhs`, `rhs` | `vector` a type, `lanes` a lane list | none | propagates |
 | `vextract` | `vector` | `lane` a lane index | none | propagates |
@@ -105,7 +104,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `reduce.fminnum` | `operand` | none | across | propagates |
 | `reduce.fmaxnum` | `operand` | none | across | propagates |
 | `reduce.fmul.seq` | `operand` | none | across | propagates |
-| `atomic.sub` | `address`, `value` | `order` a memory ordering | none | declared |
 | `atomic.and` | `address`, `value` | `order` a memory ordering | none | declared |
 | `atomic.or` | `address`, `value` | `order` a memory ordering | none | declared |
 | `atomic.xor` | `address`, `value` | `order` a memory ordering | none | declared |
@@ -147,10 +145,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `slot.end` | `slot` | none | none | no results |
 | `rotl` | `lhs`, `rhs` | none | lanewise | propagates |
 | `rotr` | `lhs`, `rhs` | none | lanewise | propagates |
-| `ext.low.u` | `operand` | `to` a type | none | propagates |
-| `ext.high.u` | `operand` | `to` a type | none | propagates |
-| `ext.low.s` | `operand` | `to` a type | none | propagates |
-| `ext.high.s` | `operand` | `to` a type | none | propagates |
 | `ext.sum.u` | `operand` | `to` a type | none | propagates |
 | `ext.sum.s` | `operand` | `to` a type | none | propagates |
 | `mul.ext.u` | `lhs`, `rhs` | `to` a type | none | propagates |
@@ -704,21 +698,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - secrecy: propagates
 - vector: none
 - address: formed or read as a number, so only under physical addressing once legal, or of pointers the build's addressing model holds as addresses
-
-### `vsplat`
-
-- operands: `scalar`
-- immediates: `vector` a type
-- targets: 0
-- typing:
-  - `scalar` is an integer, a float or a pointer
-  - the type in `vector` is a vector
-  - `scalar` and the type in `vector` have the same lane type, a scalar being its own lane
-- results:
-  - one result of the type in `vector`
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: none
 
 ### `vbuild`
 
@@ -1569,22 +1548,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - vector: across
 - order: sequential
 
-### `atomic.sub`
-
-- operands: `address`, `value`
-- immediates: `order` a memory ordering
-- targets: 0
-- typing:
-  - `address` is a pointer
-  - `value` is an integer
-  - `order` is one of relaxed, acquire, release, acq_rel, seq_cst
-- results:
-  - one result of the type of `value`
-- effects: reads memory, writes memory
-  - traps when the address in `address` cannot be accessed
-- secrecy: declared
-- vector: none
-
 ### `atomic.and`
 
 - operands: `address`, `value`
@@ -2184,58 +2147,6 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - effects: speculatable, mergeable
 - secrecy: propagates
 - vector: lanewise
-
-### `ext.low.u`
-
-- operands: `operand`
-- immediates: `to` a type
-- targets: 0
-- typing:
-  - the type in `to` and `operand` are vectors of integers, the first holding half the lanes of the second, each twice as wide
-- results:
-  - one result of the type in `to`
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: none
-
-### `ext.high.u`
-
-- operands: `operand`
-- immediates: `to` a type
-- targets: 0
-- typing:
-  - the type in `to` and `operand` are vectors of integers, the first holding half the lanes of the second, each twice as wide
-- results:
-  - one result of the type in `to`
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: none
-
-### `ext.low.s`
-
-- operands: `operand`
-- immediates: `to` a type
-- targets: 0
-- typing:
-  - the type in `to` and `operand` are vectors of integers, the first holding half the lanes of the second, each twice as wide
-- results:
-  - one result of the type in `to`
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: none
-
-### `ext.high.s`
-
-- operands: `operand`
-- immediates: `to` a type
-- targets: 0
-- typing:
-  - the type in `to` and `operand` are vectors of integers, the first holding half the lanes of the second, each twice as wide
-- results:
-  - one result of the type in `to`
-- effects: speculatable, mergeable
-- secrecy: propagates
-- vector: none
 
 ### `ext.sum.u`
 
