@@ -9,6 +9,24 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-11
+
+### Added
+
+- Loops that leave early on a lanewise test vectorise. The vector loop computes each exit's comparison lanewise after its loads, and where any lane takes an exit it stores nothing of that vector and finishes in the scalar loop from that vector's first trip. A loop vectorises this way only where every load lies in a global holding every trip's bytes, so a loop through an unknown pointer stays scalar. A global declaration now states its definition's type, so a non-weak, non-TLS, unsectioned `ext var` counts as there to read, and LICM may hoist a constant-offset load inside one out of a loop. An `extract` reads through the `insert`s that built its aggregate, and a constant factor that fits the narrow lane forms a widening product (#985).
+
+### Changed
+
+- **Breaking:** a module's target statement states the extensions its build adds (`ext: [...]`), and a module whose statement names extensions other than its build's is refused. `mirl compile` on an emitted module now selects for the extensions it was built with (#1010).
+- On x86, a float or vector zero is made in its register (`xorps`/`pxor`), and shared and hoisted like any other constant, where it was loaded from a pooled constant. A rotate by width less one is a rotate by one the other way (#1015, #1064).
+- The constants pass drops a copy of a constant's register, so a widening product's sign extension of a splat hoists out of its loop on every register target (#1029).
+- The compiler range admits mach 8: `mach = ">=7.17.0, <9"`.
+
+### Fixed
+
+- Loop jamming refuses an inner loop with an early exit. Since early-exit loops count as counted loops, jamming fused one and the fused loop stored what the source never stores. No release carried this (#1070).
+- Threading a `cbr` edge past slot markers puts the edge through a block of its own, where it moved the markers onto the other edge's path (#830).
+
 ## [0.17.0] - 2026-12-11
 
 ### Added
