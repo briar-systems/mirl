@@ -1,0 +1,281 @@
+# atomics of two words made compare and exchange loops
+#
+# a target that swaps two words atomically (`capability.Paired`), on a build meeting its condition, makes every
+# other atomic of an integer two of its words wide out of that swap, as risc-v's amocas.d on riscv32, x86-64's
+# cmpxchg16b and aarch64's casp or ldxp and stxp make an i64 or an i128. the pass runs ahead of the wide legalisation,
+# which splits the swap into `atomic.cmpxchg.words` and the loop's arithmetic into words, so the operations
+# themselves are the ir's:
+#
+# - a load is a compare and exchange expecting zero and storing zero at its ordering for both outcomes, which
+#   writes zero only where zero is held, and gives the value held. it writes its location either way, so it faults
+#   on memory no store may reach and is no read that leaves the line alone. a native atomic load of two words, as
+#   some targets give under alignment or cpu rules, is not assumed.
+# - a store, and every read, modify and write, loads the value held plainly, volatile, so no pass merges or drops
+#   it, then loops: the new value is made from the value expected, as the operation states, and swapped in, the
+#   swap's failure giving the value held, which the next trip expects. the loop leaves once the swap stores, and a
+#   read, modify and write gives the value it expected, the one held before. the swap orders as the operation
+#   states when it stores and relaxed when it fails, as the failed trips make no access the program sees.
+#
+# a compare and exchange is the wide legalisation's, and an atomic wider than two words stays for its refusal. the
+# loop branches on whether the swap stored, which reads the value held as the operation always did, so a function
+# held to constant time keeps its guarantee where its walk accepts the operation.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.view.View;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+
+use mirl.fold.word;
+use mirl.ir.body;
+use mirl.ir.body.Records;
+use mirl.ir.contents;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Place;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Request;
+use mirl.ir.metadata.Flags;
+use mirl.ir.metadata.NO_FLAGS;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.rule.Ordering;
+use mirl.ir.opcode.table;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.build.builder;
+use mirl.legal.emit;
+use mirl.legal.emit.Lane;
+use mirl.legal.emit.Site;
+use mirl.legal.wide;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+
+# the pass: it splits the block of each atomic it rewrites around a loop
+pub val SWAPS: Pass = Pass{name: "swaps", kind: Kind.legalise{}, scope: Scope.function{visit}, preserves: cache.NONE, time: Time.keeps{}};
+
+# the atomics the pass makes of the swap
+val TAKEN: [12]Opcode = [12]Opcode{table.ATOMIC_LOAD, table.ATOMIC_STORE, table.ATOMIC_ADD, table.ATOMIC_AND, table.ATOMIC_OR, table.ATOMIC_XOR, table.ATOMIC_NAND, table.ATOMIC_XCHG, table.ATOMIC_SMAX, table.ATOMIC_SMIN, table.ATOMIC_UMAX, table.ATOMIC_UMIN};
+
+fun taken(op: Opcode) bool {
+    var k: usize = 0;
+    for (k < $length_of(TAKEN)) {
+        if (TAKEN[k] == op) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# the ordering an atomic states, its last immediate
+fun ordering_of(d: *InstructionData) Ordering {
+    val n: usize = d.immediates.len;
+    if (n > 0) {
+        val imm: Immediate = d.immediates.data[n - 1];
+        if (sel imm.ordering) { ret imm.ordering; }
+    }
+    ret Ordering.seq_cst{};
+}
+
+# the swap of `p` from `expected` to `desired`, its outcomes ordered as `stored` and `failed`
+fun swap(s: *Site, p: Value, expected: Value, desired: Value, stored: Ordering, failed: Ordering) Instruction {
+    var ops: [3]Value     = [3]Value{p, expected, desired};
+    var imm: [2]Immediate = [2]Immediate{Immediate.ordering{stored}, Immediate.ordering{failed}};
+    ret emit.emit(s, table.ATOMIC_CMPXCHG, Slice[Value]{data: ?ops[0], size: 3}, Slice[Immediate]{data: ?imm[0], size: 2});
+}
+
+# the value a read, modify and write stores, made from the value expected and its operand
+fun updated(s: *Site, op: Opcode, held: Value, x: Value, ty: Type) res[Value, refusal.Error] {
+    if (op == table.ATOMIC_STORE || op == table.ATOMIC_XCHG) { ret res[Value, refusal.Error].ok{x}; }
+    if (op == table.ATOMIC_ADD)                               { ret res[Value, refusal.Error].ok{emit.binary(s, table.ADD, held, x)}; }
+    if (op == table.ATOMIC_AND)                               { ret res[Value, refusal.Error].ok{emit.binary(s, table.AND, held, x)}; }
+    if (op == table.ATOMIC_OR)                                { ret res[Value, refusal.Error].ok{emit.binary(s, table.OR, held, x)}; }
+    if (op == table.ATOMIC_XOR)                               { ret res[Value, refusal.Error].ok{emit.binary(s, table.XOR, held, x)}; }
+    if (op == table.ATOMIC_NAND) {
+        val res_ones: res[Value, refusal.Error] = emit.constant(s, ty, word.small(0 - 1));
+        if (sel res_ones.err) { ret res_ones; }
+        ret res[Value, refusal.Error].ok{emit.binary(s, table.XOR, emit.binary(s, table.AND, held, x), res_ones.ok)};
+    }
+    var less: Opcode = table.LT_S;
+    if (op == table.ATOMIC_UMAX || op == table.ATOMIC_UMIN) { less = table.LT_U; }
+    # the operand is chosen where it is the greater for a maximum and the lesser for a minimum
+    var chosen: Value = emit.binary(s, less, held, x);
+    if (op == table.ATOMIC_SMIN || op == table.ATOMIC_UMIN) { chosen = emit.binary(s, less, x, held); }
+    ret res[Value, refusal.Error].ok{emit.ternary(s, table.SELECT, chosen, x, held)};
+}
+
+# a load as one swap of zero for zero, which gives the value held
+fun loaded(s: *Site, i: Instruction, ty: Type) err[refusal.Error] {
+    val d:        *InstructionData          = ?s.b.instructions.data[i];
+    val o:        Ordering                  = ordering_of(d);
+    val p:        Value                     = d.operands.data[0];
+    val r:        Value                     = d.results.data[0];
+    val res_zero: res[Value, refusal.Error] = emit.constant(s, ty, word.small(0));
+    if (sel res_zero.err) { ret err[refusal.Error].err{res_zero.err}; }
+    emit.begin(s, i);
+    emit.secret(s, s.b.values.data[r].secret);
+    val made: Instruction = swap(s, p, res_zero.ok, res_zero.ok, o, o);
+    val held: Value       = emit.result(s, made, 0);
+    val err_done: err[refusal.Error] = emit.done(s);
+    if (sel err_done.err) { ret err_done; }
+    val err_moved: err[refusal.Error] = refusal.edit(body.replace(s.m, s.f, r, held, Records.follow{}));
+    if (sel err_moved.err) { ret err_moved; }
+    ret refusal.edit(body.erase(s.m, s.f, i));
+}
+
+# a store or a read, modify and write as a loop of swaps, the value held before given where the operation gives it
+fun looped(s: *Site, i: Instruction, ty: Type, bytes: u64) err[refusal.Error] {
+    val b:     *Body            = s.b;
+    val d:     *InstructionData = ?b.instructions.data[i];
+    val op:    Opcode           = d.opcode;
+    val o:     Ordering         = ordering_of(d);
+    val p:     Value            = d.operands.data[0];
+    val x:     Value            = d.operands.data[1];
+    var hides: bool             = b.values.data[x].secret;
+    var r:     opt[Value]       = opt[Value].none{};
+    if (d.results.len > 0) {
+        r = opt[Value].some{d.results.data[0]};
+        if (b.values.data[d.results.data[0]].secret) { hides = true; }
+    }
+    val place: Place = b.instructions.data[i].place;
+    if (!(sel place.placed)) { ret err[refusal.Error].err{refusal.Error.reason{"an atomic placed in no block"}}; }
+    val k: Block = place.placed;
+
+    var after:    [1]Declaration          = [1]Declaration{Declaration{type: ty, secret: hides, name: opt[View].none{}}};
+    var trip:     [1]Declaration          = [1]Declaration{Declaration{type: ty, secret: hides, name: opt[View].none{}}};
+    val res_rest: res[Block, module.Error] = body.split_block(s.m, s.f, i, Slice[Declaration]{data: ?after[0], size: 1});
+    if (sel res_rest.err) { ret err[refusal.Error].err{refusal.Error.ir{res_rest.err}}; }
+    val rest: Block = res_rest.ok;
+    builder.derive(?s.bld, i);
+    val step: Block = builder.block(?s.bld, Slice[Declaration]{data: ?trip[0], size: 1});
+
+    builder.at_end(?s.bld, k);
+    builder.secret(?s.bld, hides);
+    var f: Flags = NO_FLAGS;
+    f.volatile = true;
+    builder.flags(?s.bld, f);
+    var at:   [1]Value     = [1]Value{p};
+    var kind: [2]Immediate = [2]Immediate{Immediate.ty{ty}, Immediate.alignment{bytes}};
+    val first: Instruction = emit.emit(s, table.LOAD, Slice[Value]{data: ?at[0], size: 1}, Slice[Immediate]{data: ?kind[0], size: 2});
+    builder.flags(?s.bld, NO_FLAGS);
+    var start: [1]Value  = [1]Value{emit.result(s, first, 0)};
+    var enter: [1]Branch = [1]Branch{Branch{block: step, arguments: Slice[Value]{data: ?start[0], size: 1}}};
+    builder.emit(?s.bld, Request{opcode: table.BR, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?enter[0], size: 1}});
+
+    builder.at_start(?s.bld, step);
+    builder.secret(?s.bld, hides);
+    val expected: Value                     = builder.parameter(?s.bld, step, 0);
+    val res_new:  res[Value, refusal.Error] = updated(s, op, expected, x, ty);
+    if (sel res_new.err) { ret err[refusal.Error].err{res_new.err}; }
+    val made:   Instruction = swap(s, p, expected, res_new.ok, o, Ordering.relaxed{});
+    var found:  [1]Value    = [1]Value{emit.result(s, made, 0)};
+    var before: [1]Value    = [1]Value{expected};
+    var test:   [1]Value    = [1]Value{emit.result(s, made, 1)};
+    var ways:   [2]Branch   = [2]Branch{Branch{block: rest, arguments: Slice[Value]{data: ?before[0], size: 1}}, Branch{block: step, arguments: Slice[Value]{data: ?found[0], size: 1}}};
+    builder.emit(?s.bld, Request{opcode: table.CBR, operands: Slice[Value]{data: ?test[0], size: 1}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?ways[0], size: 2}});
+    val err_done: err[refusal.Error] = emit.done(s);
+    if (sel err_done.err) { ret err_done; }
+
+    if (sel r.some) {
+        val err_moved: err[refusal.Error] = refusal.edit(body.replace(s.m, s.f, r.some, b.blocks.data[rest].parameters.data[0], Records.follow{}));
+        if (sel err_moved.err) { ret err_moved; }
+    }
+    ret refusal.edit(body.erase(s.m, s.f, i));
+}
+
+# what a rewrite did to an instruction's block
+tag Made: u8 {
+    nothing;
+    rewritten;
+    split;
+}
+
+# rewrite an instruction if it is an atomic of two words the build swaps
+fun consider(s: *Site, i: Instruction, word_bits: u32) res[Made, refusal.Error] {
+    val d: *InstructionData = ?s.b.instructions.data[i];
+    if (!taken(d.opcode)) { ret res[Made, refusal.Error].ok{Made.nothing{}}; }
+    var ty: Type = 0;
+    if (d.opcode == table.ATOMIC_STORE) { ty = s.b.values.data[d.operands.data[1]].type; }
+    or                                  { ty = s.b.values.data[d.results.data[0]].type; }
+    val res_lane: res[opt[Lane], refusal.Error] = emit.lane_of(s.m, ty);
+    if (sel res_lane.err)     { ret res[Made, refusal.Error].err{res_lane.err}; }
+    if (sel res_lane.ok.none) { ret res[Made, refusal.Error].ok{Made.nothing{}}; }
+    val bits: u32 = res_lane.ok.some.bits;
+    if (res_lane.ok.some.lanes != 0 || bits != 2 * word_bits) { ret res[Made, refusal.Error].ok{Made.nothing{}}; }
+    if (d.opcode == table.ATOMIC_LOAD) {
+        val err_loaded: err[refusal.Error] = loaded(s, i, ty);
+        if (sel err_loaded.err) { ret res[Made, refusal.Error].err{err_loaded.err}; }
+        ret res[Made, refusal.Error].ok{Made.rewritten{}};
+    }
+    val err_looped: err[refusal.Error] = looped(s, i, ty, (bits / 8)::u64);
+    if (sel err_looped.err) { ret res[Made, refusal.Error].err{err_looped.err}; }
+    ret res[Made, refusal.Error].ok{Made.split{}};
+}
+
+# whether a body holds an atomic the pass takes
+fun concerned(b: *Body) bool {
+    var k: usize = 0;
+    for (k < $length_of(TAKEN)) {
+        if (contents.holds(?b.contents.opcodes, TAKEN[k])) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# rewrite the atomics of two words of one function on a build that swaps two words
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err)        { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    if (!concerned(res_body.ok)) { ret res[bool, refusal.Error].ok{false}; }
+    val res_unpaired: res[opt[str], refusal.Error] = wide.unpaired(c);
+    if (sel res_unpaired.err)     { ret res[bool, refusal.Error].err{res_unpaired.err}; }
+    if (sel res_unpaired.ok.some) { ret res[bool, refusal.Error].ok{false}; }
+    val word_bits: u32 = wide.word_of(?c.t.caps);
+
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+
+    var s:       Site  = emit.init(c.m, u.f, res_body.ok, ?scratch);
+    var changed: bool  = false;
+    var k:       usize = 0;
+    for (k < res_body.ok.blocks.len) {
+        if (!res_body.ok.blocks.data[k].erased) {
+            var n: Instruction = res_body.ok.blocks.data[k].first;
+            for (n != NO_INSTRUCTION) {
+                arena.reset(?ar);
+                val i: Instruction = n;
+                n = res_body.ok.instructions.data[i].next;
+                val res_done: res[Made, refusal.Error] = consider(?s, i, word_bits);
+                if (sel res_done.err) { ret res[bool, refusal.Error].err{res_done.err}; }
+                if (!(sel res_done.ok.nothing)) { changed = true; }
+                # the rest of the block moved to a block of its own, which the walk reaches in turn
+                if (sel res_done.ok.split) { n = NO_INSTRUCTION; }
+            }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}

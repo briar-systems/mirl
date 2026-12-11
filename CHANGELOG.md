@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Added
+
+- Atomics of two words on every build that swaps two words: an i64 on riscv32 with Zacas, an i128 on x86-64 with cx16, and an i128 on every aarch64 build. A load is one compare and exchange of zero for zero, so it writes its location and faults on read-only memory, as gcc's and clang's 16-byte atomics do. A store and every read-modify-write loop on the swap from a plain load (`mirl.legal.swaps`). No native wide atomic load is assumed (#1039).
+
 ## [0.18.0] - 2026-12-11
 
 ### Added
