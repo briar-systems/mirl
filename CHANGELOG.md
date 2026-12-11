@@ -12,6 +12,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 ### Added
 
 - Atomics of two words on every build that swaps two words: an i64 on riscv32 with Zacas, an i128 on x86-64 with cx16, and an i128 on every aarch64 build. A load is one compare and exchange of zero for zero, so it writes its location and faults on read-only memory, as gcc's and clang's 16-byte atomics do. A store and every read-modify-write loop on the swap from a plain load (`mirl.legal.swaps`). No native wide atomic load is assumed (#1039).
+- RISC-V atomics on builds with only part of A. With Zalrsc alone, every read-modify-write is an lr/sc loop, including word add, exchange, and, or, xor, minimum and maximum. With Zaamo and Zacas but no Zalrsc, every byte and halfword operation is an `amocas.w` loop on its aligned word. The atomics legalisation now admits A, Zalrsc, or Zaamo with Zacas (#1039).
 
 ## [0.18.0] - 2026-12-11
 
