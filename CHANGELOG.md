@@ -9,6 +9,18 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-11
+
+### Changed
+
+- **Breaking:** mirl takes masc `^0.9.1` and mink `^0.10.4`. masc 0.9 settles a chosen inline register operand at the part of its class an instruction admits, and its register constraint is a class with a range of members (`inline.Registers`). A project that depends on mirl and on masc moves masc to 0.9 with it. `mirl.machine.inline.Error` gains `narrow`, for a value wider than the part of the registers its operand is settled at (#878).
+
+### Fixed
+
+- Inline assembly naming a value in part of the register class that holds it builds. Two cases are covered: a `vec[4, f32]` in an xmm operand under avx, which is held in ymm, and an f32 in a legacy `movss` under avx512f, which is placed in xmm0 to xmm15. Where masc settles the part as a whole low view, such as a 32-bit integer in the 64-bit registers or xmm within ymm, the value is named through that view with no copy. Where the part is a subset of the members, the value is copied into a register of that part around the block, and the allocator holds the block's registers within it (#878).
+- A vector of 16-bit elements by value under avx, such as `vec[16, f16]`, is carried in ymm0 as 64-bit lanes where it was refused as not carried in pieces. A vector register's piece of 16 bytes or any wider power of two is that many 64-bit lanes (#878).
+- `doc/ir.md` states that `declassify` gives the bits of its type, and that what a register holds past them is no part of the value (#878).
+
 ## [0.18.1] - 2026-12-11
 
 ### Added
