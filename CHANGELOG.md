@@ -13,6 +13,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 - A tag or other aggregate wider than mach's own row carries in registers is built in place where a call's result by reference is stored. Before, forwarding read its case and payload out of the stored value, which took it apart word by word into its slot. That made mach 8.0's own binary 41% larger and its builds 20% slower than 7.17's (#1085).
 - A local whose address escapes and whose storage `slot.begin` and `slot.end` scope no longer shares its frame storage with spills made while it is in use. A spill into such a slot ended its lifetime for the sharing, so earlier spills took its storage and overwrote it. In mach-quic at release, a `u64` passed by address read back stale (mach#5317) (#1088).
+- mirl takes masc `^0.9.2`, whose `register.held_members` is a lookup. Selection asks it for every row it tries for an inline operand, and with masc 0.9.1 that count made mach compile 18% more slowly than with mirl 0.18 (#1086).
 
 ## [0.19.0] - 2026-12-11
 
