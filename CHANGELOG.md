@@ -9,6 +9,31 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-10
+
+### Added
+
+- Every atomic selects at every ordering on every target, and a build that cannot carry one refuses it by name (#1025).
+- A linkage states which code may name its symbol, `#[naming(program)]` or `#[naming(unit)]`, with `foreign` the default. A new `prune` pass erases unit functions nothing references, and the inliner expands a unit function at its one reference (#795).
+- aarch64 pairs adjacent loads and stores into `ldp`/`stp`, packed copy steps move two vectors a trip, and a copy of known length gets a constant trip count on targets with no copy instruction (#1044).
+- aarch64 add, subtract and compare take a shifted 12-bit immediate (#1034), stores take a register offset, and branches read a compare's flags directly (#994).
+- A call is handed the slot a by-reference argument dies in, with no copy, when nothing reads the slot after the call on any path (#1043).
+- Dead-code removal drops an unread load of a frame slot's bytes (#1042).
+- Constants built from constants are shared and hoisted (#1041).
+
+### Changed
+
+- Breaking: `gt` and `ge` (integer and float) and the float compares that are the `not` of a kept one are removed, folded into `lt`, `le` and the kept compares with operands exchanged (#1024).
+- Breaking: the wasm `threads` refusal is gone, since every atomic now selects (#1025).
+- Lone-branch blocks are spliced into their predecessor, vector accesses state the alignment their base and offsets prove, and a load read only by an integer compare becomes its memory operand (#1002).
+- A symbol's stepped constant offsets fold into one, and aarch64 shares symbol addresses (#989).
+- An accumulator chain is regrouped so its parameter combines last (#1028), and aarch64 vector shifts by a known count use the immediate form (#1030).
+- x86: a rotate by one takes the short D1/D0 form, a ymm zero is `vpxor xmm`, and fill bytes go straight into eax. Requires masc ^0.7.1 (#1049, #999).
+
+### Fixed
+
+- wasm numbered function symbols by function index, so after an erased function every call and address named the wrong symbol, refused or silently mislinked. Symbols are now numbered over the functions the object holds (#1057).
+
 ## [0.15.0] - 2026-12-10
 
 ### Added
