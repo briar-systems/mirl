@@ -201,8 +201,9 @@ types
   `stride` states the bytes from one element to the next, and one with no
   count is a run-time array, `[]i32` or `[stride 8]i32`. a signature's
   bracketed name is its calling convention, mink's psabi row of the
-  target's architecture by its name, or that, a dot and a bridge role's word
-  (`arm64ec.x64`), refused when it names no such row, none when left out, and it has
+  target's architecture by its name, or that, a dot and a role's word, a
+  bridge's (`arm64ec.x64`) or mach's own (`sysv64.mach`), refused when it
+  names no such row, none when left out, and it has
   no results when it states none. a parameter or result may state how an
   integer is extended, `sext` or `zext`, and it is part of the type:
   `fun(i8 sext)` and `fun(i8)` are different types. a last `...` among the
