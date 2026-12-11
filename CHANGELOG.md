@@ -9,6 +9,24 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-11
+
+### Added
+
+- Each abi row gains an internal row in the new `mach` role, the convention mach-made code uses to call mach-made code, spelled `<abi>.mach` (`fun[sysv64.mach](...)`). One data-driven classifier places values: up to the row's spread of words travel in registers of their words' kinds (a tag's discriminant and payload included), each float takes its own float register, narrow integers extend as declared, and anything larger goes whole on the stack or by reference. Rows exist for sysv64, win64, the three aarch64 abis, all seven riscv rows and wasm basic. arm64ec and spirv have none. An entry between the two conventions is elided where both place the signature the same way. A call reserves its callee row's home space, and the verifier refuses a foreign-naming function under the role (#1013).
+- Named forms (`mirl.ir.form`): a pattern of opcodes read from a root and its operands, which a target may compute whole. Capability rows are keyed by (opcode, form), selection rules match a form's parts, and a target states the scalar forms it computes as rows that are checked against its rules when its basis opens (#1024).
+
+### Changed
+
+- **Breaking:** `vsplat`, `atomic.sub`, `ext.low.u`, `ext.high.u`, `ext.low.s` and `ext.high.s` are removed as opcodes. They are the named forms `vbuild` of one value, `atomic.add` of a `neg`, and `ext.u`/`ext.s` of a half `vshuffle`. Every target's output is unchanged, except that two atomic subtracts sharing one negation on aarch64 and riscv take one extra instruction. `rotl`, `rotr` and the `mul.ext` family stay opcodes (#1024).
+- **Breaking:** address significance is owned by masc's builder. mirl states it with `build.signify` and `build.addressed` before finish, so listings restate it exactly. Requires masc ^0.8.0 and mink ^0.10.0 (#1062).
+
+### Fixed
+
+- On COFF a moved weak symbol's default stayed address-significant, so an only-called function was never folded (#1062).
+- On aarch64 ELF the `$d`/`$x` mapping symbols were marked address-significant (#1062).
+- wasm seeded every result of a call to a secret function as secret, overriding the callee's declared public results, so the constant-time check refused correct code (#1013).
+
 ## [0.16.0] - 2026-12-10
 
 ### Added
