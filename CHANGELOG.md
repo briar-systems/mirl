@@ -9,10 +9,22 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-11
+
 ### Added
 
 - Atomics of two words on every build that swaps two words: an i64 on riscv32 with Zacas, an i128 on x86-64 with cx16, and an i128 on every aarch64 build. A load is one compare and exchange of zero for zero, so it writes its location and faults on read-only memory, as gcc's and clang's 16-byte atomics do. A store and every read-modify-write loop on the swap from a plain load (`mirl.legal.swaps`). No native wide atomic load is assumed (#1039).
 - RISC-V atomics on builds with only part of A. With Zalrsc alone, every read-modify-write is an lr/sc loop, including word add, exchange, and, or, xor, minimum and maximum. With Zaamo and Zacas but no Zalrsc, every byte and halfword operation is an `amocas.w` loop on its aligned word. The atomics legalisation now admits A, Zalrsc, or Zaamo with Zacas (#1039).
+
+- A sibling call in tail position, whose arguments fit the caller's own incoming argument area and whose result is returned unchanged, is a jump on x86-64 (`jmp`), aarch64 (`b`) and riscv (`auipc` with `jalr x0`). The epilogue runs before the jump. The ir marks the call `tail` where the abi legalisation admits it (#1061).
+
+### Changed
+
+- mirl requires mach 8 (`mach = "^8"`). Dependencies are pinned in `mach.toml` by `pin`, as mach 8 reads them, in place of gitlinks, at masc 0.8.2, mink 0.10.3, std 10.8.3, yaml 0.1.1, deflate 0.1.3, zstd 0.1.1 and crypto 0.30.2. mach 7 users keep 0.18.0, since 7.17 skips a release whose range excludes it (mach#5311).
+
+### Fixed
+
+- Taking a set of blocks out of a function costs the set, not the function: `erase_unreached` marks the blocks by epoch, where it built a flag for every block on each call, which made bypassing many blocks quadratic (#1054).
 
 ## [0.18.0] - 2026-12-11
 
