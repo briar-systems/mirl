@@ -24,6 +24,8 @@
 # case an operand's form must take, such as an address written back.
 # a `# hides:` line names fragments of instruction text, separated by `;`, that no instruction
 # line of any listing holds, as a form a case must not take.
+# a `# once:` line names fragments of instruction text, separated by `;`, each held by exactly one
+# instruction line of the listing of every compile, as a constant a case forms once.
 # an `# omits:` line names fragments, separated by `;`, that no line of any listing holds, its
 # directives and labels included, as a symbol a case must not define, such as a pooled constant.
 # a `# bytes:` line names runs of bytes, in hex and separated by `;`, that the object of every
@@ -257,7 +259,7 @@ def one(cfg, version, path):
                 lost = [r.strip() for r in h['bytes'].split(';') if r.strip() and bytes.fromhex(r.strip()) not in held]
                 if lost:
                     fails.append(f'{rel} [{where}, {state}] object holds no ' + '; '.join(lost))
-            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'omits' in h:
+            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'once' in h or 'omits' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
                 q = subprocess.run(base + ['--emit', 'asm', '-o', listing], capture_output=True, text=True)
                 if q.returncode != 0:
@@ -277,6 +279,9 @@ def one(cfg, version, path):
                 shown = [f for f in (x.strip() for x in h.get('hides', '').split(';')) if f and any(f in l for l in lines)]
                 if shown:
                     fails.append(f'{rel} [{where}, {state}] listing shows ' + '; '.join(shown))
+                counted = [f for f in (x.strip() for x in h.get('once', '').split(';')) if f and sum(f in l for l in lines) != 1]
+                if counted:
+                    fails.append(f'{rel} [{where}, {state}] listing shows other than once ' + '; '.join(counted))
                 whole = open(listing, encoding='utf-8').read()
                 kept = [f for f in (x.strip() for x in h.get('omits', '').split(';')) if f and f in whole]
                 if kept:
