@@ -5,16 +5,16 @@
 #
 # <run> names a fresh directory out/example/<run>, which must not exist. mirl
 # must be built: mach build . -a mirl. the qemu user emulator of every lane
-# target and git must be on the path. the masc and mink programs are built
-# from the pinned dep/masc and dep/mink, over the pinned dep/std and dep/mink,
-# once per set of pins into out/example/tools/<pins>, with the compiler $MACH
-# (mach by default). $MASC and $MINK name built ones instead.
+# target must be on the path. the masc and mink programs are built from the
+# files of the pulled dep/masc and dep/mink, over the rest of mirl's dep/, once
+# per set of pins into out/example/tools/<pins>, with the compiler $MACH (mach
+# by default). $MASC and $MINK name built ones instead.
 #
 # the input set is every test/example/*.mirl, each a body whose first line is
 # its target statement and whose line "# exits <n>: ..." states the status its
 # program exits with, and the __mirl_exit every start stub calls, which masc
-# assembles for each lane target: test/example/exit-<arch>.s where one is
-# written for its architecture, test/example/exit.s, RISC-V's, otherwise. the lane targets are the
+# assembles for each lane target: test/example/exit-<arch>.masc where one is
+# written for its architecture, test/example/exit.masc, RISC-V's, otherwise. the lane targets are the
 # lines of test/lanes.sh, the one list of them. an
 # example is built for each by a copy whose target statement spells that target's
 # tuple, under the library's version statement, so an example states nothing a lane target lays out
@@ -79,15 +79,15 @@ reach() {
     echo $seen
 }
 
-# a shadow project of the pinned dependency `$1` in `$2`: its tracked files at
-# the pin, with every dependency it reaches declared as a path into mirl's own
-# dep/, since a path dependency is a copy without its own dep/ and its
+# a shadow project of the pinned dependency `$1` in `$2`: its files as dep pull
+# left them, with every dependency it reaches declared as a path into mirl's
+# own dep/, since a pulled dependency holds no dep/ of its own and its
 # dependencies resolve at the shadow's root
 shadow() {
     local reached d
     reached=$(reach "$1") || return 1
     mkdir -p "$2" || return 1
-    git -C "$repo/dep/$1" archive HEAD | tar -x -C "$2" || return 1
+    cp -R "$repo/dep/$1/." "$2" || return 1
     awk '
         /^\[dep\./ { skip = 1; next }
         /^\[/ { skip = 0 }
@@ -109,7 +109,9 @@ tool() {
     echo "$dir/out/$host_dir/debug/bin/$3"
 }
 
-pins=$(git -C "$repo" submodule status dep | awk '{ sub(/^[-+ U]/, "", $1); printf "%s", substr($1, 1, 12) }')
+# the pins mirl's manifest states, which dep pull realized in dep/
+pins=$(sed -n 's/^pin = "\([0-9a-f]\{12\}\).*/\1/p' "$repo/mach.toml" | tr -d '\n')
+[ -n "$pins" ] || { echo "example.sh: mach.toml states no pin" >&2; exit 2; }
 tools=$repo/out/example/tools/$pins
 masc=${MASC:-$(tool masc masc masc)} || exit 2
 mink=${MINK:-$(tool mink mink mink)} || exit 2
@@ -136,11 +138,11 @@ example() {
         fail "$target $name" "mirl compile refuses it: $(cat "$at.emit")"
         return
     fi
-    if ! "$mirl" compile "$src" "$flag" --verify --emit asm -o "$at.s" >"$at.emit" 2>&1; then
+    if ! "$mirl" compile "$src" "$flag" --verify --emit asm -o "$at.masc" >"$at.emit" 2>&1; then
         fail "$target $name" "mirl compile refuses its listing: $(cat "$at.emit")"
         return
     fi
-    if ! "$masc" assemble "$at.s" $masc_as -o "$at.rt.o" 2>"$at.as"; then
+    if ! "$masc" assemble "$at.masc" $masc_as -q -o "$at.rt.o" 2>"$at.as"; then
         fail "$target $name" "masc refuses the listing: $(cat "$at.as")"
         return
     fi
@@ -150,7 +152,7 @@ example() {
         echo "note $target $name: the reassembled object differs in bytes, masc disassemble of mirl's and of the reassembled, diffed:"
         diff -u "$at.dis" "$at.rt.dis"
     fi
-    if ! "$mink" link "$at.o" "$dir/exit.o" -o "$at" $link 2>"$at.link"; then
+    if ! "$mink" link "$at.o" "$dir/exit.o" -o "$at" $link -q 2>"$at.link"; then
         fail "$target $name" "the link is refused: $(cat "$at.link")"
         return
     fi
@@ -171,9 +173,9 @@ while read -r -u 3 target arch system env isa abi; do
     qemu=qemu-$arch
     dir=$out/$target
     mkdir -p "$dir" || exit 2
-    exit_s=$here/example/exit.s
-    [ -f "$here/example/exit-$arch.s" ] && exit_s=$here/example/exit-$arch.s
-    if ! "$masc" assemble "$exit_s" $masc_as -o "$dir/exit.o" 2>"$dir/exit.as"; then
+    exit_s=$here/example/exit.masc
+    [ -f "$here/example/exit-$arch.masc" ] && exit_s=$here/example/exit-$arch.masc
+    if ! "$masc" assemble "$exit_s" $masc_as -q -o "$dir/exit.o" 2>"$dir/exit.as"; then
         fail "$target exit" "masc refuses ${exit_s#$repo/}: $(cat "$dir/exit.as")"
         continue
     fi

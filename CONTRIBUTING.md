@@ -30,7 +30,7 @@ it with `mach build . -a opcodes` and run the `mirl-opcodes` program it writes
 beside `mirl`, redirecting its output to `doc/ir/opcodes.md`.
 
 Dependencies are `[dep.<name>]` tables in `mach.toml`, and the exact commit of
-each is the committed gitlink under `dep/`. There is no lock file.
+each is its `pin` there. There is no lock file.
 `mach dep pull .` realizes the committed pins and `mach dep update` moves them.
 
 

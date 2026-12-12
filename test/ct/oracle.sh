@@ -41,7 +41,7 @@
 # time, so mirl compiles them, each stating its channel on its line
 # "# channel <control|memory|latency>", which every analyzer that covers the
 # channel must flag. a case is put after the lane's target statement, compiled by
-# mirl and linked by mink with test/ct/oracle-<arch>.s, which masc assembles
+# mirl and linked by mink with test/ct/oracle-<arch>.masc, which masc assembles
 # and which calls @probe once with the secret. a finding names the case, the
 # analyzer and the analyzer's report, beside the program in the run's
 # directory.
@@ -169,7 +169,7 @@ for arch in x86_64 aarch64; do
     [ -n "$lane" ] || { fail "$arch" "test/lanes.sh names no linux $arch target"; continue; }
     dir=$out/$arch
     mkdir -p "$dir" || exit 2
-    start_s=$here/oracle-$arch.s
+    start_s=$here/oracle-$arch.masc
     if ! assemble "$start_s" "$lane" "$dir/start.o" 2>"$dir/start.as"; then
         fail "$arch start" "masc refuses ${start_s#$repo/}: $(cat "$dir/start.as")"
         continue

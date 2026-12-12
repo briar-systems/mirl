@@ -14,7 +14,7 @@
 # "# batch <n>" states how many calls one batch times, 1 for a case that probes
 # addresses, since a larger batch averages one cache miss away. it is put
 # after the host lane's target statement and before test/ct/driver.mirl, compiled
-# by mirl, and linked by mink with test/ct/clock-<arch>.s, which masc
+# by mirl, and linked by mink with test/ct/clock-<arch>.masc, which masc
 # assembles. the driver times $ROUNDS rounds (20000 by default), each one
 # batch of the fixed input 0 and one of a drawn input, in alternating order.
 # a run is whole when every round timed both classes and every statistic is a
@@ -56,7 +56,7 @@ noise=${NOISE:-4.5}
 lane=$(lane_of "$host_arch")
 [ -n "$lane" ] || { echo "harness.sh: test/lanes.sh names no linux $host_arch target" >&2; exit 2; }
 line=$(target_line "$lane")
-clock_s=$here/clock-$host_arch.s
+clock_s=$here/clock-$host_arch.masc
 if ! assemble "$clock_s" "$lane" "$out/clock.o" 2>"$out/clock.as"; then
     echo "harness.sh: masc refuses ${clock_s#$repo/}: $(cat "$out/clock.as")" >&2
     exit 2
