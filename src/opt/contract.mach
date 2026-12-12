@@ -1,0 +1,259 @@
+# float contraction: a float add or subtract of a product becomes one fused
+# multiply-add where the build permits float contraction
+#
+# `fadd(fmul(a, b), c)` and `fadd(c, fmul(a, b))` become `fma(a, b, c)`,
+# `fsub(fmul(a, b), c)` becomes `fma(a, b, fneg(c))` and `fsub(c, fmul(a, b))`
+# becomes `fma(fneg(a), b, c)`. the fused operation rounds once where the pair
+# rounded twice, which is exactly the liberty
+# mirl.pass.relaxation.FLOAT_CONTRACT grants, and a negation is exact, so the
+# subtraction forms depart by that rounding alone. the pass applies only to a
+# build that holds the member, so a build that holds none runs it not at all.
+#
+# it contracts only where the product feeds the add directly: the add or
+# subtract reads the result of a `fmul` that nothing else reads, so the multiply
+# is computed once and never twice. where both operands of the add are such
+# products, the first is the one fused. it contracts only where the visited
+# function computes the fused multiply-add natively: a scalar whose format the
+# selection holds with a native `fma` under its condition
+# (`mirl.target.capability.native`), or a vector a unit of the target packs
+# `fma` for, directly, over all its lanes (`mirl.target.vector.direct`). so it
+# never makes a call of the soft fused multiply-add, and a vector loop the
+# vectoriser formed, which runs before it, is never taken apart again. it never
+# contracts a value marked secret, an instruction marked secret or volatile, or
+# an operand a volatile access gives, in any function.
+#
+# the rewrite keeps the type and the secrecy of what it rewrites, adds no
+# branch and no memory access, so it keeps constant time. the product it
+# leaves unread is dead code removal's.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.collections.slice.Slice;
+
+use mirl.build.builder;
+use mirl.build.builder.Builder;
+use mirl.build.failure;
+use mirl.ir.form;
+use mirl.ir.function.Body;
+use mirl.ir.function.ConstantTime;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Request;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use mirl.ir.type.format.Format;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
+use mirl.pass.analysis;
+use mirl.pass.record.Context;
+use mirl.pass.record.Frames;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.relaxation;
+use target_basis: mirl.target.basis;
+use mirl.target.capability;
+use mirl.target.capability.Condition;
+use mirl.target.capability.Held;
+use mirl.target.capability.LaneType;
+use units: mirl.target.vector;
+
+# the pass: it puts instructions in the slot of an add and never touches an
+# edge or a block
+pub val CONTRACT: Pass = Pass{name: "contract", kind: Kind.optimise{}, scope: Scope.function{visit}, preserves: analysis.FLOW, time: Time.keeps{}, applies: permitted, counts: "multiply-adds contracted", frames: Frames.kept{}};
+
+# whether the build permits float contraction
+fun permitted(g: *Ground) bool {
+    ret relaxation.holds(g.floats, relaxation.FLOAT_CONTRACT);
+}
+
+# one visit
+# ---
+# c:    the run's context, whose basis is the visited function's
+# f:    the function
+# b:    its body
+# time: how it requires constant time
+rec Work {
+    c:    *Context;
+    f:    Function;
+    b:    *Body;
+    time: ConstantTime;
+}
+
+fun unread() refusal.Error {
+    ret refusal.Error.reason{"the target's vector units could not be read"};
+}
+
+# whether a held format computes the fused multiply-add natively under the function's selection
+fun native_scalar(w: *Work, f: Format) res[bool, refusal.Error] {
+    val res_held: res[opt[*Held], target_basis.Error] = target_basis.held(w.c.basis, ?w.c.t.caps, f);
+    if (sel res_held.err)     { ret res[bool, refusal.Error].err{refusal.Error.condition{res_held.err}}; }
+    if (sel res_held.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+    val opt_native: opt[Condition] = capability.native(res_held.ok.some, table.FMA);
+    if (sel opt_native.none) { ret res[bool, refusal.Error].ok{false}; }
+    val res_met: res[bool, target_basis.Error] = target_basis.meets(w.c.basis, opt_native.some);
+    if (sel res_met.err) { ret res[bool, refusal.Error].err{refusal.Error.condition{res_met.err}}; }
+    ret res[bool, refusal.Error].ok{res_met.ok};
+}
+
+# whether a unit the function's code meets packs the fused multiply-add of `lanes` lanes of a format directly
+fun native_vector(w: *Work, f: Format, lanes: u32) res[bool, refusal.Error] {
+    val v: capability.Vectors = w.c.t.caps.vectors;
+    if (!(sel v.units)) { ret res[bool, refusal.Error].ok{false}; }
+    var format: Format   = f;
+    val lane:   LaneType = LaneType.float{?format};
+    if (units.untimed(w.c.basis, w.time, lane, table.FMA, form.WHOLE)) { ret res[bool, refusal.Error].ok{false}; }
+    var i: usize = 0;
+    for (i < v.units.size) {
+        val u:          *capability.Unit       = ?v.units.data[i];
+        val res_direct: res[bool, units.Error] = units.direct(w.c.basis, w.time, u, table.FMA, form.WHOLE, lane, lane);
+        if (sel res_direct.err) { ret res[bool, refusal.Error].err{unread()}; }
+        if (res_direct.ok) {
+            val res_holds: res[bool, units.Error] = units.holds_for(w.c.basis, w.time, u, lane, lanes);
+            if (sel res_holds.err) { ret res[bool, refusal.Error].err{unread()}; }
+            if (res_holds.ok)      { ret res[bool, refusal.Error].ok{true}; }
+        }
+        i = i + 1;
+    }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# whether the function computes the fused multiply-add of a type natively: a held float or a vector of one
+fun native(w: *Work, ty: Type) res[bool, refusal.Error] {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?w.c.m.types, ty);
+    if (sel res_shape.err)          { ret res[bool, refusal.Error].ok{false}; }
+    if (sel res_shape.ok.float)     { ret native_scalar(w, res_shape.ok.float.format); }
+    if (!(sel res_shape.ok.vector)) { ret res[bool, refusal.Error].ok{false}; }
+    val lanes:    u32                                     = res_shape.ok.vector.lanes;
+    val res_lane: res[type_table.Shape, type_table.Error] = type_table.shape(?w.c.m.types, res_shape.ok.vector.element);
+    if (sel res_lane.err)         { ret res[bool, refusal.Error].ok{false}; }
+    if (!(sel res_lane.ok.float)) { ret res[bool, refusal.Error].ok{false}; }
+    ret native_vector(w, res_lane.ok.float.format, lanes);
+}
+
+# whether a value may take part in a contraction: not marked secret, and not
+# the result of an instruction marked volatile or secret
+fun plain(w: *Work, v: Value) bool {
+    if (w.b.values.data[v].secret) { ret false; }
+    val d: *InstructionData = defining(w, v);
+    if (d == nil) { ret true; }
+    ret !d.metadata.flags.volatile && !d.metadata.secret;
+}
+
+# the instruction whose result a value is, nil for a parameter or a constant
+fun defining(w: *Work, v: Value) *InstructionData {
+    val def: *Def = ?w.b.values.data[v].def;
+    if (!(sel def.result)) { ret nil; }
+    ret ?w.b.instructions.data[def.result.instruction];
+}
+
+# the multiply operand `v` of add `i` is the result of, nil where it is no
+# product the add alone reads, or one that may not take part
+fun product(w: *Work, i: Instruction, v: Value) *InstructionData {
+    val p: *InstructionData = defining(w, v);
+    if (p == nil || p.opcode != table.FMUL) { ret nil; }
+    val uses: usize = w.b.values.data[v].uses.len;
+    if (uses != 1 || w.b.values.data[v].uses.data[0].instruction != i)                  { ret nil; }
+    if (!plain(w, v) || !plain(w, p.operands.data[0]) || !plain(w, p.operands.data[1])) { ret nil; }
+    ret p;
+}
+
+# the first n values as a request's operands
+fun first(v: *[3]Value, n: usize) Slice[Value] {
+    ret Slice[Value]{data: ?v[0][0], size: n};
+}
+
+# make an instruction of one result at the builder's cursor
+fun made(bld: *Builder, code: Opcode, v: *[3]Value, n: usize) Value {
+    ret builder.value(bld, Request{opcode: code, operands: first(v, n), immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: nil, size: 0}});
+}
+
+# put a fused multiply-add in the slot of an add or subtract of a product,
+# answering whether it did
+fun rewrite(w: *Work, bld: *Builder, i: Instruction) res[bool, refusal.Error] {
+    val d: *InstructionData = ?w.b.instructions.data[i];
+    if (d.opcode != table.FADD && d.opcode != table.FSUB) { ret res[bool, refusal.Error].ok{false}; }
+    if (d.metadata.secret || d.metadata.flags.volatile)   { ret res[bool, refusal.Error].ok{false}; }
+    val x: Value = d.operands.data[0];
+    val y: Value = d.operands.data[1];
+    if (w.b.values.data[d.results.data[0]].secret) { ret res[bool, refusal.Error].ok{false}; }
+    var left: bool             = true;
+    var p:    *InstructionData = product(w, i, x);
+    if (p == nil) {
+        left = false;
+        p    = product(w, i, y);
+    }
+    if (p == nil) { ret res[bool, refusal.Error].ok{false}; }
+    var addend: Value = y;
+    if (!left)             { addend = x; }
+    if (!plain(w, addend)) { ret res[bool, refusal.Error].ok{false}; }
+    val res_native: res[bool, refusal.Error] = native(w, w.b.values.data[d.results.data[0]].type);
+    if (sel res_native.err) { ret res_native; }
+    if (!res_native.ok)     { ret res[bool, refusal.Error].ok{false}; }
+
+    var ops: [3]Value = [3]Value{p.operands.data[0], p.operands.data[1], addend};
+    builder.derive(bld, i);
+    if (d.opcode == table.FSUB) {
+        builder.before(bld, i);
+        var neg: [3]Value;
+        if (left) {
+            neg[0] = addend;
+            ops[2] = made(bld, table.FNEG, ?neg, 1);
+        }
+        or {
+            neg[0] = ops[0];
+            ops[0] = made(bld, table.FNEG, ?neg, 1);
+        }
+    }
+    builder.replacing(bld, i);
+    made(bld, table.FMA, ?ops, 3);
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# contract the products the adds and subtracts of one function read
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    var w: Work = Work{c: c, f: u.f, b: res_body.ok, time: c.m.functions.data[u.f].data.constant_time};
+
+    var bld: Builder = builder.make(c.m);
+    builder.enter(?bld, u.f);
+    var count: u64   = 0;
+    var k:     usize = 0;
+    for (k < w.b.blocks.len) {
+        if (!w.b.blocks.data[k].erased) {
+            var n: Instruction = w.b.blocks.data[k].first;
+            for (n != NO_INSTRUCTION) {
+                val i: Instruction = n;
+                n = w.b.instructions.data[i].next;
+                val res_done: res[bool, refusal.Error] = rewrite(?w, ?bld, i);
+                if (sel res_done.err) { ret res_done; }
+                if (res_done.ok)      { count = count + 1; }
+                val err_built: err[failure.Error] = builder.done(?bld);
+                if (sel err_built.err) { ret res[bool, refusal.Error].err{refusal.Error.build{err_built.err}}; }
+            }
+        }
+        k = k + 1;
+    }
+    did(c, u.f, count);
+    ret res[bool, refusal.Error].ok{count != 0};
+}
