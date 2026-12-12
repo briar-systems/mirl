@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.19.3] - 2026-12-11
+
+### Fixed
+
+- A value that arrives in registers under mach's own row and is stored whole has its pieces written at their offsets, and an integer piece writes only the bytes its members hold. The vectoriser's shape tests run before it straightens a loop, so a loop it can never take keeps its blocks and their order. std's release `.text` on linux-x86_64 is back to 7.17's size (577,695 bytes against 8.1.0's 627,689), and mach-bench's `fib` matches 7.17.1 instruction for instruction (#1083).
+- if-conversion walks up from each conversion to the block's one predecessor, so a ladder of selects converts at any depth within the arm bound, and the register scan keeps a select's result out of a register a later copy claims. A three-way compare is branch-free on x86, aarch64 and riscv64, and the cb rows run about 2.5 times faster (#1094).
+
 ## [0.19.2] - 2026-12-11
 
 ### Added
