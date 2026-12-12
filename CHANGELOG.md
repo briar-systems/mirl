@@ -9,6 +9,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-12
+
+### Changed
+
+- A range test `x >= lo && x <= hi` becomes one unsigned compare `(x - lo) <=u (hi - lo)` for either signedness and strictness, and the reverse for a test outside a range. Two windows whose starts differ in one bit neither reaches become one window of `x & ~B`, so an ASCII letter test of either case is one subtract and one compare. if-conversion emits the and, or or exclusive or of truths directly through the new `mirl.opt.truth`, and an `||` of two `&&` now converts. Bound pairs that no value or every value meets fold to their constant. i1 logic widens with zeros, so x86 no longer makes `neg` pairs for it. mach-bench's `word_freq` tokenizer goes from two setcc and cmov ladders per character to one compare on x86, aarch64 and risc-v (#1130).
+- x86 makes a constant fill or copy that fits eight units a line of stores at the widest unit the build selects, and keeps `rep stosb` and `rep movsb` for the loop the bulk legalisation would make. The string instructions' startup cost more than the stores for small buffers such as one std.format zeroes on every call (#1138).
+- The risc-v V unit packs float floor, ceil, trunc, round to nearest and IEEE minimum and maximum for f32 and f64 lanes, as plain vector sequences with no mask register and no rounding mode change. Each matches the scalar result bit for bit, and NaN results are the canonical NaN. The f32 sequences also build on riscv32 (#1151).
+
 ## [0.21.0] - 2026-12-12
 
 ### Added
