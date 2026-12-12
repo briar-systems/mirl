@@ -9,6 +9,23 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-12
+
+### Added
+
+- A function declaration may promise facts of the pointers its result holds (`FunctionData.promises`). The first fact is `fresh`: the pointer is nil or addresses an object no pointer existing at return reaches. A promise names the member path from the result to the pointer, so `#[result(fresh, [1, 1])]` is the ok payload of a tag returned whole. The verifier refuses a promise on a signature without exactly one result, a path naming no pointer, or a duplicate. The new `fresh` analysis follows each promised pointer until it is captured, and the memory analysis holds an uncaptured fresh object apart from every slot, symbol, other fresh object and root. A promised callee stays a call unless it states `inline(always)`, so the fact reaches the call site (#1147).
+- The `merge` pass: adjacent plain stores of integer constants at one base become the fewest stores of the widest integers up to the word (#1078).
+
+### Changed
+
+- dse erases a fill of known length, up to 64 bytes, once later stores and fills in its block have written every byte before any read (#1078).
+- A frame slot store of zero on aarch64 and riscv reads the zero register instead of forming the zero. aarch64's frame code gains its xzr widths (#1078).
+
+### Fixed
+
+- Selection, the served check and the multiply timing classification behind `ct_mul` read one answer to whether a rule depends on a value. A constant-time integer reduction packed by riscv V is split into scalar lanes instead of refused (#858).
+- `rows.prefix()` and each frame code's width table counted by hand and dropped their last entries. aarch64's v, z and p frame widths were cut. They are now array lengths (#1078).
+
 ## [0.21.2] - 2026-12-12
 
 ### Changed
