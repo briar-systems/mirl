@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-11
+
+### Added
+
+- `target.assemble.machine_of` is public, so a consumer learns the family that serves an architecture's targets from `families.serving` without assembling one, as mach's `mach info targets` does to list the `--emit` views a target takes (#1095).
+
 ## [0.19.1] - 2026-12-11
 
 ### Fixed
