@@ -20,8 +20,19 @@
 # that the stores of two values of j never overlap (`mirl.pass.analysis.memory.Place`): the two trips at one j store the
 # same bytes and two values of j never do. every other access lies apart from each store (`memory.apart`), or is an
 # access of the inner body through that store's own address value and no wider than the stride, which reads what the
-# first trip stored at that j, as it did before. a load of the second trip may now run, and fault, ahead of a store of the first, as one lane of a
-# vector does ahead of another. float operations keep their order, so no relaxation is needed.
+# first trip stored at that j, as it did before, or the loop is entered on a test that the two share no byte. a load
+# of the second trip may now run, and fault, ahead of a store of the first, as one lane of a vector does ahead of
+# another. float operations keep their order, so no relaxation is needed.
+#
+# the test reads the run of bytes each access may touch over every trip of the outer loop, the same for each trip: an
+# access at a base the outer loop does not define, at an offset of the inner parameter scaled, alone or plus a value
+# the outer loop does not define, or at an offset of such a value alone, touches the bytes of that offset from the
+# least to the greatest value the inner parameter takes, which its start and bound give, and any other access at a
+# stack slot or a global touches at most the object's bytes. a pair a run is not known for is refused, and so is one
+# where a run is a whole object the other lies in, which no test tells apart. the runs are compared as numbers
+# (`mirl.opt.overlap.meets`), so the test is made only where the target's addresses are numbers, in a block ahead
+# of the outer loop's header that enters the fused loop where no two runs of a pair share a byte and an unchanged copy
+# of the loop otherwise.
 #
 # the fused loop is the outer loop itself. its header forms k + 1, the second trip's prefix and inner body are a copy
 # (`mirl.ir.cfg.copy.region`) reading k + 1 where they read k, the prefix jumps into the copy's prefix and the inner
@@ -34,7 +45,7 @@
 # load the first trip's stored value, and dead store elimination drops the first store.
 #
 # it costs each nest it fuses a copy of the prefix and the inner body, and a copy of the whole nest where the trip
-# count is not known to be even. it reads the function's loops, inductions and memory. it changes which branches the
+# count is not known to be even or the loop is entered on a test. it reads the function's loops, inductions and memory. it changes which branches the
 # code takes and how long it takes, so it breaks constant time and every function that requires it is skipped.
 
 use std.types.bool.bool;
@@ -50,37 +61,50 @@ use std.allocator.arena;
 use std.collections.slice.Slice;
 use std.collections.vector;
 
+use mirl.build.builder;
 use mirl.build.remap;
 use mirl.build.remap.Remap;
 use constants: mirl.ct.global;
 use mirl.ir.body;
+use mirl.ir.body.Source;
 use mirl.ir.cfg.copy;
 use mirl.ir.cfg.failure.Error;
 use mirl.ir.cfg.graph;
 use mirl.ir.cfg.loops;
 use mirl.ir.cfg.loops.Loops;
+use mirl.ir.constant.Address;
+use mirl.ir.constant.ConstantData;
 use mirl.ir.function.Body;
 use mirl.ir.id.Block;
 use mirl.ir.id.Function;
 use mirl.ir.id.Instruction;
 use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Symbol;
 use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
 use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Request;
 use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
 use mirl.ir.opcode.row.Row;
 use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
 use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
 use mirl.ir.value.Def;
 use mirl.legal.emit;
 use mirl.legal.emit.Site;
 use mirl.opt.instance.plain;
 use mirl.opt.instance.reads_only;
 use mirl.opt.instance.row_of;
+use mirl.opt.overlap;
+use mirl.opt.preheader;
 use mirl.pass.analysis;
 use mirl.pass.analysis.induction;
 use mirl.pass.analysis.induction.Counted;
 use mirl.pass.analysis.induction.Inductions;
 use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Base;
 use mirl.pass.analysis.memory.Effect;
 use mirl.pass.analysis.memory.Memory;
 use mirl.pass.analysis.memory.Place;
@@ -117,35 +141,91 @@ rec Run {
 
 # a nest it fuses
 # ---
-# outer:  the outer loop
-# head:   its header
-# branch: the header's branch
-# test:   the header's compare
-# k:      the outer stepping parameter
-# bound:  the outer bound
-# sum:    the instruction forming the sum the outer latch passes
-# prefix: the block the header enters
-# inner:  the inner loop
-# latch:  the inner latch
-# first:  the block the inner header enters
-# region: the prefix and then every block of the inner loop but its header
-# stores: the address of each store of the inner body
-# even:   the fused loop leaves at the bound, with no trip left
+# outer:   the outer loop
+# head:    its header
+# branch:  the header's branch
+# test:    the header's compare
+# k:       the outer stepping parameter
+# bound:   the outer bound
+# sum:     the instruction forming the sum the outer latch passes
+# prefix:  the block the header enters
+# inner:   the inner loop
+# latch:   the inner latch
+# first:   the block the inner header enters
+# region:  the prefix and then every block of the inner loop but its header
+# stores:  the address of each store of the inner body
+# marks:   where each of those stores lands
+# even:    the fused loop leaves at the bound, with no trip left
+# j:       the inner stepping parameter
+# by:      what each inner trip adds to it
+# start:   what the prefix passes it
+# last:    the inner bound
+# walk:    how it walks from its start to the bound, none where no run of its values is known
+# clashes: the pairs of runs the loop is entered on a test of, which the analysis holds no two apart
 rec Nest {
-    outer:  u32;
-    head:   Block;
-    branch: Instruction;
-    test:   Instruction;
-    k:      Value;
-    bound:  Value;
-    sum:    Instruction;
-    prefix: Block;
-    inner:  u32;
-    latch:  Block;
-    first:  Block;
-    region: vector.Vector[Block];
-    stores: vector.Vector[Value];
-    even:   bool;
+    outer:   u32;
+    head:    Block;
+    branch:  Instruction;
+    test:    Instruction;
+    k:       Value;
+    bound:   Value;
+    sum:     Instruction;
+    prefix:  Block;
+    inner:   u32;
+    latch:   Block;
+    first:   Block;
+    region:  vector.Vector[Block];
+    stores:  vector.Vector[Value];
+    marks:   vector.Vector[Place];
+    even:    bool;
+    j:       Value;
+    by:      i64;
+    start:   Value;
+    last:    Value;
+    walk:    opt[Walk];
+    clashes: vector.Vector[Clash];
+}
+
+# how the inner parameter walks: up from its start while below the bound (`rising`), else down from it while above,
+# and whether the bound is a value it takes (`reaches`)
+rec Walk {
+    rising:  bool;
+    reaches: bool;
+}
+
+# the bytes an access of the nest may touch over every trip of the outer loop: the whole object at its base where
+# `whole`, else its base plus the offset `scale` times the inner parameter where `stepped`, plus `term` where there is
+# one, plus `constant`, over every value the parameter takes, with `size` bytes on from the furthest
+# ---
+# base:     the allocation
+# pointer:  the type of the access's address
+# whole:    the run is the object the base is
+# stepped:  the offset reads the inner parameter
+# term:     the value the offset adds beside it, or its whole value where it reads no parameter
+# scale:    what the offset's value is multiplied by
+# constant: the constant the offset adds
+# size:     the bytes the access covers, or the object's where whole
+rec Reach {
+    base:     Base;
+    pointer:  Type;
+    whole:    bool;
+    stepped:  bool;
+    term:     opt[Value];
+    scale:    i64;
+    constant: i64;
+    size:     u64;
+}
+
+# two runs the fused loop is wrong where they share a byte
+rec Clash {
+    a: Reach;
+    b: Reach;
+}
+
+# a run's first byte and the byte past its last, numbers of the word type
+rec Ends {
+    start: Value;
+    end:   Value;
 }
 
 fun body_of(x: *Run) *Body {
@@ -220,6 +300,23 @@ fun bare_header(b: *Body, k: Block) bool {
     ret br.operands.data[0] == test.results.data[0];
 }
 
+# how the parameter a counted loop steps by `by` walks, none where its compare does not hold it on one side of the
+# bound, the side its step moves it away from
+fun walk_of(ct: Counted, by: i64) opt[Walk] {
+    if (ct.next) { ret opt[Walk].none{}; }
+    val strict: bool = ct.compare == table.LT_S || ct.compare == table.LT_U;
+    if (!strict && ct.compare != table.LE_S && ct.compare != table.LE_U) { ret opt[Walk].none{}; }
+    var below:   bool = ct.left;
+    var reaches: bool = !strict;
+    if (ct.leaves) {
+        below   = !below;
+        reaches = !reaches;
+    }
+    if (below && by > 0)  { ret opt[Walk].some{Walk{rising: true, reaches: reaches}}; }
+    if (!below && by < 0) { ret opt[Walk].some{Walk{rising: false, reaches: reaches}}; }
+    ret opt[Walk].none{};
+}
+
 # the shape of the nest loop `n` heads, none where it has another
 fun shape(x: *Run, n: u32) res[opt[Nest], refusal.Error] {
     val b:     *Body    = body_of(x);
@@ -270,6 +367,17 @@ fun shape(x: *Run, n: u32) res[opt[Nest], refusal.Error] {
     if (defines(x, n, b.instructions.data[pre].edges.data[0].arguments.data[0])) { ret res[opt[Nest], refusal.Error].ok{opt[Nest].none{}}; }
     nest.latch = latches.data[0];
     if (jump_of(b, nest.latch) != ih) { ret res[opt[Nest], refusal.Error].ok{opt[Nest].none{}}; }
+    nest.start = b.instructions.data[pre].edges.data[0].arguments.data[0];
+    nest.last  = ct.bound;
+    nest.j     = b.blocks.data[ih].parameters.data[0];
+    nest.by    = 0;
+    val inner_steps: Slice[induction.Step] = induction.steps(x.ind, inner);
+    var q:           usize                 = 0;
+    for (q < inner_steps.size) {
+        if (inner_steps.data[q].value == nest.j) { nest.by = inner_steps.data[q].step; }
+        q = q + 1;
+    }
+    nest.walk = walk_of(ct, nest.by);
     val ibr:  *InstructionData = ?b.instructions.data[b.blocks.data[ih].last];
     var into: usize            = 0;
     if (!loops.contains(x.l, inner, ibr.edges.data[0].block)) { into = 1; }
@@ -296,8 +404,10 @@ fun shape(x: *Run, n: u32) res[opt[Nest], refusal.Error] {
         ret res[opt[Nest], refusal.Error].ok{opt[Nest].none{}};
     }
 
-    nest.region = vector.init[Block](x.scratch);
-    nest.stores = vector.init[Value](x.scratch);
+    nest.region  = vector.init[Block](x.scratch);
+    nest.stores  = vector.init[Value](x.scratch);
+    nest.marks   = vector.init[Place](x.scratch);
+    nest.clashes = vector.init[Clash](x.scratch);
     val res_pushed: res[usize, allocator.Error] = vector.push[Block](?nest.region, nest.prefix);
     if (sel res_pushed.err) { ret refused[opt[Nest]](res_pushed.err); }
     val inside: Slice[u32] = loops.body(x.l, inner);
@@ -415,16 +525,10 @@ fun lands_apart(x: *Run, nest: *Nest, p: Place, j: Value, by: i64) bool {
 # whether the prefix and the inner body hold only what may run in the fused order, collecting the inner body's store
 # addresses
 fun admits(x: *Run, nest: *Nest) res[bool, refusal.Error] {
-    val b:     *Body                 = body_of(x);
-    val ih:    Block                 = loops.loop(x.l, nest.inner).header;
-    val j:     Value                 = b.blocks.data[ih].parameters.data[0];
-    val steps: Slice[induction.Step] = induction.steps(x.ind, nest.inner);
-    var by:    i64                   = 0;
-    var s:     usize                 = 0;
-    for (s < steps.size) {
-        if (steps.data[s].value == j) { by = steps.data[s].step; }
-        s = s + 1;
-    }
+    val b:     *Body                      = body_of(x);
+    val ih:    Block                      = loops.loop(x.l, nest.inner).header;
+    val j:     Value                      = nest.j;
+    val by:    i64                        = nest.by;
     var loads: vector.Vector[Instruction] = vector.init[Instruction](x.scratch);
     var lands: vector.Vector[Place]       = vector.init[Place](x.scratch);
     var k:     usize                      = 0;
@@ -461,6 +565,8 @@ fun admits(x: *Run, nest: *Nest) res[bool, refusal.Error] {
                 if (!lands_apart(x, nest, res_place.ok.some, j, by)) { ret res[bool, refusal.Error].ok{false}; }
                 val res_kept: res[usize, allocator.Error] = vector.push[Value](?nest.stores, d.operands.data[0]);
                 if (sel res_kept.err) { ret refused[bool](res_kept.err); }
+                val res_mark: res[usize, allocator.Error] = vector.push[Place](?nest.marks, res_place.ok.some);
+                if (sel res_mark.err) { ret refused[bool](res_mark.err); }
             }
             or (d.opcode == table.LOAD) {
                 if (!plain(d, r) || !reads_only(r)) { ret res[bool, refusal.Error].ok{false}; }
@@ -481,15 +587,16 @@ fun admits(x: *Run, nest: *Nest) res[bool, refusal.Error] {
     }
     if (nest.stores.len == 0) { ret res[bool, refusal.Error].ok{false}; }
 
-    # every load and every other store lies apart from each store, or reads through its very address in the inner body
+    # every load and every other store lies apart from each store, or a test where the loop is entered holds their runs
+    # apart, or it reads through the store's very address in the inner body
     var a: usize = 0;
     for (a < nest.stores.len) {
-        var c: usize = 0;
+        var c: usize = a + 1;
         for (c < nest.stores.len) {
             if (nest.stores.data[a] != nest.stores.data[c]) {
-                val res_apart: res[bool, refusal.Error] = memory.apart(x.mem, nest.stores.data[a], nest.stores.data[c]);
-                if (sel res_apart.err) { ret res_apart; }
-                if (!res_apart.ok)     { ret res_apart; }
+                val res_held: res[bool, refusal.Error] = held(x, nest, nest.stores.data[a], nest.marks.data[a], nest.stores.data[c], nest.marks.data[c]);
+                if (sel res_held.err) { ret res_held; }
+                if (!res_held.ok)     { ret res_held; }
             }
             c = c + 1;
         }
@@ -498,9 +605,9 @@ fun admits(x: *Run, nest: *Nest) res[bool, refusal.Error] {
             val ld:   *InstructionData = ?b.instructions.data[loads.data[c]];
             val from: Value            = ld.operands.data[0];
             if (from != nest.stores.data[a] || block_of(b, loads.data[c]) == nest.prefix) {
-                val res_apart: res[bool, refusal.Error] = memory.apart(x.mem, nest.stores.data[a], from);
-                if (sel res_apart.err) { ret res_apart; }
-                if (!res_apart.ok)     { ret res_apart; }
+                val res_held: res[bool, refusal.Error] = held(x, nest, nest.stores.data[a], nest.marks.data[a], from, lands.data[c]);
+                if (sel res_held.err) { ret res_held; }
+                if (!res_held.ok)     { ret res_held; }
             }
             or (!lands_apart(x, nest, lands.data[c], j, by)) {
                 ret res[bool, refusal.Error].ok{false};
@@ -510,6 +617,202 @@ fun admits(x: *Run, nest: *Nest) res[bool, refusal.Error] {
         a = a + 1;
     }
     ret res[bool, refusal.Error].ok{true};
+}
+
+# the width of an integer type, zero for any other type
+fun integer_bits(x: *Run, ty: Type) u32 {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?x.c.m.types, ty);
+    if (sel res_shape.err)           { ret 0; }
+    if (!(sel res_shape.ok.integer)) { ret 0; }
+    ret res_shape.ok.integer.width;
+}
+
+# the run an access landing at `p` may touch over every trip of the outer loop, none where nothing known bounds it
+# or the run is not counted in numbers as wide as its address
+fun reach_of(x: *Run, nest: *Nest, p: Place, pointer: Type) opt[Reach] {
+    val b:    *Body = body_of(x);
+    val bits: u32   = integer_bits(x, b.values.data[nest.j].type);
+    if (bits == 0 || p.offset.bits != bits) { ret opt[Reach].none{}; }
+    if (sel p.base.unknown)                 { ret opt[Reach].none{}; }
+    if (sel p.base.value) {
+        if (defines(x, nest.outer, p.base.value)) { ret opt[Reach].none{}; }
+    }
+    if (sel p.base.slot) {
+        val at: Block = block_of(b, p.base.slot);
+        if (at == graph.NONE || loops.contains(x.l, nest.outer, at)) { ret opt[Reach].none{}; }
+    }
+    if (sel p.base.symbol) {
+        if (!(sel p.base.symbol.global)) { ret opt[Reach].none{}; }
+    }
+    var r: Reach = Reach{base: p.base, pointer: pointer, whole: false, stepped: false, term: opt[Value].none{}, scale: p.offset.scale, constant: p.offset.constant, size: p.size};
+    if (p.sized && !p.offset.has) { ret opt[Reach].some{r}; }
+    if (p.sized && !p.offset.unsigned && b.values.data[p.offset.value].type == b.values.data[nest.j].type) {
+        val v: Value = p.offset.value;
+        if (!defines(x, nest.outer, v)) {
+            r.term = opt[Value].some{v};
+            ret opt[Reach].some{r};
+        }
+        if (sel nest.walk.some) {
+            if (v == nest.j) {
+                r.stepped = true;
+                ret opt[Reach].some{r};
+            }
+            val def: Def = b.values.data[v].def;
+            if (sel def.result) {
+                val d: *InstructionData = ?b.instructions.data[def.result.instruction];
+                if (d.opcode == table.ADD && d.operands.len == 2 && (d.operands.data[0] == nest.j || d.operands.data[1] == nest.j)) {
+                    var other: Value = d.operands.data[1];
+                    if (d.operands.data[1] == nest.j) { other = d.operands.data[0]; }
+                    if (!defines(x, nest.outer, other)) {
+                        r.stepped = true;
+                        r.term    = opt[Value].some{other};
+                        ret opt[Reach].some{r};
+                    }
+                }
+            }
+        }
+    }
+    val opt_size: opt[u64] = memory.object_size(x.mem, p.base);
+    if (sel opt_size.none) { ret opt[Reach].none{}; }
+    r.whole = true;
+    r.size  = opt_size.some;
+    ret opt[Reach].some{r};
+}
+
+# whether a store at address `to`, landing at `at`, and another access at address `from`, landing at `lands`, may run
+# in the fused order: they lie apart (`memory.apart`), or the loop is entered on a test that their runs share no byte,
+# which a target whose addresses are numbers makes where it knows both runs and they are not two runs of one object
+# whose whole a run is
+fun held(x: *Run, nest: *Nest, to: Value, at: Place, from: Value, lands: Place) res[bool, refusal.Error] {
+    val res_apart: res[bool, refusal.Error] = memory.apart(x.mem, to, from);
+    if (sel res_apart.err)                     { ret res_apart; }
+    if (res_apart.ok)                          { ret res_apart; }
+    if (!(sel x.c.t.caps.addressing.physical)) { ret res[bool, refusal.Error].ok{false}; }
+    val b:     *Body      = body_of(x);
+    val opt_a: opt[Reach] = reach_of(x, nest, at, b.values.data[to].type);
+    val opt_b: opt[Reach] = reach_of(x, nest, lands, b.values.data[from].type);
+    if (sel opt_a.none) { ret res[bool, refusal.Error].ok{false}; }
+    if (sel opt_b.none) { ret res[bool, refusal.Error].ok{false}; }
+    val ra: Reach = opt_a.some;
+    val rb: Reach = opt_b.some;
+    if ((ra.whole || rb.whole) && memory.same_base(ra.base, rb.base)) { ret res[bool, refusal.Error].ok{false}; }
+    val res_kept: res[usize, allocator.Error] = vector.push[Clash](?nest.clashes, Clash{a: ra, b: rb});
+    if (sel res_kept.err) { ret refused[bool](res_kept.err); }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# a signed count as a constant of the word type
+fun count(x: *Run, st: *Site, word: Type, v: i64) res[Value, refusal.Error] {
+    val bits: u32 = integer_bits(x, word);
+    var u:    u64 = v:~u64;
+    if (bits < 64) { u = u & ((1::u64 << bits::u64) - 1); }
+    ret emit.word_constant(st, word, u);
+}
+
+# the address a run's access is at for inner parameter `at`, a number of the word type from its base's `n`
+fun address_at(x: *Run, st: *Site, word: Type, n: Value, r: *Reach, at: Value) res[Value, refusal.Error] {
+    var a:   Value = n;
+    var t:   Value = 0;
+    var has: bool  = false;
+    if (r.stepped) {
+        t   = at;
+        has = true;
+    }
+    if (sel r.term.some) {
+        if (has) { t = emit.binary(st, table.ADD, t, r.term.some); }
+        or       { t = r.term.some; }
+        has = true;
+    }
+    if (has) {
+        val res_scale: res[Value, refusal.Error] = count(x, st, word, r.scale);
+        if (sel res_scale.err) { ret res_scale; }
+        a = emit.binary(st, table.ADD, a, emit.binary(st, table.MUL, t, res_scale.ok));
+    }
+    if (r.constant != 0) {
+        val res_constant: res[Value, refusal.Error] = count(x, st, word, r.constant);
+        if (sel res_constant.err) { ret res_constant; }
+        a = emit.binary(st, table.ADD, a, res_constant.ok);
+    }
+    ret res[Value, refusal.Error].ok{a};
+}
+
+# the first byte of a run and the byte past its last, the inner parameter running from `low` to `high`
+fun ends_of(x: *Run, st: *Site, word: Type, r: *Reach, low: Value, high: Value) res[Ends, refusal.Error] {
+    var base: Value = 0;
+    if (sel r.base.value) { base = r.base.value; }
+    or (sel r.base.slot)  { base = body_of(x).instructions.data[r.base.slot].results.data[0]; }
+    or (sel r.base.symbol) {
+        base = builder.use_constant(?st.bld, builder.constant(?st.bld, ConstantData.address{Address{type: r.pointer, symbol: r.base.symbol, offset: 0, minus: opt[Symbol].none{}}}));
+    }
+    val n:        Value                     = overlap.number(st, word, base);
+    val res_size: res[Value, refusal.Error] = emit.word_constant(st, word, r.size);
+    if (sel res_size.err) { ret res[Ends, refusal.Error].err{res_size.err}; }
+    if (r.whole)          { ret res[Ends, refusal.Error].ok{Ends{start: n, end: emit.binary(st, table.ADD, n, res_size.ok)}}; }
+    val res_low: res[Value, refusal.Error] = address_at(x, st, word, n, r, low);
+    if (sel res_low.err) { ret res[Ends, refusal.Error].err{res_low.err}; }
+    if (!r.stepped)      { ret res[Ends, refusal.Error].ok{Ends{start: res_low.ok, end: emit.binary(st, table.ADD, res_low.ok, res_size.ok)}}; }
+    val res_high: res[Value, refusal.Error] = address_at(x, st, word, n, r, high);
+    if (sel res_high.err) { ret res[Ends, refusal.Error].err{res_high.err}; }
+    if (r.scale > 0)      { ret res[Ends, refusal.Error].ok{Ends{start: res_low.ok, end: emit.binary(st, table.ADD, res_high.ok, res_size.ok)}}; }
+    ret res[Ends, refusal.Error].ok{Ends{start: res_high.ok, end: emit.binary(st, table.ADD, res_low.ok, res_size.ok)}};
+}
+
+# enter the fused loop through a block ahead of it that tests the nest's runs, and enter the loop left as it was,
+# headed by `rest`, where any two of a clash share a byte. the runs read the inner parameter's least and greatest
+# values, which every trip of the outer loop shares, and where the inner loop runs no trip they read numbers no access
+# reaches, which only decides which of two loops that both run no store is entered
+fun gate(x: *Run, nest: *Nest, rest: Block, sources: Slice[Source], outside: Slice[Block]) err[refusal.Error] {
+    val word:     Type                      = body_of(x).values.data[nest.j].type;
+    val res_into: res[Block, refusal.Error] = preheader.make(x.c.m, x.f, body_of(x), x.c.cache, nest.head, sources, outside);
+    if (sel res_into.err) { ret err[refusal.Error].err{res_into.err}; }
+    val enter: Instruction          = body_of(x).blocks.data[res_into.ok].last;
+    var args:  vector.Vector[Value] = vector.init[Value](x.scratch);
+    val given: Slice[Value]         = Slice[Value]{data: body_of(x).instructions.data[enter].edges.data[0].arguments.data, size: body_of(x).instructions.data[enter].edges.data[0].arguments.len};
+    var k:     usize                = 0;
+    for (k < given.size) {
+        val res_arg: res[usize, allocator.Error] = vector.push[Value](?args, given.data[k]);
+        if (sel res_arg.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_arg.err}}; }
+        k = k + 1;
+    }
+    var st: Site = emit.init(x.c.m, x.f, body_of(x), x.scratch);
+    fin { emit.dnit(?st); }
+    val g: Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    builder.at_end(?st.bld, g);
+    val res_one: res[Value, refusal.Error] = emit.word_constant(?st, word, 1);
+    if (sel res_one.err) { ret err[refusal.Error].err{res_one.err}; }
+    var low:  Value = nest.start;
+    var high: Value = nest.start;
+    if (sel nest.walk.some) {
+        var moved: Value = nest.last;
+        if (nest.walk.some.rising) {
+            if (!nest.walk.some.reaches) { moved = emit.binary(?st, table.SUB, nest.last, res_one.ok); }
+            high = moved;
+        }
+        or {
+            if (!nest.walk.some.reaches) { moved = emit.binary(?st, table.ADD, nest.last, res_one.ok); }
+            low = moved;
+        }
+    }
+    var clash: Value = 0;
+    k = 0;
+    for (k < nest.clashes.len) {
+        val res_a: res[Ends, refusal.Error] = ends_of(x, ?st, word, ?nest.clashes.data[k].a, low, high);
+        if (sel res_a.err) { ret err[refusal.Error].err{res_a.err}; }
+        val res_b: res[Ends, refusal.Error] = ends_of(x, ?st, word, ?nest.clashes.data[k].b, low, high);
+        if (sel res_b.err) { ret err[refusal.Error].err{res_b.err}; }
+        val res_meets: res[Value, refusal.Error] = overlap.meets(?st, word, res_a.ok.start, res_a.ok.end, res_b.ok.start, res_b.ok.end);
+        if (sel res_meets.err) { ret err[refusal.Error].err{res_meets.err}; }
+        if (k == 0)            { clash = res_meets.ok; }
+        or                     { clash = emit.binary(?st, table.OR, clash, res_meets.ok); }
+        k = k + 1;
+    }
+    val passed:  Slice[Value] = Slice[Value]{data: args.data, size: args.len};
+    var ops:     [1]Value     = [1]Value{clash};
+    var targets: [2]Branch    = [2]Branch{Branch{block: rest, arguments: passed}, Branch{block: nest.head, arguments: passed}};
+    builder.emit(?st.bld, Request{opcode: table.CBR, operands: Slice[Value]{data: ?ops[0], size: 1}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?targets[0], size: 2}});
+    val err_built: err[refusal.Error] = emit.done(?st);
+    if (sel err_built.err) { ret err_built; }
+    ret move_edge(x, enter, 0, g, none_passed());
 }
 
 # whether every edge into the outer loop passes a constant start no less than the bound or an even distance below it,
@@ -547,22 +850,27 @@ fun none_passed() Slice[Value] {
     ret Slice[Value]{data: nil, size: 0};
 }
 
-# fuse a nest of the shape `shape` takes and `admits` admits, answering the header of the loop left as it was, NONE
-# where there is none
-fun fuse(x: *Run, nest: *Nest) res[Block, refusal.Error] {
+# fuse a nest of the shape `shape` takes and `admits` admits, entered through `sources`, the edges into its header
+# from outside, where it is entered on a test, answering the header of the loop left as it was, NONE where there is
+# none
+fun fuse(x: *Run, nest: *Nest, sources: Slice[Source], outside: Slice[Block]) res[Block, refusal.Error] {
     val word: Type = body_of(x).values.data[nest.k].type;
 
-    # the loop left as it was, which runs the trip left where the count is not known to be even
+    # the loop left as it was, which runs the trip left where the count is not known to be even, and every trip where
+    # the runs of a clash share a byte
     var rest: Remap = remap.init(x.c.m.a);
     fin { remap.dnit(?rest); }
-    if (!nest.even) {
+    var left: Block = graph.NONE;
+    if (!nest.even || nest.clashes.len != 0) {
         val whole:      Slice[u32] = loops.body(x.l, nest.outer);
         val err_copied: err[Error] = copy.region(x.c.m, x.f, x.f, Slice[Block]{data: whole.data, size: whole.size}, ?rest);
         if (sel err_copied.err) { ret res[Block, refusal.Error].err{refusal.Error.cfg{err_copied.err}}; }
+        val opt_rest: opt[Block] = remap.block(?rest, nest.head);
+        if (sel opt_rest.none) { ret res[Block, refusal.Error].err{refusal.Error.ir{module.Error.block{nest.head}}}; }
+        left = opt_rest.some;
     }
 
-    var left: Block = graph.NONE;
-    var st:   Site  = emit.init(x.c.m, x.f, body_of(x), x.scratch);
+    var st: Site = emit.init(x.c.m, x.f, body_of(x), x.scratch);
     fin { emit.dnit(?st); }
     val res_one: res[Value, refusal.Error] = emit.word_constant(?st, word, 1);
     val res_two: res[Value, refusal.Error] = emit.word_constant(?st, word, 2);
@@ -585,11 +893,8 @@ fun fuse(x: *Run, nest: *Nest) res[Block, refusal.Error] {
     if (!nest.even) {
         val err_tested: err[refusal.Error] = edit(body.substitute(x.c.m, x.f, nest.branch, body_of(x).instructions.data[nest.test].results.data[0], both));
         if (sel err_tested.err) { ret res[Block, refusal.Error].err{err_tested.err}; }
-        val opt_rest: opt[Block] = remap.block(?rest, nest.head);
-        if (sel opt_rest.none) { ret res[Block, refusal.Error].err{refusal.Error.ir{module.Error.block{nest.head}}}; }
-        left = opt_rest.some;
         var ks:       [1]Value           = [1]Value{nest.k};
-        val err_left: err[refusal.Error] = move_edge(x, nest.branch, 1, opt_rest.some, Slice[Value]{data: ?ks[0], size: 1});
+        val err_left: err[refusal.Error] = move_edge(x, nest.branch, 1, left, Slice[Value]{data: ?ks[0], size: 1});
         if (sel err_left.err) { ret res[Block, refusal.Error].err{err_left.err}; }
     }
 
@@ -614,6 +919,10 @@ fun fuse(x: *Run, nest: *Nest) res[Block, refusal.Error] {
     if (sel err_pre.err) { ret res[Block, refusal.Error].err{err_pre.err}; }
     val err_back: err[refusal.Error] = edit(body.splice(x.c.m, x.f, back));
     if (sel err_back.err) { ret res[Block, refusal.Error].err{err_back.err}; }
+    if (nest.clashes.len != 0) {
+        val err_gated: err[refusal.Error] = gate(x, nest, left, sources, outside);
+        if (sel err_gated.err) { ret res[Block, refusal.Error].err{err_gated.err}; }
+    }
     ret res[Block, refusal.Error].ok{left};
 }
 
@@ -633,8 +942,15 @@ fun take(x: *Run, n: u32, done: *vector.Vector[Block]) res[bool, refusal.Error] 
     val res_admits: res[bool, refusal.Error] = admits(x, ?nest);
     if (sel res_admits.err) { ret res_admits; }
     if (!res_admits.ok)     { ret res_admits; }
+    var sources: vector.Vector[Source] = vector.init[Source](x.scratch);
+    var outside: vector.Vector[Block]  = vector.init[Block](x.scratch);
+    if (nest.clashes.len != 0) {
+        val err_found: err[refusal.Error] = preheader.sources(x.c.m, body_of(x), x.l, n, head, ?sources, ?outside);
+        if (sel err_found.err) { ret res[bool, refusal.Error].err{err_found.err}; }
+        if (sources.len == 0)  { ret res[bool, refusal.Error].ok{false}; }
+    }
     nest.even = even(x, ?nest);
-    val res_fused: res[Block, refusal.Error] = fuse(x, ?nest);
+    val res_fused: res[Block, refusal.Error] = fuse(x, ?nest, Slice[Source]{data: sources.data, size: sources.len}, Slice[Block]{data: outside.data, size: outside.len});
     if (sel res_fused.err) { ret res[bool, refusal.Error].err{res_fused.err}; }
     val res_head: res[usize, allocator.Error] = vector.push[Block](done, head);
     if (sel res_head.err) { ret refused[bool](res_head.err); }
