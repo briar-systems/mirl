@@ -1,0 +1,863 @@
+# carrying of a place through a loop: a place the loop writes only by plain stores of exactly its bytes is read in the
+# loop as the value it holds, carried around the back edge, instead of loaded on every trip
+#
+# a place is one sized scalar (an integer, a float, a pointer or a vector) at an address the loop does not define, so
+# every trip reaches the same bytes. its accesses in the loop are the plain loads and stores (not volatile, kept or
+# ordered) whose place is exactly that one (`memory.Alias.must`), all of one type and one secrecy, at least one of them
+# a store. every other instruction of the loop that writes or orders an access must touch none of its bytes: one that
+# may, a call, a fence, a store of another place that overlaps it, a slot marker of its slot, keeps it in memory. a
+# place no store of the loop writes is invariant, which loop invariant code motion takes (`mirl.opt.licm`).
+#
+# the stores stay where they are, so memory holds what it held at every point, on every path out of the loop and at
+# every read the place does not own, and the pass adds no write anywhere. only the loads go. the value the place holds
+# at each point of the loop is found as single assignment form is: at the header it is a new parameter, at a store the
+# value stored, and at a block entered from several blocks of the loop that carry different values a new parameter of
+# that block, each edge passing the value at the end of its source. the values are found by an optimistic walk of the
+# loop's blocks to a fixed point, where every block's value at entry is the one value its predecessors end with or its
+# own parameter, so a value reaches a block only where it holds on every path into it. a parameter is made only where
+# a load reads it, directly or through the edges of another one made.
+#
+# the header's parameter is entered from outside the loop with a load of the place made at the end of the preheader
+# (`mirl.opt.preheader`), which now runs on every entry to the loop, so it is made only where that load cannot fault
+# where the loop's own access would not have first: a load of the place stands in the header before any other
+# instruction that traps or writes, as loop invariant code motion asks of a load it moves, the loads of other places
+# carried before it in the same order passed over, or the place lies inside a global (`memory.contained`). a place
+# whose first access in the header is a store needs no load, since every trip stores it before reading it.
+#
+# loops are taken innermost first, so a place an inner loop carries is carried by the loop around it too, its inner
+# preheader's load becoming the value the outer loop carries. a loop whose header is the function's entry has no
+# preheader and is left alone.
+#
+# it costs, per loop, one memory query per access and one comparison of each writer with each place, then per place
+# carried one walk of the loop's blocks per round of the fixed point. it reads the loops and the memory analysis. it
+# removes loads, which changes when a function's memory traffic happens, so it breaks constant time and every
+# function that requires it is skipped.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.map;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.ir.block.Predecessor;
+use mirl.ir.body;
+use mirl.ir.body.Records;
+use mirl.ir.body.Source;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Request;
+use mirl.ir.metadata.Metadata;
+use mirl.ir.module;
+use mirl.ir.module.Module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.ir.value.ValueData;
+use mirl.opt.preheader;
+use mirl.pass.analysis;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Alias;
+use mirl.pass.analysis.memory.Effect;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.memory.Place;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.pass.refusal.lost;
+
+# the pass: it adds loads to preheaders, parameters to blocks and arguments to edges, removes loads, and adds a block
+# only where a loop has no preheader, dropping what that does not keep as it makes it
+pub val CARRY: Pass = Pass{name: "carry", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_MEMORY, preserves: analysis.FLOW | analysis.OF_RANGES, time: Time.breaks{}, counts: "loads carried"};
+
+# no position: a block outside the loop, or no group
+val NONE: u32 = 0xffffffff;
+
+# a value at a point of the loop: none known yet, a value of the body, or the parameter of the block at a position
+val UNKNOWN: u64 = 0;
+val PARAM:   u64 = 1u64 << 40;
+
+fun valued(v: Value) u64 {
+    ret v::u64 + 1;
+}
+
+fun param_of(k: u32) u64 {
+    ret PARAM | k::u64;
+}
+
+fun is_param(s: u64) bool {
+    ret (s & PARAM) != 0;
+}
+
+# a plain load or store of a place whose address the loop does not define
+# ---
+# at:    the instruction
+# k:     the position of its block in the loop
+# store: it stores, else it loads
+# group: the place it reaches
+# value: what a load reads there, found once the place is carried
+rec Access {
+    at:    Instruction;
+    k:     u32;
+    store: bool;
+    group: u32;
+    value: u64;
+}
+
+# one place, by the first access that reaches it
+# ---
+# place:  where it lies
+# ty:     the type every access of it reads or writes
+# secret: whether those values are secret
+# fine:   it may be carried
+# loads:  how many loads of the loop read it
+# stores: how many stores of the loop write it
+# entry:  whether a load reads the value it holds on entry to the header
+# proof:  the load of the header whose copy in the preheader gives that value, NO_INSTRUCTION for none yet
+rec Group {
+    place:  Place;
+    ty:     Type;
+    secret: bool;
+    fine:   bool;
+    loads:  u32;
+    stores: u32;
+    entry:  bool;
+    proof:  Instruction;
+}
+
+# an instruction of the loop that writes or orders an access, and its effect
+rec Writer {
+    at:     Instruction;
+    effect: Effect;
+}
+
+# one run over a function
+# ---
+# m, f, b:  the module, the function and its body
+# c:        the context
+# mem:      the memory analysis of the loop worked on
+# blocks:   the loop's blocks, the header first, in the order the loops analysis gives them
+# pos:      per block of the body, its position in `blocks`, NONE outside the loop
+# writers:  the loop's instructions that write or order an access
+# accesses: the loop's plain accesses of places at addresses it does not define, in the order they run in each block
+# index:    per instruction of `accesses`, its position there
+# groups:   the places they reach
+# at_in:    per position, what the place worked on holds on entry to the block
+# at_out:   per position, what the last store of the block stores, UNKNOWN for none
+# need:     per position, whether a load reads its parameter
+# made:     per position, the parameter made for it
+# carried:  the loads taken out
+rec Run {
+    m:        *Module;
+    f:        Function;
+    b:        *Body;
+    c:        *Context;
+    mem:      *Memory;
+    blocks:   vector.Vector[u32];
+    pos:      vector.Vector[u32];
+    writers:  vector.Vector[Writer];
+    accesses: vector.Vector[Access];
+    index:    map.Map[u32, u32];
+    groups:   vector.Vector[Group];
+    at_in:    vector.Vector[u64];
+    at_out:   vector.Vector[u64];
+    need:     vector.Vector[bool];
+    made:     vector.Vector[Value];
+    carried:  u64;
+}
+
+fun forget_writers(s: *Run) {
+    var n: usize = 0;
+    for (n < s.writers.len) {
+        memory.dnit(?s.writers.data[n].effect);
+        n = n + 1;
+    }
+    vector.truncate[Writer](?s.writers, 0);
+}
+
+fun run_dnit(s: *Run) {
+    forget_writers(s);
+    vector.dnit[u32](?s.blocks);
+    vector.dnit[u32](?s.pos);
+    vector.dnit[Writer](?s.writers);
+    vector.dnit[Access](?s.accesses);
+    map.dnit[u32, u32](?s.index);
+    vector.dnit[Group](?s.groups);
+    vector.dnit[u64](?s.at_in);
+    vector.dnit[u64](?s.at_out);
+    vector.dnit[bool](?s.need);
+    vector.dnit[Value](?s.made);
+}
+
+# grow or cut a vector to `n` entries, each `x`
+fun filled[T](v: *vector.Vector[T], n: usize, x: T) err[refusal.Error] {
+    vector.truncate[T](v, 0);
+    for (v.len < n) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[T](v, x);
+        if (sel res_pushed.err) { ret lost(res_pushed.err); }
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# whether a value of type `ty` is a scalar a register holds: an integer, a float, a pointer or a vector
+fun scalar(m: *Module, ty: Type) bool {
+    val res_kind: res[type_table.Kind, type_table.Error] = type_table.kind(?m.types, ty);
+    if (sel res_kind.err) { ret false; }
+    val k: type_table.Kind = res_kind.ok;
+    ret sel k.integer || sel k.float || sel k.pointer || sel k.vector;
+}
+
+# whether a value stands outside the loop, so it is one value on every trip
+fun outside(s: *Run, v: Value) bool {
+    val d: *ValueData = ?s.b.values.data[v];
+    if (sel d.def.constant)  { ret true; }
+    if (sel d.def.parameter) { ret position(s, d.def.parameter.block) == NONE; }
+    if (sel d.def.result) {
+        val at: *InstructionData = ?s.b.instructions.data[d.def.result.instruction];
+        if (sel at.place.placed) { ret position(s, at.place.placed) == NONE; }
+    }
+    ret false;
+}
+
+# the position of a block in the loop, NONE outside it
+fun position(s: *Run, k: Block) u32 {
+    if (k::usize >= s.pos.len) { ret NONE; }
+    ret s.pos.data[k];
+}
+
+# the group of an access of place `p` of a value `v`, a new one where no group's place is exactly `p`
+fun group_of(s: *Run, p: Place, v: Value) res[u32, refusal.Error] {
+    val ty:     Type = s.b.values.data[v].type;
+    val secret: bool = s.b.values.data[v].secret;
+    var g:      u32  = 0;
+    for (g::usize < s.groups.len) {
+        val gr: *Group = ?s.groups.data[g];
+        val al: Alias  = memory.alias(gr.place, p);
+        if (sel al.must) {
+            if (!type_table.same(gr.ty, ty) || gr.secret != secret) { gr.fine = false; }
+            ret res[u32, refusal.Error].ok{g};
+        }
+        g = g + 1;
+    }
+    val res_pushed: res[usize, allocator.Error] = vector.push[Group](?s.groups, Group{place: p, ty: ty, secret: secret, fine: true, loads: 0, stores: 0, entry: false, proof: NO_INSTRUCTION});
+    if (sel res_pushed.err) { ret res[u32, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret res[u32, refusal.Error].ok{g};
+}
+
+# the accesses and writers of the loop's blocks
+fun gather(s: *Run) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < s.blocks.len) {
+        var j: Instruction = s.b.blocks.data[s.blocks.data[k]].first;
+        for (j != NO_INSTRUCTION) {
+            val d:       *InstructionData = ?s.b.instructions.data[j];
+            val opt_row: opt[*Row]        = table.at(d.opcode);
+            if (sel opt_row.none) { ret err[refusal.Error].err{refusal.Error.reason{"an instruction whose opcode has no row"}}; }
+            if (opt_row.some.effects.reads || opt_row.some.effects.writes) {
+                val res_effect: res[Effect, refusal.Error] = memory.effect_of(s.mem, j);
+                if (sel res_effect.err) { ret err[refusal.Error].err{res_effect.err}; }
+                var e:     Effect = res_effect.ok;
+                val plain: bool   = !d.metadata.flags.volatile && !d.metadata.flags.kept && !e.ordered && !e.anywhere && e.places.len == 1 && e.places.data[0].sized;
+                var taken: bool   = false;
+                var store: bool   = false;
+                var v:     Value  = 0;
+                if (plain && d.opcode == table.LOAD && d.results.len == 1 && d.operands.len == 1) {
+                    v     = d.results.data[0];
+                    taken = true;
+                }
+                or (plain && d.opcode == table.STORE && d.operands.len == 2) {
+                    v     = d.operands.data[1];
+                    store = true;
+                    taken = true;
+                }
+                if (taken) { taken = scalar(s.m, s.b.values.data[v].type) && outside(s, d.operands.data[0]); }
+                if (taken) {
+                    val res_group: res[u32, refusal.Error] = group_of(s, e.places.data[0], v);
+                    if (sel res_group.err) {
+                        memory.dnit(?e);
+                        ret err[refusal.Error].err{res_group.err};
+                    }
+                    val gr: *Group = ?s.groups.data[res_group.ok];
+                    if (store) { gr.stores = gr.stores + 1; }
+                    or         { gr.loads = gr.loads + 1; }
+                    val res_indexed: res[bool, allocator.Error] = map.insert[u32, u32](?s.index, j, s.accesses.len::u32);
+                    if (sel res_indexed.err) {
+                        memory.dnit(?e);
+                        ret lost(res_indexed.err);
+                    }
+                    val res_access: res[usize, allocator.Error] = vector.push[Access](?s.accesses, Access{at: j, k: k::u32, store: store, group: res_group.ok, value: UNKNOWN});
+                    if (sel res_access.err) {
+                        memory.dnit(?e);
+                        ret lost(res_access.err);
+                    }
+                }
+                if (e.writes || e.ordered) {
+                    val res_writer: res[usize, allocator.Error] = vector.push[Writer](?s.writers, Writer{at: j, effect: e});
+                    if (sel res_writer.err) {
+                        memory.dnit(?e);
+                        ret lost(res_writer.err);
+                    }
+                }
+                or { memory.dnit(?e); }
+            }
+            j = d.next;
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# whether an instruction is a store of group `g`
+fun stores_into(s: *Run, i: Instruction, g: u32) bool {
+    val n: u32 = access_at(s, i);
+    if (n == NONE) { ret false; }
+    ret s.accesses.data[n].store && s.accesses.data[n].group == g;
+}
+
+# the access at an instruction, NONE for none
+fun access_at(s: *Run, i: Instruction) u32 {
+    var key:     u32       = i;
+    val opt_got: opt[*u32] = map.get[u32, u32](?s.index, ?key);
+    if (sel opt_got.some) { ret @opt_got.some; }
+    ret NONE;
+}
+
+# keep in memory each place a writer of the loop other than its own stores may touch, and each no store writes or
+# no load reads
+fun judge(s: *Run) err[refusal.Error] {
+    var places: vector.Vector[Place] = vector.init[Place](s.m.a);
+    fin { vector.dnit[Place](?places); }
+    val res_pushed: res[usize, allocator.Error] = vector.push[Place](?places, Place{});
+    if (sel res_pushed.err) { ret lost(res_pushed.err); }
+    var g: u32 = 0;
+    for (g::usize < s.groups.len) {
+        val gr: *Group = ?s.groups.data[g];
+        if (gr.stores == 0 || gr.loads == 0) { gr.fine = false; }
+        if (gr.fine) {
+            places.data[0] = gr.place;
+            val whole: Effect = Effect{reads: true, writes: true, anywhere: false, ordered: false, kept: false, places: places};
+            var n:     usize  = 0;
+            for (n < s.writers.len && gr.fine) {
+                val w: *Writer = ?s.writers.data[n];
+                if (!stores_into(s, w.at, g) && memory.conflicts(w.effect, whole)) { gr.fine = false; }
+                n = n + 1;
+            }
+        }
+        g = g + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# what the place of group `g` holds at the end of the block at position `k`
+fun end_of(s: *Run, k: u32) u64 {
+    if (s.at_out.data[k] != UNKNOWN) { ret s.at_out.data[k]; }
+    ret s.at_in.data[k];
+}
+
+# the position of the block an edge into a block leaves, NONE outside the loop
+fun source_position(s: *Run, p: Predecessor) u32 {
+    val d: *InstructionData = ?s.b.instructions.data[p.instruction];
+    if (!(sel d.place.placed)) { ret NONE; }
+    ret position(s, d.place.placed);
+}
+
+# find what the place of group `g` holds on entry to each block of the loop, answering whether the walk settled
+fun settle(s: *Run, g: u32) res[bool, refusal.Error] {
+    val n:      usize              = s.blocks.len;
+    val err_in: err[refusal.Error] = filled[u64](?s.at_in, n, UNKNOWN);
+    if (sel err_in.err) { ret res[bool, refusal.Error].err{err_in.err}; }
+    val err_out: err[refusal.Error] = filled[u64](?s.at_out, n, UNKNOWN);
+    if (sel err_out.err) { ret res[bool, refusal.Error].err{err_out.err}; }
+    var a: usize = 0;
+    for (a < s.accesses.len) {
+        val x: Access = s.accesses.data[a];
+        if (x.group == g && x.store) { s.at_out.data[x.k] = valued(s.b.instructions.data[x.at].operands.data[1]); }
+        a = a + 1;
+    }
+    s.at_in.data[0] = param_of(0);
+    var rounds:  usize = 0;
+    var changed: bool  = true;
+    for (changed) {
+        if (rounds > n * 4 + 8) { ret res[bool, refusal.Error].ok{false}; }
+        rounds  = rounds + 1;
+        changed = false;
+        var k: usize = 1;
+        for (k < n) {
+            val preds: *vector.Vector[Predecessor] = ?s.b.blocks.data[s.blocks.data[k]].predecessors;
+            var met:   u64                         = UNKNOWN;
+            var p:     usize                       = 0;
+            for (p < preds.len) {
+                val from: u32 = source_position(s, preds.data[p]);
+                if (from == NONE) { ret res[bool, refusal.Error].ok{false}; }
+                val o: u64 = end_of(s, from);
+                if (o != UNKNOWN) {
+                    if (met == UNKNOWN) { met = o; }
+                    or (met != o)       { met = param_of(k::u32); }
+                }
+                p = p + 1;
+            }
+            if (met != s.at_in.data[k]) {
+                s.at_in.data[k] = met;
+                changed         = true;
+            }
+            k = k + 1;
+        }
+    }
+    var k: usize = 0;
+    for (k < n) {
+        if (s.at_in.data[k] == UNKNOWN) { ret res[bool, refusal.Error].ok{false}; }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# mark the parameter a value reads, and through the edges into its block every parameter it reads in turn
+fun require(s: *Run, sym: u64) err[refusal.Error] {
+    if (!is_param(sym)) { ret err[refusal.Error].ok{}; }
+    var work: vector.Vector[u32] = vector.init[u32](s.m.a);
+    fin { vector.dnit[u32](?work); }
+    val res_first: res[usize, allocator.Error] = vector.push[u32](?work, (sym & ~PARAM)::u32);
+    if (sel res_first.err) { ret lost(res_first.err); }
+    for (work.len != 0) {
+        val k: u32 = work.data[work.len - 1];
+        vector.truncate[u32](?work, work.len - 1);
+        if (!s.need.data[k]) {
+            s.need.data[k] = true;
+            val preds: *vector.Vector[Predecessor] = ?s.b.blocks.data[s.blocks.data[k]].predecessors;
+            var p:     usize                       = 0;
+            for (p < preds.len) {
+                val from: u32 = source_position(s, preds.data[p]);
+                if (from != NONE) {
+                    val o: u64 = end_of(s, from);
+                    if (is_param(o)) {
+                        val res_pushed: res[usize, allocator.Error] = vector.push[u32](?work, (o & ~PARAM)::u32);
+                        if (sel res_pushed.err) { ret lost(res_pushed.err); }
+                    }
+                }
+                p = p + 1;
+            }
+        }
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# what each load of group `g` reads, marking the parameters they need
+fun read_values(s: *Run, g: u32) err[refusal.Error] {
+    val err_need: err[refusal.Error] = filled[bool](?s.need, s.blocks.len, false);
+    if (sel err_need.err) { ret err_need; }
+    var block: u32   = NONE;
+    var cur:   u64   = UNKNOWN;
+    var a:     usize = 0;
+    for (a < s.accesses.len) {
+        val x: *Access = ?s.accesses.data[a];
+        if (x.group == g) {
+            if (x.k != block) {
+                block = x.k;
+                cur   = s.at_in.data[x.k];
+            }
+            if (x.store) { cur = valued(s.b.instructions.data[x.at].operands.data[1]); }
+            or {
+                x.value = cur;
+                val err_required: err[refusal.Error] = require(s, cur);
+                if (sel err_required.err) { ret err_required; }
+            }
+        }
+        a = a + 1;
+    }
+    s.groups.data[g].entry = s.need.data[0];
+    ret err[refusal.Error].ok{};
+}
+
+# whether an instruction ends the header's run of instructions a load of the preheader may go ahead of: it writes, or
+# it may trap
+fun ends_prefix(d: *InstructionData) res[bool, refusal.Error] {
+    val opt_row: opt[*Row] = table.at(d.opcode);
+    if (sel opt_row.none) { ret res[bool, refusal.Error].err{refusal.Error.reason{"an instruction whose opcode has no row"}}; }
+    ret res[bool, refusal.Error].ok{opt_row.some.effects.writes || !(sel opt_row.some.effects.traps[0].unstated)};
+}
+
+# the load access at an instruction, NONE for none
+fun load_at(s: *Run, i: Instruction) u32 {
+    val n: u32 = access_at(s, i);
+    if (n == NONE || s.accesses.data[n].store) { ret NONE; }
+    ret n;
+}
+
+# find for each place whose entry value a load reads a load of the header that runs on every entry ahead of anything
+# that traps or writes, or a load of it inside a global, and keep in memory each place with neither
+fun prove(s: *Run, order: *vector.Vector[u32]) err[refusal.Error] {
+    var j: Instruction = s.b.blocks.data[s.blocks.data[0]].first;
+    for (j != NO_INSTRUCTION) {
+        val at:     u32  = load_at(s, j);
+        var passed: bool = false;
+        if (at != NONE) {
+            val gr: *Group = ?s.groups.data[s.accesses.data[at].group];
+            if (gr.fine && gr.entry) {
+                if (gr.proof == NO_INSTRUCTION) {
+                    gr.proof = j;
+                    val res_pushed: res[usize, allocator.Error] = vector.push[u32](order, s.accesses.data[at].group);
+                    if (sel res_pushed.err) { ret lost(res_pushed.err); }
+                }
+                passed = true;
+            }
+        }
+        if (!passed) {
+            val res_ends: res[bool, refusal.Error] = ends_prefix(?s.b.instructions.data[j]);
+            if (sel res_ends.err) { ret err[refusal.Error].err{res_ends.err}; }
+            if (res_ends.ok)      { brk; }
+        }
+        j = s.b.instructions.data[j].next;
+    }
+    var g: u32 = 0;
+    for (g::usize < s.groups.len) {
+        val gr: *Group = ?s.groups.data[g];
+        if (gr.fine && gr.entry && gr.proof == NO_INSTRUCTION) {
+            var n: usize = 0;
+            for (n < s.accesses.len && gr.proof == NO_INSTRUCTION) {
+                val a: Access = s.accesses.data[n];
+                if (a.group == g && !a.store) {
+                    val res_contained: res[bool, refusal.Error] = memory.contained(s.mem, a.at);
+                    if (sel res_contained.err) { ret err[refusal.Error].err{res_contained.err}; }
+                    if (res_contained.ok)      { gr.proof = a.at; }
+                }
+                n = n + 1;
+            }
+            if (gr.proof == NO_INSTRUCTION) { gr.fine = false; }
+            or {
+                val res_pushed: res[usize, allocator.Error] = vector.push[u32](order, g);
+                if (sel res_pushed.err) { ret lost(res_pushed.err); }
+            }
+        }
+        g = g + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# a copy of load `load` made just before instruction `before`, its result
+fun copy_load(s: *Run, load: Instruction, before: Instruction) res[Value, refusal.Error] {
+    val d:  *InstructionData = ?s.b.instructions.data[load];
+    var md: Metadata;
+    md.location = d.metadata.location;
+    md.site     = d.metadata.site;
+    md.flags    = d.metadata.flags;
+    md.secret   = d.metadata.secret;
+    md.publics  = d.metadata.publics;
+    val opcode:  u32       = d.opcode;
+    val opt_row: opt[*Row] = table.at(opcode);
+    if (sel opt_row.none) { ret res[Value, refusal.Error].err{refusal.Error.reason{"a copied load has no opcode row"}}; }
+    var imms: vector.Vector[Immediate] = vector.init[Immediate](s.m.a);
+    fin { vector.dnit[Immediate](?imms); }
+    var n: usize = 0;
+    for (n < d.immediates.len) {
+        val res_imm: res[usize, allocator.Error] = vector.push[Immediate](?imms, d.immediates.data[n]);
+        if (sel res_imm.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_imm.err}}; }
+        n = n + 1;
+    }
+    var address:  [1]Value                       = [1]Value{d.operands.data[0]};
+    val res_made: res[Instruction, module.Error] = body.builder_make(s.m, s.f, opt_row.some, Request{opcode: opcode, operands: Slice[Value]{data: ?address[0], size: 1}, immediates: Slice[Immediate]{data: imms.data, size: imms.len}, targets: Slice[Branch]{data: nil, size: 0}}, md);
+    if (sel res_made.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{res_made.err}}; }
+    val err_placed: err[refusal.Error] = edit(body.insert(s.m, s.f, before, res_made.ok));
+    if (sel err_placed.err) { ret res[Value, refusal.Error].err{err_placed.err}; }
+    ret res[Value, refusal.Error].ok{s.b.instructions.data[res_made.ok].results.data[0]};
+}
+
+# the value of the body a value of the walk stands for, following a load of the group to what it reads, since that
+# load goes. a load reads only what stands before it, so the chain ends
+fun resolve(s: *Run, g: u32, sym: u64) Value {
+    var at:   u64  = sym;
+    var done: bool = false;
+    for (!done) {
+        if (is_param(at)) { ret s.made.data[(at & ~PARAM)::usize]; }
+        val d: *ValueData = ?s.b.values.data[(at - 1)::Value];
+        done = true;
+        if (sel d.def.result) {
+            val n: u32 = load_at(s, d.def.result.instruction);
+            if (n != NONE && s.accesses.data[n].group == g) {
+                at   = s.accesses.data[n].value;
+                done = false;
+            }
+        }
+    }
+    ret (at - 1)::Value;
+}
+
+# carry group `g`, whose entry value is `entry` where a load reads it
+fun carry(s: *Run, g: u32, entry: opt[Value]) err[refusal.Error] {
+    val gr:       Group              = s.groups.data[g];
+    val err_made: err[refusal.Error] = filled[Value](?s.made, s.blocks.len, 0);
+    if (sel err_made.err) { ret err_made; }
+    var holder: Value = 0;
+    if (sel entry.some) { holder = entry.some; }
+    or {
+        var n: usize = 0;
+        for (n < s.accesses.len) {
+            val a: Access = s.accesses.data[n];
+            if (a.group == g && !a.store) {
+                holder = s.b.instructions.data[a.at].results.data[0];
+                brk;
+            }
+            n = n + 1;
+        }
+    }
+    var incoming: vector.Vector[Value]  = vector.init[Value](s.m.a);
+    var edges:    vector.Vector[Source] = vector.init[Source](s.m.a);
+    var args:     vector.Vector[Value]  = vector.init[Value](s.m.a);
+    fin {
+        vector.dnit[Value](?incoming);
+        vector.dnit[Source](?edges);
+        vector.dnit[Value](?args);
+    }
+    # a parameter for each block a load needs, each edge from the loop passing a stand-in until every one is made
+    var k: usize = 0;
+    for (k < s.blocks.len) {
+        if (s.need.data[k]) {
+            val blk:   Block                       = s.blocks.data[k];
+            val preds: *vector.Vector[Predecessor] = ?s.b.blocks.data[blk].predecessors;
+            vector.truncate[Value](?incoming, 0);
+            var p: usize = 0;
+            for (p < preds.len) {
+                val res_pushed: res[usize, allocator.Error] = vector.push[Value](?incoming, holder);
+                if (sel res_pushed.err) { ret lost(res_pushed.err); }
+                if (source_position(s, preds.data[p]) != NONE) {
+                    val res_edge: res[usize, allocator.Error] = vector.push[Source](?edges, Source{branch: preds.data[p].instruction, edge: preds.data[p].edge});
+                    if (sel res_edge.err) { ret lost(res_edge.err); }
+                }
+                or (sel entry.none) { ret err[refusal.Error].err{refusal.Error.reason{"a block of a loop other than its header entered from outside it"}}; }
+                p = p + 1;
+            }
+            val res_param: res[Value, module.Error] = body.add_parameter(s.m, s.f, blk, Declaration{type: gr.ty, secret: gr.secret}, Slice[Value]{data: incoming.data, size: incoming.len});
+            if (sel res_param.err) { ret err[refusal.Error].err{refusal.Error.ir{res_param.err}}; }
+            s.made.data[k] = res_param.ok;
+        }
+        k = k + 1;
+    }
+    # each edge from the loop into a block with a parameter passes what the place holds at the end of its source
+    var n: usize = 0;
+    for (n < edges.len) {
+        val src:  Source           = edges.data[n];
+        val d:    *InstructionData = ?s.b.instructions.data[src.branch];
+        val to:   Block            = d.edges.data[src.edge].block;
+        var from: u32              = NONE;
+        if (sel d.place.placed) { from = position(s, d.place.placed); }
+        val into: u32 = position(s, to);
+        vector.truncate[Value](?args, 0);
+        var j: usize = 0;
+        for (j < d.edges.data[src.edge].arguments.len) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[Value](?args, d.edges.data[src.edge].arguments.data[j]);
+            if (sel res_pushed.err) { ret lost(res_pushed.err); }
+            j = j + 1;
+        }
+        if (from == NONE || into == NONE || args.len == 0 || s.made.data[into] != s.b.blocks.data[to].parameters.data[args.len - 1]) { ret err[refusal.Error].err{refusal.Error.reason{"a carried parameter is not its block's last"}}; }
+        args.data[args.len - 1] = resolve(s, g, end_of(s, from));
+        val err_moved: err[refusal.Error] = edit(body.retarget(s.m, s.f, src.branch, src.edge, to, Slice[Value]{data: args.data, size: args.len}));
+        if (sel err_moved.err) { ret err_moved; }
+        n = n + 1;
+    }
+    # each load reads what the place holds where it stands
+    n = 0;
+    for (n < s.accesses.len) {
+        val a: Access = s.accesses.data[n];
+        if (a.group == g && !a.store) {
+            val result:       Value              = s.b.instructions.data[a.at].results.data[0];
+            val v:            Value              = resolve(s, g, a.value);
+            val err_replaced: err[refusal.Error] = edit(body.replace(s.m, s.f, result, v, Records.follow{}));
+            if (sel err_replaced.err) { ret err_replaced; }
+        }
+        n = n + 1;
+    }
+    n = 0;
+    for (n < s.accesses.len) {
+        val a: Access = s.accesses.data[n];
+        if (a.group == g && !a.store) {
+            val err_erased: err[refusal.Error] = edit(body.erase(s.m, s.f, a.at));
+            if (sel err_erased.err) { ret err_erased; }
+            s.carried = s.carried + 1;
+        }
+        n = n + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# carry what may be carried through the loop headed by a block, true when a load went
+fun loop(s: *Run, header: Block) res[bool, refusal.Error] {
+    val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(s.c.cache, s.f);
+    if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
+    val l:             *Loops   = res_loops_of.ok;
+    val opt_innermost: opt[u32] = loops.innermost(l, header);
+    if (!(sel opt_innermost.some)) { ret res[bool, refusal.Error].err{refusal.Error.reason{"a loop header that no loop holds"}}; }
+    val lp:      u32                   = opt_innermost.some;
+    var sources: vector.Vector[Source] = vector.init[Source](s.m.a);
+    var outside: vector.Vector[Block]  = vector.init[Block](s.m.a);
+    fin {
+        vector.dnit[Source](?sources);
+        vector.dnit[Block](?outside);
+    }
+    val err_found: err[refusal.Error] = preheader.sources(s.m, s.b, l, lp, header, ?sources, ?outside);
+    if (sel err_found.err) { ret res[bool, refusal.Error].err{err_found.err}; }
+    if (sources.len == 0)  { ret res[bool, refusal.Error].ok{false}; }
+
+    forget_writers(s);
+    vector.truncate[Access](?s.accesses, 0);
+    map.clear[u32, u32](?s.index);
+    vector.truncate[Group](?s.groups, 0);
+    vector.truncate[u32](?s.blocks, 0);
+    val body_of: Slice[u32] = loops.body(l, lp);
+    var k:       usize      = 0;
+    for (k < body_of.size) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[u32](?s.blocks, body_of.data[k]);
+        if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        k = k + 1;
+    }
+    val err_pos: err[refusal.Error] = filled[u32](?s.pos, s.b.blocks.len, NONE);
+    if (sel err_pos.err) { ret res[bool, refusal.Error].err{err_pos.err}; }
+    k = 0;
+    for (k < s.blocks.len) {
+        s.pos.data[s.blocks.data[k]] = k::u32;
+        k                            = k + 1;
+    }
+    val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(s.c.cache, s.f);
+    if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
+    s.mem = res_memory_of.ok;
+
+    val err_gathered: err[refusal.Error] = gather(s);
+    if (sel err_gathered.err) { ret res[bool, refusal.Error].err{err_gathered.err}; }
+    val err_judged: err[refusal.Error] = judge(s);
+    if (sel err_judged.err) { ret res[bool, refusal.Error].err{err_judged.err}; }
+
+    # settle each place and find the loads it needs, keeping the needs of the place and its values per access
+    var needs: vector.Vector[bool] = vector.init[bool](s.m.a);
+    fin { vector.dnit[bool](?needs); }
+    var any: bool = false;
+    var g:   u32  = 0;
+    for (g::usize < s.groups.len) {
+        if (s.groups.data[g].fine) {
+            val res_settled: res[bool, refusal.Error] = settle(s, g);
+            if (sel res_settled.err) { ret res[bool, refusal.Error].err{res_settled.err}; }
+            if (!res_settled.ok)     { s.groups.data[g].fine = false; }
+            or {
+                val err_read: err[refusal.Error] = read_values(s, g);
+                if (sel err_read.err) { ret res[bool, refusal.Error].err{err_read.err}; }
+                any = true;
+            }
+        }
+        g = g + 1;
+    }
+    if (!any) { ret res[bool, refusal.Error].ok{false}; }
+
+    var order: vector.Vector[u32] = vector.init[u32](s.m.a);
+    fin { vector.dnit[u32](?order); }
+    val err_proved: err[refusal.Error] = prove(s, ?order);
+    if (sel err_proved.err) { ret res[bool, refusal.Error].err{err_proved.err}; }
+    any = false;
+    g   = 0;
+    for (g::usize < s.groups.len) {
+        if (s.groups.data[g].fine) { any = true; }
+        g = g + 1;
+    }
+    if (!any) { ret res[bool, refusal.Error].ok{false}; }
+
+    # the loads of the entry values, at the end of the preheader in the order their proofs run
+    var entries: vector.Vector[Value] = vector.init[Value](s.m.a);
+    fin { vector.dnit[Value](?entries); }
+    val err_entries: err[refusal.Error] = filled[Value](?entries, s.groups.len, 0);
+    if (sel err_entries.err) { ret res[bool, refusal.Error].err{err_entries.err}; }
+    if (order.len != 0) {
+        val res_into: res[Block, refusal.Error] = preheader.make(s.m, s.f, s.b, s.c.cache, header, Slice[Source]{data: sources.data, size: sources.len}, Slice[Block]{data: outside.data, size: outside.len});
+        if (sel res_into.err) { ret res[bool, refusal.Error].err{res_into.err}; }
+        val end: Instruction = s.b.blocks.data[res_into.ok].last;
+        var n:   usize       = 0;
+        for (n < order.len) {
+            val res_copy: res[Value, refusal.Error] = copy_load(s, s.groups.data[order.data[n]].proof, end);
+            if (sel res_copy.err) { ret res[bool, refusal.Error].err{res_copy.err}; }
+            entries.data[order.data[n]] = res_copy.ok;
+            n                           = n + 1;
+        }
+    }
+    g = 0;
+    for (g::usize < s.groups.len) {
+        if (s.groups.data[g].fine) {
+            val res_settled: res[bool, refusal.Error] = settle(s, g);
+            if (sel res_settled.err) { ret res[bool, refusal.Error].err{res_settled.err}; }
+            if (!res_settled.ok)     { ret res[bool, refusal.Error].err{refusal.Error.reason{"a carried place settled once and not again"}}; }
+            val err_read: err[refusal.Error] = read_values(s, g);
+            if (sel err_read.err) { ret res[bool, refusal.Error].err{err_read.err}; }
+            var entry: opt[Value] = opt[Value].none{};
+            if (s.groups.data[g].entry) { entry = opt[Value].some{entries.data[g]}; }
+            val err_carried: err[refusal.Error] = carry(s, g, entry);
+            if (sel err_carried.err) { ret res[bool, refusal.Error].err{err_carried.err}; }
+        }
+        g = g + 1;
+    }
+    val err_dropped: err[allocator.Error] = cache.drop(s.c.cache, s.f, analysis.FLOW | analysis.OF_RANGES);
+    if (sel err_dropped.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_dropped.err}}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# carry the places of each loop of one function, innermost first
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    var s: Run;
+    s.m        = c.m;
+    s.f        = u.f;
+    s.b        = res_body.ok;
+    s.c        = c;
+    s.mem      = nil;
+    s.blocks   = vector.init[u32](c.m.a);
+    s.pos      = vector.init[u32](c.m.a);
+    s.writers  = vector.init[Writer](c.m.a);
+    s.accesses = vector.init[Access](c.m.a);
+    s.index    = map.init[u32, u32](c.m.a);
+    s.groups   = vector.init[Group](c.m.a);
+    s.at_in    = vector.init[u64](c.m.a);
+    s.at_out   = vector.init[u64](c.m.a);
+    s.need     = vector.init[bool](c.m.a);
+    s.made     = vector.init[Value](c.m.a);
+    s.carried  = 0;
+    fin { run_dnit(?s); }
+    var headers: vector.Vector[Block] = vector.init[Block](c.m.a);
+    fin { vector.dnit[Block](?headers); }
+    val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+    if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
+    var k: u32 = loops.count(res_loops_of.ok);
+    for (k > 0) {
+        k = k - 1;
+        val res_pushed: res[usize, allocator.Error] = vector.push[Block](?headers, loops.loop(res_loops_of.ok, k).header);
+        if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    }
+    var changed: bool  = false;
+    var i:       usize = 0;
+    for (i < headers.len) {
+        val res_loop: res[bool, refusal.Error] = loop(?s, headers.data[i]);
+        if (sel res_loop.err) { ret res_loop; }
+        if (res_loop.ok)      { changed = true; }
+        i = i + 1;
+    }
+    if (changed) { did(c, u.f, s.carried); }
+    ret res[bool, refusal.Error].ok{changed};
+}
