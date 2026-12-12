@@ -155,6 +155,18 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `mul.ext.high.s` | `lhs`, `rhs` | `to` a type | none | propagates |
 | `mul.sum.u` | `lhs`, `rhs` | `to` a type | none | propagates |
 | `mul.sum.s` | `lhs`, `rhs` | `to` a type | none | propagates |
+| `vextract.words` | `vector` | `lane` a lane index, `word` a type | none | propagates |
+| `vinsert.words` | `vector`, then any number of value operands | `lane` a lane index | none | propagates |
+| `vsplat.words` | any number of value operands | `vector` a type | none | propagates |
+| `reduce.add.words` | `operand` | `word` a type | none | propagates |
+| `reduce.mul.words` | `operand` | `word` a type | none | propagates |
+| `reduce.and.words` | `operand` | `word` a type | none | propagates |
+| `reduce.or.words` | `operand` | `word` a type | none | propagates |
+| `reduce.xor.words` | `operand` | `word` a type | none | propagates |
+| `reduce.smin.words` | `operand` | `word` a type | none | propagates |
+| `reduce.smax.words` | `operand` | `word` a type | none | propagates |
+| `reduce.umin.words` | `operand` | `word` a type | none | propagates |
+| `reduce.umax.words` | `operand` | `word` a type | none | propagates |
 
 ### `add`
 
@@ -2285,4 +2297,186 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - effects: speculatable, mergeable
 - secrecy: propagates
 - vector: none
+
+### `vextract.words`
+
+- operands: `vector`
+- immediates: `lane` a lane index, `word` a type
+- targets: 0
+- typing:
+  - `vector` is a vector
+  - each lane index in `lane` is below the lane count of `vector`
+  - `vector` is a vector of integers and the type in `word` an integer type, each lane as wide as two or more of it
+- results:
+  - one result of the type in `word` per word of a lane of `vector`, low word first
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `vinsert.words`
+
+- operands: `vector`, then any number of value operands
+- immediates: `lane` a lane index
+- targets: 0
+- typing:
+  - `vector` is a vector
+  - each lane index in `lane` is below the lane count of `vector`
+  - the tail operands are the words of one lane of `vector`, low word first: two or more integers of one width, together as wide as the lane
+- results:
+  - one result of the type of `vector`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `vsplat.words`
+
+- operands: any number of value operands
+- immediates: `vector` a type
+- targets: 0
+- typing:
+  - the type in `vector` is a vector
+  - the tail operands are the words of one lane of the type in `vector`, low word first: two or more integers of one width, together as wide as the lane
+- results:
+  - one result of the type in `vector`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `reduce.add.words`
+
+- operands: `operand`
+- immediates: `word` a type
+- targets: 0
+- typing:
+  - `operand` is a vector
+  - `operand` is a vector of integers and the type in `word` an integer type, each lane as wide as two or more of it
+- results:
+  - one result of the type in `word` per word of a lane of `operand`, low word first
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `reduce.mul.words`
+
+- operands: `operand`
+- immediates: `word` a type
+- targets: 0
+- typing:
+  - `operand` is a vector
+  - `operand` is a vector of integers and the type in `word` an integer type, each lane as wide as two or more of it
+- results:
+  - one result of the type in `word` per word of a lane of `operand`, low word first
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `reduce.and.words`
+
+- operands: `operand`
+- immediates: `word` a type
+- targets: 0
+- typing:
+  - `operand` is a vector
+  - `operand` is a vector of integers and the type in `word` an integer type, each lane as wide as two or more of it
+- results:
+  - one result of the type in `word` per word of a lane of `operand`, low word first
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `reduce.or.words`
+
+- operands: `operand`
+- immediates: `word` a type
+- targets: 0
+- typing:
+  - `operand` is a vector
+  - `operand` is a vector of integers and the type in `word` an integer type, each lane as wide as two or more of it
+- results:
+  - one result of the type in `word` per word of a lane of `operand`, low word first
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `reduce.xor.words`
+
+- operands: `operand`
+- immediates: `word` a type
+- targets: 0
+- typing:
+  - `operand` is a vector
+  - `operand` is a vector of integers and the type in `word` an integer type, each lane as wide as two or more of it
+- results:
+  - one result of the type in `word` per word of a lane of `operand`, low word first
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `reduce.smin.words`
+
+- operands: `operand`
+- immediates: `word` a type
+- targets: 0
+- typing:
+  - `operand` is a vector
+  - `operand` is a vector of integers and the type in `word` an integer type, each lane as wide as two or more of it
+- results:
+  - one result of the type in `word` per word of a lane of `operand`, low word first
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `reduce.smax.words`
+
+- operands: `operand`
+- immediates: `word` a type
+- targets: 0
+- typing:
+  - `operand` is a vector
+  - `operand` is a vector of integers and the type in `word` an integer type, each lane as wide as two or more of it
+- results:
+  - one result of the type in `word` per word of a lane of `operand`, low word first
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `reduce.umin.words`
+
+- operands: `operand`
+- immediates: `word` a type
+- targets: 0
+- typing:
+  - `operand` is a vector
+  - `operand` is a vector of integers and the type in `word` an integer type, each lane as wide as two or more of it
+- results:
+  - one result of the type in `word` per word of a lane of `operand`, low word first
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `reduce.umax.words`
+
+- operands: `operand`
+- immediates: `word` a type
+- targets: 0
+- typing:
+  - `operand` is a vector
+  - `operand` is a vector of integers and the type in `word` an integer type, each lane as wide as two or more of it
+- results:
+  - one result of the type in `word` per word of a lane of `operand`, low word first
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
 
