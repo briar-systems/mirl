@@ -126,11 +126,15 @@ use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_len;
 use std.types.view.View;
 
 use std.allocator;
 use std.collections.slice.Slice;
 use std.collections.vector;
+
+use mink.model.symbol;
 
 use mirl.base.slice;
 use mirl.build.builder;
@@ -149,6 +153,7 @@ use mirl.ir.cfg.loops.Loops;
 use cfg_storage: mirl.ir.cfg.storage;
 use mirl.ir.cfg.storage.Storage;
 use mirl.ir.cfg.storage.Stray;
+use mirl.ir.constant.Address;
 use mirl.ir.constant.Bits;
 use mirl.ir.constant.ConstantData;
 use mirl.ir.debug.place;
@@ -159,12 +164,14 @@ use debug_table: mirl.ir.debug.table;
 use mirl.ir.function.Body;
 use mirl.ir.function.FunctionData;
 use mirl.ir.function.in_constant_time;
+use mirl.ir.global.Section;
 use mirl.ir.id.Block;
 use mirl.ir.id.Constant;
 use mirl.ir.id.Declared;
 use mirl.ir.id.Function;
 use mirl.ir.id.Instruction;
 use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Symbol;
 use mirl.ir.id.Value;
 use mirl.ir.instruction;
 use mirl.ir.instruction.Branch;
@@ -172,6 +179,8 @@ use mirl.ir.instruction.InstructionData;
 use Spot: mirl.ir.instruction.Place;
 use mirl.ir.instruction.Request;
 use mirl.ir.linkage;
+use mirl.ir.linkage.Linkage;
+use mirl.ir.linkage.Naming;
 use mirl.ir.metadata.Flags;
 use mirl.ir.metadata.Metadata;
 use mirl.ir.metadata.NO_FLAGS;
@@ -180,6 +189,7 @@ use mirl.ir.module.Module;
 use mirl.ir.opcode.row.Immediate;
 use mirl.ir.opcode.row.Opcode;
 use mirl.ir.opcode.table;
+use mirl.ir.place.Named;
 use mirl.ir.point;
 use type_table: mirl.ir.type.table;
 use mirl.ir.type.table.Type;
@@ -192,6 +202,7 @@ use mirl.pass.analysis;
 use mirl.pass.analysis.calls;
 use mirl.pass.analysis.named;
 use mirl.pass.cache;
+use mirl.pass.record;
 use mirl.pass.record.Changed;
 use mirl.pass.record.Context;
 use mirl.pass.record.Kind;
@@ -226,9 +237,10 @@ val UNSIZED: usize = 0 - 1;
 # ---
 # calls:   the direct calls of functions the unit follows
 # groups:  their strongly connected groups, in closing order
-# sizes:   each callee's size as its expansion copies it (`measure`), once worked out, which it is only after its own
+# sizes:   each callee's size as its expansion copies it (`sized`), once worked out, which it is only after its own
 #          expansions
 # raw:     each function's size before any expansion, once worked out
+# grown:   whether the run expanded a call into each function, so its size before any expansion is no longer its own
 # carried: whether each function is carried into a loop, a call of it standing in one copying it there
 # named:   what names each function of the unit before any expansion (`mirl.pass.analysis.named`)
 rec Run {
@@ -236,6 +248,7 @@ rec Run {
     groups:  calls.Groups;
     sizes:   vector.Vector[usize];
     raw:     vector.Vector[usize];
+    grown:   vector.Vector[bool];
     carried: vector.Vector[bool];
     named:   named.Named;
 }
@@ -429,14 +442,113 @@ fun measure(m: *Module, g: Function) res[usize, refusal.Error] {
     ret res[usize, refusal.Error].ok{res_size.ok - saved};
 }
 
-# the size of callee `g` as its expansion copies it (`measure`), worked out once
+# the size of callee `g` as its expansion copies it (`sized`), worked out once: its size before any expansion where
+# the run expanded nothing into it, as the callees are taken bottom up and each is final before a caller asks
 fun size_of(c: *Context, x: *Run, g: Function) res[usize, refusal.Error] {
+    if (x.sizes.data[g] == UNSIZED && !x.grown.data[g]) { x.sizes.data[g] = x.raw.data[g]; }
     if (x.sizes.data[g] == UNSIZED) {
-        val res_size: res[usize, refusal.Error] = measure(c.m, g);
+        val res_size: res[usize, refusal.Error] = sized(c, g);
         if (sel res_size.err) { ret res_size; }
         x.sizes.data[g] = res_size.ok;
     }
     ret res[usize, refusal.Error].ok{x.sizes.data[g]};
+}
+
+# the name of the scratch function `sized` makes, which no front end can spell
+val SCRATCH: str = "mirl inline measure";
+
+# the size of callee `g` as its expansion becomes: where the row states a cleanup (`mirl.pass.record.Clean`), the size
+# (`measure`) of a scratch function holding one call of `g` and returning what it returns, once the call is expanded
+# and the cleanup has run over it, under the selection `g` stands on. the scratch function is erased after, so no other
+# pass sees it, and the expansion a caller makes is still of `g` as lowered. with no cleanup, `g` as lowered
+fun sized(c: *Context, g: Function) res[usize, refusal.Error] {
+    if (sel c.clean.none) { ret measure(c.m, g); }
+    val res_made: res[Function, refusal.Error] = scratch(c, g);
+    if (sel res_made.err) { ret res[usize, refusal.Error].err{res_made.err}; }
+    val f:          Function                  = res_made.ok;
+    val res_size:   res[usize, refusal.Error] = cleaned(c, f, g);
+    val err_forgot: err[allocator.Error]      = cache.forget(c.cache, f);
+    val err_erased: err[module.Error]         = module.erase_function(c.m, f);
+    if (sel res_size.err)   { ret res_size; }
+    if (sel err_forgot.err) { ret res[usize, refusal.Error].err{refusal.Error.alloc{err_forgot.err}}; }
+    if (sel err_erased.err) { ret res[usize, refusal.Error].err{refusal.Error.ir{err_erased.err}}; }
+    ret res_size;
+}
+
+# the size of scratch function `f` once its call of `g` is expanded and the cleanup has run over it
+fun cleaned(c: *Context, f: Function, g: Function) res[usize, refusal.Error] {
+    val err_expanded: err[refusal.Error] = expand(c, f, scratch_call(c.m, f), g);
+    if (sel err_expanded.err) { ret res[usize, refusal.Error].err{err_expanded.err}; }
+    val err_forgot: err[allocator.Error] = cache.forget(c.cache, f);
+    if (sel err_forgot.err) { ret res[usize, refusal.Error].err{refusal.Error.alloc{err_forgot.err}}; }
+    if (sel c.clean.some) {
+        val err_cleaned: err[refusal.Error] = record.clean(?c.clean.some, f, g);
+        if (sel err_cleaned.err) { ret res[usize, refusal.Error].err{err_cleaned.err}; }
+    }
+    ret measure(c.m, f);
+}
+
+# the one call a scratch function holds
+fun scratch_call(m: *Module, f: Function) Instruction {
+    val b: *Body = ?m.functions.data[f].body;
+    ret b.blocks.data[0].first;
+}
+
+# a function of the unit stated as `g` is, but named by nothing and seen by no other unit, whose entry calls `g` with
+# its parameters and returns what the call returns
+fun scratch(c: *Context, g: Function) res[Function, refusal.Error] {
+    val m:          *Module                                    = c.m;
+    var data:       FunctionData                               = m.functions.data[g].data;
+    val res_signed: res[type_table.Function, type_table.Error] = type_table.signature(?m.types, data.signature);
+    if (sel res_signed.err) { ret res[Function, refusal.Error].err{refusal.Error.ir{module.Error.types{res_signed.err}}}; }
+    val signed:  type_table.Function         = res_signed.ok;
+    val res_ptr: res[Type, type_table.Error] = type_table.intern(?m.types, type_table.Shape.pointer{type_table.Pointer{space: 0}});
+    if (sel res_ptr.err) { ret res[Function, refusal.Error].err{refusal.Error.ir{module.Error.types{res_ptr.err}}}; }
+    var bld: Builder = builder.make(m);
+    data.name      = builder.symbol_name(?bld, View{data: SCRATCH, len: str_len(SCRATCH)});
+    data.linkage   = Linkage{binding: ?symbol.LOCAL, visibility: ?symbol.DEFAULT, naming: Naming.unit{}};
+    data.available = false;
+    data.init      = opt[u32].none{};
+    data.section   = opt[Section].none{};
+    val f: Function = builder.function(?bld, data);
+    builder.enter(?bld, f);
+    var decls: vector.Vector[Declaration] = vector.init[Declaration](m.a);
+    var ops:   vector.Vector[Value]       = vector.init[Value](m.a);
+    var out:   vector.Vector[Value]       = vector.init[Value](m.a);
+    fin {
+        vector.dnit[Declaration](?decls);
+        vector.dnit[Value](?ops);
+        vector.dnit[Value](?out);
+    }
+    var i: usize = 0;
+    for (i < signed.params.size) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[Declaration](?decls, Declaration{type: signed.params.data[i], secret: false, name: opt[View].none{}});
+        if (sel res_pushed.err) { ret res[Function, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        i = i + 1;
+    }
+    val k: Block = builder.block(?bld, Slice[Declaration]{data: decls.data, size: decls.len});
+    builder.at_end(?bld, k);
+    val callee:     Value                       = builder.use_constant(?bld, builder.constant(?bld, ConstantData.address{Address{type: res_ptr.ok, symbol: Symbol.function{g}, offset: 0, minus: opt[Symbol].none{}}}));
+    val res_callee: res[usize, allocator.Error] = vector.push[Value](?ops, callee);
+    if (sel res_callee.err) { ret res[Function, refusal.Error].err{refusal.Error.alloc{res_callee.err}}; }
+    i = 0;
+    for (i < signed.params.size) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[Value](?ops, builder.parameter(?bld, k, i::u32));
+        if (sel res_pushed.err) { ret res[Function, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        i = i + 1;
+    }
+    var imm:  [2]Immediate = [2]Immediate{Immediate.ty{data.signature}, Immediate.named{Named.all{}}};
+    val made: Instruction  = builder.emit(?bld, Request{opcode: table.CALL, operands: Slice[Value]{data: ops.data, size: ops.len}, immediates: Slice[Immediate]{data: ?imm[0], size: 2}, targets: Slice[Branch]{data: nil, size: 0}});
+    i = 0;
+    for (i < signed.results.size) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[Value](?out, builder.result(?bld, made, i::u32));
+        if (sel res_pushed.err) { ret res[Function, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        i = i + 1;
+    }
+    builder.emit(?bld, Request{opcode: table.RET, operands: Slice[Value]{data: out.data, size: out.len}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: nil, size: 0}});
+    val err_done: err[failure.Error] = builder.done(?bld);
+    if (sel err_done.err) { ret res[Function, refusal.Error].err{refusal.Error.build{err_done.err}}; }
+    ret res[Function, refusal.Error].ok{f};
 }
 
 # whether another module's inliner may read the body of `f` (`mirl.opt.offer`): `f` is defined here and is no available
@@ -477,7 +589,7 @@ fun carries(c: *Context, x: *Run, h: Function) res[bool, refusal.Error] {
     if (sel d.inlining.always)            { ret res[bool, refusal.Error].ok{true}; }
     if (sel d.inlining.never || d.scalar) { ret res[bool, refusal.Error].ok{false}; }
     if (x.raw.data[h] == UNSIZED) {
-        val res_size: res[usize, refusal.Error] = measure(c.m, h);
+        val res_size: res[usize, refusal.Error] = sized(c, h);
         if (sel res_size.err) { ret res[bool, refusal.Error].err{res_size.err}; }
         x.raw.data[h] = res_size.ok;
     }
@@ -498,6 +610,8 @@ fun carry(c: *Context, x: *Run, f: Function, h: Function) err[refusal.Error] {
 # group are decided before it: every call of a carried function stands in a loop, and of any other function each call
 # inside one of its loops
 fun heat(c: *Context, x: *Run) err[refusal.Error] {
+    var looped: vector.Vector[Function] = vector.init[Function](c.m.a);
+    fin { vector.dnit[Function](?looped); }
     val m: *Module = c.m;
     var n: usize   = x.groups.order.len;
     for (n > 0) {
@@ -515,6 +629,7 @@ fun heat(c: *Context, x: *Run) err[refusal.Error] {
         }
         val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, f);
         if (sel res_loops_of.err) { ret err[refusal.Error].err{res_loops_of.err}; }
+        vector.truncate[Function](?looped, 0);
         val b: *Body = ?m.functions.data[f].body;
         var k: usize = 0;
         for (k < b.blocks.len) {
@@ -523,12 +638,19 @@ fun heat(c: *Context, x: *Run) err[refusal.Error] {
                 for (i != NO_INSTRUCTION) {
                     val opt_callee: opt[Function] = calls.direct(m, b, i);
                     if (sel opt_callee.some) {
-                        val err_carried: err[refusal.Error] = carry(c, x, f, opt_callee.some);
-                        if (sel err_carried.err) { ret err_carried; }
+                        val res_pushed: res[usize, allocator.Error] = vector.push[Function](?looped, opt_callee.some);
+                        if (sel res_pushed.err) { ret lost(res_pushed.err); }
                     }
                     i = b.instructions.data[i].next;
                 }
             }
+            k = k + 1;
+        }
+        # sizing a callee adds a scratch function to the module, which may move every body, so the calls are listed first
+        k = 0;
+        for (k < looped.len) {
+            val err_carried: err[refusal.Error] = carry(c, x, f, looped.data[k]);
+            if (sel err_carried.err) { ret err_carried; }
             k = k + 1;
         }
     }
@@ -635,7 +757,9 @@ fun choose(c: *Context, x: *Run, f: Function, out: *vector.Vector[Chosen]) err[r
         if (!take) {
             val res_size: res[usize, refusal.Error] = size_of(c, x, at.callee);
             if (sel res_size.err) { ret err[refusal.Error].err{res_size.err}; }
-            val res_cost: res[usize, refusal.Error] = cost(m, b, ?b.instructions.data[at.call]);
+            # sizing may add a scratch function to the module, which moves every body, so the caller's is found again
+            val held:     *Body                     = ?m.functions.data[f].body;
+            val res_cost: res[usize, refusal.Error] = cost(m, held, ?held.instructions.data[at.call]);
             if (sel res_cost.err) { ret err[refusal.Error].err{res_cost.err}; }
             take = res_size.ok <= TINY || res_size.ok <= res_cost.ok;
             if (!take && res_size.ok < SMALL) { take = x.carried.data[f]; }
@@ -1579,6 +1703,7 @@ fun dnit(x: *Run) {
     calls.groups_dnit(?x.groups);
     vector.dnit[usize](?x.sizes);
     vector.dnit[usize](?x.raw);
+    vector.dnit[bool](?x.grown);
     vector.dnit[bool](?x.carried);
     named.dnit(?x.named);
 }
@@ -1587,12 +1712,13 @@ fun dnit(x: *Run) {
 fun run(c: *Context, ch: *Changed) res[bool, refusal.Error] {
     val m: *Module              = c.m;
     val a: *allocator.Allocator = m.a;
-    var x: Run                  = Run{calls: calls.init(a), groups: calls.groups_init(a), sizes: vector.init[usize](a), raw: vector.init[usize](a), carried: vector.init[bool](a), named: named.init(a)};
+    var x: Run                  = Run{calls: calls.init(a), groups: calls.groups_init(a), sizes: vector.init[usize](a), raw: vector.init[usize](a), grown: vector.init[bool](a), carried: vector.init[bool](a), named: named.init(a)};
     fin { dnit(?x); }
     var err_failed: err[allocator.Error] = calls.of(m, ?x.calls);
     if (!(sel err_failed.err)) { err_failed = calls.groups(a, m, ?x.calls, ?x.groups); }
     if (!(sel err_failed.err)) { err_failed = slice.fill[usize](?x.sizes, m.functions.len, UNSIZED); }
     if (!(sel err_failed.err)) { err_failed = slice.fill[usize](?x.raw, m.functions.len, UNSIZED); }
+    if (!(sel err_failed.err)) { err_failed = slice.fill[bool](?x.grown, m.functions.len, false); }
     if (!(sel err_failed.err)) { err_failed = slice.fill[bool](?x.carried, m.functions.len, false); }
     if (!(sel err_failed.err)) { err_failed = named.of(m, ?x.named); }
     if (sel err_failed.err)    { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_failed.err}}; }
@@ -1618,6 +1744,7 @@ fun run(c: *Context, ch: *Changed) res[bool, refusal.Error] {
         }
         val err_forgot: err[allocator.Error] = cache.forget(c.cache, f);
         if (sel err_forgot.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_forgot.err}}; }
+        x.grown.data[f] = true;
         changed(ch, f);
         did(c, f, chosen.len::u64);
         any = true;
