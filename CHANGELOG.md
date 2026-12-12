@@ -9,6 +9,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-12
+
+### Added
+
+- The relaxation `float-contract` and the pass `contract`, which runs only under it. `a*b + c`, `c + a*b`, `a*b - c` and `c - a*b` become one fused multiply-add where the target computes fma as an instruction (x86-64 with FMA, aarch64, risc-v F and D, SPIR-V) and the product has no other reader. Secret and volatile values are left alone. A contracted subtraction may flip the sign of a NaN result, which IEEE 754 leaves unspecified. aarch64 forms `a*b - c` as one `fnmsub`. With the relaxation off every object is byte for byte what it was (#1134).
+- Every vector unit packs float floor, ceil, trunc, round to nearest, IEEE minimum and maximum, copysign and fma for its float lanes: x86 (sse2 sequences, sse4.1 roundings, FMA), aarch64 neon, wasm simd128, and copysign on risc-v V. Each matches the scalar result bit for bit. Under `float-contract` a vectorised multiply-add contracts to `vfmadd231ps` or `fmla` (#1149).
+- The optimisation pass `carry` keeps a place a loop writes only with its own whole stores in a register across the loop. The stores stay, and the loads go. It runs after `licm`, and `forward` and `licm` run again over what it changed. mach-bench's `json_parse` scan loops no longer load `ps.at`, `ps.data` or `ps.end` on each trip, and the scan loop now rotates. The preheader lookup `licm` used is in `mirl.opt.preheader` (#1129).
+
 ## [0.20.1] - 2026-12-12
 
 ### Changed
