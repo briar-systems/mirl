@@ -4,7 +4,7 @@
 # usage: bash test/example.sh <run>
 #
 # <run> names a fresh directory out/example/<run>, which must not exist. mirl
-# must be built: mach build . -a cli. the qemu user emulator of every lane
+# must be built: mach build . -a mirl. the qemu user emulator of every lane
 # target and git must be on the path. the masc and mink programs are built
 # from the pinned dep/masc and dep/mink, over the pinned dep/std and dep/mink,
 # once per set of pins into out/example/tools/<pins>, with the compiler $MACH
@@ -41,7 +41,7 @@ case "$(uname -s)/$(uname -m)" in
     *) echo "example.sh: the lane runs on a linux host" >&2; exit 2 ;;
 esac
 mirl=$repo/out/$host_dir/debug/bin/mirl
-[ -x "$mirl" ] || { echo "example.sh: $mirl is not built, run: mach build . -a cli" >&2; exit 2; }
+[ -x "$mirl" ] || { echo "example.sh: $mirl is not built, run: mach build . -a mirl" >&2; exit 2; }
 # the examples are bodies, and each copy states the library's own version
 version=$("$mirl" --version)
 
