@@ -9,6 +9,19 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.19.4] - 2026-12-12
+
+### Changed
+
+- The vectoriser draws a search out of a loop whose trips mostly only test and step, such as a byte search nested in a loop over start positions, and takes it through the early-exit path. mach-bench's `str_search` goes from 9.2x to 0.93x of its baseline (#1093).
+- The register allocator orders blocks with each natural loop together from its header on, and the value map settles each loop before the blocks past its exits. The linear scan no longer grows as loops times function size, and compiling mink's `macho/dump` takes 3.7% fewer instructions, all of it in allocation (#1054).
+- Release archives are named after their artifact: the executable ships as `mirl-<version>-<target>` and the static library as `libmirl-<version>-<target>`. The artifact keys are `mirl` and `libmirl`, and output paths are unchanged (#1116).
+
+### Fixed
+
+- A value stored whole in pieces (0.19.3, #1083) carries its store's flags on the stores alone. The shift and address arithmetic between them carried the public flag too, and the verifier refused them, so mach failed every optimized build that passed such a value under its own row (#1118).
+- The example tools build from dep files, and the test fixtures are masc listings (#1114).
+
 ## [0.19.3] - 2026-12-11
 
 ### Fixed
