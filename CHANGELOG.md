@@ -9,6 +9,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-12
+
+### Changed
+
+- The inliner measures a callee as splitting and promotion will leave it: a record slot reached only through member loads and stores counts as taken apart, and a jump into a block only it reaches counts as nothing. A callee no larger than its call, the call plus one move per scalar passed and returned, is expanded outside loops too. mach-bench's `ray_trace` falls from 37.1M to 27.0M instructions and LangArena's TextRaytracer runs about 2x faster (#1133).
+- A float quotient by a constant power of two whose reciprocal is a normal number of its format becomes the product by that exact reciprocal, for every float format and vector. LangArena's Spectralnorm goes from 2.06 s to 1.17 s (#1139).
+- A piece is offered to importers only where every unit function it names is offered too, so a large private helper behind a small `pub` function stays in its unit and is expanded there (#1135).
+
 ## [0.20.0] - 2026-12-12
 
 ### Added
