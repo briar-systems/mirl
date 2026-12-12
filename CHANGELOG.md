@@ -9,6 +9,23 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-12
+
+### Added
+
+- The optimisation pass `unswitch` copies a loop once for each way of a `cbr` or `switch` it holds whose operand comes from outside the loop and is not constant, secret or volatile. A dispatch block in front tests the value once, and each copy decides its tests for its own way. A loop and the loops it holds may grow by 128 instructions in all. The pass runs after `licm`, and `--pass unswitch=off` or mach's `[profile].passes.unswitch` turns it off. On a loop that tests an invariant mode on every trip, 500M trips go from 1.34 s to 0.76 s. The loop copy helpers that `unroll` used are in `mirl.opt.region` (#1104).
+- `refusal.Error.unmade` refuses an instruction the build cannot make. It names the instruction, its place and the target's reason, plus the masc requirement a build would have to meet, if any. The atomics and wide legalisations refuse with it, where they used the untyped `reason` and mach reported `compiler.internal`. Examples are riscv with Zaamo alone, x86-64's two-word compare and exchange without cx16, and rv32 64-bit atomics without Zacas. `capability.required` reads a condition's requirement, and `wide.unpaired` returns an `Unpaired` (#1121).
+
+### Changed
+
+- The vectoriser's search filters on two tests of a loop's chain, the first and the last, where it tested the needle's first byte alone, so far fewer candidates leave the vector. An exit's condition may combine comparison masks with `and`, `or`, `xor` and `not`, and streams of one array at constant offsets share one origin. mach-bench's `str_search` goes from 1.39x to 0.34x of clang -O3 at x86-64-v3 (#1115).
+- A block parameter that every edge passes one value to, or the parameter itself, becomes that value. A constant replaces it on any block. Any other value replaces it only on a join that two or more edges enter, and only when the value is as secret as the parameter. `mirl compile -O` on the repeated-segment input from #1109 takes 3.83e9 instructions at 4000 segments, where it took 383e9, and grows linearly (#1109).
+- risc-v and aarch64 share a constant that an instruction forms from the zero register, and each step of a wide constant writes a scratch of its own, so `constants.share` takes both. An operand that is a constant zero in every bit is read from the zero register wherever its row's position admits it. aarch64's `csel` reads `xzr`, and risc-v's mask select forms its constant arm once (#1110).
+
+### Fixed
+
+- The vectoriser draws a search only when its test reads memory the trips step through. #1111's draw fired on nbody's triangular outer loop, which tests only its index. mach-bench's `nbody` is back to 0.19.1's code (#1127).
+
 ## [0.19.4] - 2026-12-12
 
 ### Changed
