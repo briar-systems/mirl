@@ -9,6 +9,22 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-12
+
+### Changed
+
+- The inliner sizes a callee as the target will emit it. An address step a load or store names in its own operand counts as nothing, each target answering from its own address forms through the new `mirl.target.folding` contract. A callee called inside a loop, and sized near SMALL, is measured after a scratch cleanup (split, promote, fold, algebraic, cse, forward, dce, bypass) that schedule rows now state as `clean` rows. LangArena's Graph::DFS runs 15% fewer instructions (#1143).
+- `jam` fuses a nest whose accesses nothing proves apart behind a runtime test of the byte ranges each access reaches, falling back to the unfused copy where any pair overlaps. The vectoriser's overlap test moves to the shared `mirl.opt.overlap`. mach-bench's `matrix_lu` runs 18% fewer instructions at baseline x86-64 and 14% fewer at x86-64-v3 (#1131).
+- The late slot split takes apart a slot of words written by narrower stores, as shift-and-mask writes into each word, so a returned tag no longer goes through the stack and stalls each word reload on x86. A nested run of no power of two widens to the word span that holds it. Calls returning a result tag run 20% fewer instructions, and `parse_f64` 7% fewer (#1144, #1167).
+- Promotion takes a slot stored and read at integers and floats of the same bits, so a result zeroed by integer words and read as floats stays in registers (#1148).
+- x86's 256-bit units pack fma, so `contract` fuses 8-lane f32 and 4-lane f64 loop bodies to `vfmadd231ps` and `vfmadd231pd` (#1165).
+- vectorise and unroll emit only the pieces a constant trip count runs: no peel, epilogue, tail or scalar remainder that the constants show never runs (#1170).
+
+### Fixed
+
+- riscv32 with V packs 64-bit lanes. A vector a unit holds whole stays whole, and its moves to and from the general registers carry each lane as two words. The binary64 roundings, min, max and the conversion to i64 build their constants in the vector unit, so they run on riscv32 too (#1154).
+- x86 takes a ymm register's halves with `vextract` (#1140).
+
 ## [0.21.1] - 2026-12-12
 
 ### Changed
