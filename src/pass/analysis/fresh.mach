@@ -1,0 +1,643 @@
+# fresh objects: the pointers a function holds to objects no other pointer reached when they were made, and the values
+# that never point into one
+#
+# an origin is the result of a call whose callee promises a fresh pointer in it (`mirl.ir.function.Fact`), at the
+# members its promise names, a call of one result of exactly its signature's result type, so a call the abi
+# legalisation took apart into pieces is none. the promise is trusted, never checked. its pointer is nil or addresses
+# an object no pointer that exists when the call returns reaches, so until the function lets the pointer out
+# (captures it) no value it reads or is given points into that object but those formed from the pointer itself.
+#
+# the walk follows the pointer through its uses. a value it reaches is the pointer exactly (a copy) or formed from it
+# (derived): the member of the result its path names, taken out by `extract`; a load of exactly its bytes from a slot
+# whose address never escapes, where one store alone writes any of those bytes, the store that put the pointer there,
+# and that store dominates the load, so the load reads the value the store wrote on its last run; and, derived, an
+# address formed from one by `ptr.add`, a member address or an element address. a use that only reads or writes memory
+# through it as an address lets nothing out. a member of a structure or an array other than the one the path names
+# holds other bytes, so taking it out lets nothing out. every other use captures the pointer where it stands: a store
+# of it anywhere else, a call or inline assembly given it, an edge passing it, a select, a conversion to a number, a
+# union member other than the path's, which reads its bytes as something else.
+#
+# a value never points into an origin's object (is apart from it) when it is not reached from the origin and is
+# defined where no capture of the origin reaches: not after one in its block and in no block a path leaves a capturing
+# block for. a parameter of the function or of a block is defined at its block's start. whatever the value is, a load,
+# a call's result or a parameter, it was made where no pointer it could have been read from or been given held the
+# object's address, so it holds none. a value of a constant, or one no placed instruction or block defines, is apart
+# from nothing.
+#
+# the facts are of values alone: which origin a value is a copy of and which origins it is apart from. each holds of
+# what the value is, so an edit that keeps every value's meaning keeps them, wherever it moves the instructions, and a
+# value made after them is unknown, a copy of nothing and apart from nothing. at most MOST origins are followed, the
+# rest none.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.ir.cfg.dominance;
+use mirl.ir.cfg.dominance.Dominance;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.graph.Graph;
+use mirl.ir.function;
+use mirl.ir.function.Body;
+use mirl.ir.function.FunctionData;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.module.Module;
+use opcode_row: mirl.ir.opcode.row;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
+use mirl.ir.value.OPERAND;
+use mirl.ir.value.Use;
+use mirl.pass.analysis.read;
+use mirl.pass.analysis.slots;
+use mirl.pass.analysis.slots.Addresses;
+use mirl.target.layout;
+use mirl.target.layout.Layout;
+use mirl.target.record;
+
+# no origin
+pub val NONE: u32 = 0xffffffff;
+
+# the most origins a function's walk follows, one bit of a mask each
+pub val MOST: u32 = 64;
+
+# the fresh objects of one function
+# ---
+# origins: the call result each origin is, by its bit
+# copies:  for each value, the bit of the origin whose pointer it is exactly, or NONE
+# apart:   for each value, the origins whose objects it never points into
+pub rec Fresh {
+    origins: vector.Vector[Value];
+    copies:  vector.Vector[u32];
+    apart:   vector.Vector[u64];
+}
+
+# the origin a value is a copy of, none where it is no copy or is unknown
+pub fun copy_of(fr: *Fresh, v: Value) opt[u32] {
+    if (v::usize >= fr.copies.len) { ret opt[u32].none{}; }
+    val k: u32 = fr.copies.data[v];
+    if (k == NONE) { ret opt[u32].none{}; }
+    ret opt[u32].some{k};
+}
+
+# the origins whose objects a value never points into, as a mask by bit, none for an unknown value
+pub fun apart_of(fr: *Fresh, v: Value) u64 {
+    if (v::usize >= fr.apart.len) { ret 0; }
+    ret fr.apart.data[v];
+}
+
+# the call result origin `k` is
+pub fun origin(fr: *Fresh, k: u32) Value {
+    ret fr.origins.data[k];
+}
+
+# give back what the facts hold
+pub fun dnit(fr: *Fresh) err[allocator.Error] {
+    vector.dnit[Value](?fr.origins);
+    vector.dnit[u32](?fr.copies);
+    vector.dnit[u64](?fr.apart);
+    ret err[allocator.Error].ok{};
+}
+
+# a value the walk reached, still to follow
+# ---
+# value:  the value
+# at:     the members still to go down to the pointer, empty where it is the pointer or formed from it
+# origin: the origin's bit
+# exact:  it is the pointer itself, not an address formed from it
+rec Pending {
+    value:  Value;
+    at:     Slice[u32];
+    origin: u32;
+    exact:  bool;
+}
+
+# a use that lets an origin's pointer out
+# ---
+# origin: the origin's bit
+# block:  the block it stands in
+# order:  its position in the block, from 1
+rec Capture {
+    origin: u32;
+    block:  u32;
+    order:  u32;
+}
+
+# the walk of one function
+rec Walk {
+    m:        *Module;
+    b:        *Body;
+    g:        *Graph;
+    dom:      *Dominance;
+    ad:       *Addresses;
+    l:        Layout;
+    space:    u32;
+    order:    vector.Vector[u32];
+    derived:  vector.Vector[u64];
+    pending:  vector.Vector[Pending];
+    captures: vector.Vector[Capture];
+    loads:    vector.Vector[Instruction];
+}
+
+# the fresh objects of function `f` and the values apart from them
+# ---
+# a:   the allocator the facts take storage from
+# m:   the module
+# l:   its layout for the target
+# f:   the function
+# g:   its graph
+# dom: its dominator tree
+# ad:  its slots' addresses
+# ret: the facts, or the allocator's refusal
+pub fun compute(a: *allocator.Allocator, m: *Module, l: Layout, f: Function, g: *Graph, dom: *Dominance, ad: *Addresses) res[Fresh, module.Error] {
+    var fr:       Fresh                    = Fresh{origins: vector.init[Value](a), copies: vector.init[u32](a), apart: vector.init[u64](a)};
+    val res_body: res[*Body, module.Error] = module.body(m, f);
+    if (sel res_body.err) { ret res[Fresh, module.Error].err{res_body.err}; }
+    val b: *Body = res_body.ok;
+    if (!promising(m, b)) { ret res[Fresh, module.Error].ok{fr}; }
+    val res_space: res[u32, record.Error] = record.slot_space(l.target);
+    if (sel res_space.err) { ret res[Fresh, module.Error].ok{fr}; }
+    var w: Walk = Walk{m: m, b: b, g: g, dom: dom, ad: ad, l: l, space: res_space.ok, order: vector.init[u32](a), derived: vector.init[u64](a), pending: vector.init[Pending](a), captures: vector.init[Capture](a), loads: vector.init[Instruction](a)};
+    fin { walk_dnit(?w); }
+    val err_walked: err[allocator.Error] = walked(?w, ?fr);
+    if (sel err_walked.err) {
+        dnit(?fr);
+        ret res[Fresh, module.Error].err{module.Error.alloc{err_walked.err}};
+    }
+    ret res[Fresh, module.Error].ok{fr};
+}
+
+fun walk_dnit(w: *Walk) {
+    vector.dnit[u32](?w.order);
+    vector.dnit[u64](?w.derived);
+    vector.dnit[Pending](?w.pending);
+    vector.dnit[Capture](?w.captures);
+    vector.dnit[Instruction](?w.loads);
+}
+
+# whether some placed call of body `b` calls a function that promises a fresh pointer
+fun promising(m: *Module, b: *Body) bool {
+    var k: usize = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            var i: Instruction = b.blocks.data[k].first;
+            for (i != NO_INSTRUCTION) {
+                val opt_path: opt[Slice[u32]] = promise_of(m, b, i);
+                if (sel opt_path.some) { ret true; }
+                i = b.instructions.data[i].next;
+            }
+        }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# the path of the fresh pointer call `i` of body `b` returns, none where it is no call of a function that promises one,
+# or not a call of one result of exactly the type its callee's signature gives
+fun promise_of(m: *Module, b: *Body, i: Instruction) opt[Slice[u32]] {
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (!read.calls(d) || d.results.len != 1) { ret opt[Slice[u32]].none{}; }
+    val opt_callee: opt[Function] = read.callee(m, b, d);
+    if (sel opt_callee.none) { ret opt[Slice[u32]].none{}; }
+    val gd:        *FunctionData   = ?m.functions.data[opt_callee.some].data;
+    val opt_fresh: opt[Slice[u32]] = function.promised(gd, function.Fact.fresh{});
+    if (sel opt_fresh.none) { ret opt_fresh; }
+    val res_signature: res[type_table.Function, type_table.Error] = type_table.signature(?m.types, gd.signature);
+    if (sel res_signature.err)                                                     { ret opt[Slice[u32]].none{}; }
+    if (res_signature.ok.results.size != 1)                                        { ret opt[Slice[u32]].none{}; }
+    if (res_signature.ok.results.data[0] != b.values.data[d.results.data[0]].type) { ret opt[Slice[u32]].none{}; }
+    ret opt_fresh;
+}
+
+# walk body `w.b`: number its instructions, follow each origin's pointer, then work out what each value is apart from
+fun walked(w: *Walk, fr: *Fresh) err[allocator.Error] {
+    val b:         *Body                = w.b;
+    val err_order: err[allocator.Error] = filled[u32](?w.order, b.instructions.len, 0);
+    if (sel err_order.err) { ret err_order; }
+    val err_derived: err[allocator.Error] = filled[u64](?w.derived, b.values.len, 0);
+    if (sel err_derived.err) { ret err_derived; }
+    val err_copies: err[allocator.Error] = filled[u32](?fr.copies, b.values.len, NONE);
+    if (sel err_copies.err) { ret err_copies; }
+    var k: usize = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            var n: u32         = 1;
+            var i: Instruction = b.blocks.data[k].first;
+            for (i != NO_INSTRUCTION) {
+                w.order.data[i] = n;
+                n               = n + 1;
+                val opt_path: opt[Slice[u32]] = promise_of(w.m, b, i);
+                if (sel opt_path.some) {
+                    val err_noted: err[allocator.Error] = originate(w, fr, i, opt_path.some);
+                    if (sel err_noted.err) { ret err_noted; }
+                }
+                i = b.instructions.data[i].next;
+            }
+        }
+        k = k + 1;
+    }
+    for (w.pending.len > 0) {
+        val p: Pending = w.pending.data[w.pending.len - 1];
+        vector.pop[Pending](?w.pending);
+        val err_followed: err[allocator.Error] = follow(w, fr, p);
+        if (sel err_followed.err) { ret err_followed; }
+    }
+    ret aparts(w, fr);
+}
+
+# take the result of call `i`, which promises a fresh pointer at the members `at` go down, as the next origin, while
+# fewer than MOST are
+fun originate(w: *Walk, fr: *Fresh, i: Instruction, at: Slice[u32]) err[allocator.Error] {
+    if (fr.origins.len >= MOST::usize) { ret err[allocator.Error].ok{}; }
+    val bit:        u32                         = fr.origins.len::u32;
+    val r:          Value                       = w.b.instructions.data[i].results.data[0];
+    val res_pushed: res[usize, allocator.Error] = vector.push[Value](?fr.origins, r);
+    if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+    ret reach(w, fr, r, at, bit, true);
+}
+
+# a vector of `n` entries of `x`
+fun filled[T](v: *vector.Vector[T], n: usize, x: T) err[allocator.Error] {
+    val res_room: res[usize, allocator.Error] = vector.reserve[T](v, n);
+    if (sel res_room.err) { ret err[allocator.Error].err{res_room.err}; }
+    var i: usize = 0;
+    for (i < n) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[T](v, x);
+        if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+        i = i + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# note that value `v` holds origin `bit`'s pointer at the members `at` go down, exactly or formed from it, and follow it
+# once
+fun reach(w: *Walk, fr: *Fresh, v: Value, at: Slice[u32], bit: u32, exact: bool) err[allocator.Error] {
+    val mask: u64 = 1u64 << bit::u64;
+    if ((w.derived.data[v] & mask) != 0) { ret err[allocator.Error].ok{}; }
+    w.derived.data[v] = w.derived.data[v] | mask;
+    if (exact && at.size == 0) { fr.copies.data[v] = bit; }
+    val res_pushed: res[usize, allocator.Error] = vector.push[Pending](?w.pending, Pending{value: v, at: at, origin: bit, exact: exact});
+    if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+    ret err[allocator.Error].ok{};
+}
+
+# the block and position of a placed instruction, none for one in no block
+fun placed(w: *Walk, i: Instruction) opt[Capture] {
+    val d: *InstructionData = ?w.b.instructions.data[i];
+    if (!(sel d.place.placed))                  { ret opt[Capture].none{}; }
+    if (w.b.blocks.data[d.place.placed].erased) { ret opt[Capture].none{}; }
+    ret opt[Capture].some{Capture{origin: NONE, block: d.place.placed, order: w.order.data[i]}};
+}
+
+# note that instruction `i` lets origin `bit`'s pointer out
+fun captured(w: *Walk, i: Instruction, bit: u32) err[allocator.Error] {
+    val opt_at: opt[Capture] = placed(w, i);
+    if (sel opt_at.none) { ret err[allocator.Error].ok{}; }
+    var c: Capture = opt_at.some;
+    c.origin = bit;
+    val res_pushed: res[usize, allocator.Error] = vector.push[Capture](?w.captures, c);
+    if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+    ret err[allocator.Error].ok{};
+}
+
+# the member immediate of instruction `d`, none where it holds none
+fun member_of(d: *InstructionData) opt[u32] {
+    var k: usize = 0;
+    for (k < d.immediates.len) {
+        val imm: Immediate = d.immediates.data[k];
+        if (sel imm.member) { ret opt[u32].some{imm.member}; }
+        k = k + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# follow every use of a value the walk reached
+fun follow(w: *Walk, fr: *Fresh, p: Pending) err[allocator.Error] {
+    val b: *Body = w.b;
+    var u: usize = 0;
+    for (u < b.values.data[p.value].uses.len) {
+        val use: Use = b.values.data[p.value].uses.data[u];
+        u = u + 1;
+        val opt_at: opt[Capture] = placed(w, use.instruction);
+        if (sel opt_at.none) { cnt; }
+        if (use.edge != OPERAND) {
+            val err_edge: err[allocator.Error] = captured(w, use.instruction, p.origin);
+            if (sel err_edge.err) { ret err_edge; }
+            cnt;
+        }
+        val err_used: err[allocator.Error] = used(w, fr, p, use.instruction, use.index);
+        if (sel err_used.err) { ret err_used; }
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# follow one operand use of a value the walk reached, operand `k` of instruction `i`
+fun used(w: *Walk, fr: *Fresh, p: Pending, i: Instruction, k: u32) err[allocator.Error] {
+    val b:       *InstructionData = ?w.b.instructions.data[i];
+    val opt_row: opt[*Row]        = table.at(b.opcode);
+    if (sel opt_row.none) { ret captured(w, i, p.origin); }
+    val r: *Row = opt_row.some;
+    if (b.opcode == table.STORE && k == 1) {
+        val res_routed: res[bool, allocator.Error] = routed(w, fr, p, i);
+        if (sel res_routed.err) { ret err[allocator.Error].err{res_routed.err}; }
+        if (res_routed.ok)      { ret err[allocator.Error].ok{}; }
+        ret captured(w, i, p.origin);
+    }
+    if (p.at.size > 0) {
+        if (b.opcode != table.EXTRACT || k != 0 || b.results.len != 1) { ret captured(w, i, p.origin); }
+        val opt_member: opt[u32] = member_of(b);
+        if (sel opt_member.none)             { ret captured(w, i, p.origin); }
+        if (opt_member.some == p.at.data[0]) { ret reach(w, fr, b.results.data[0], Slice[u32]{data: ?p.at.data[1], size: p.at.size - 1}, p.origin, p.exact); }
+        val res_shape: res[*type_table.Shape, type_table.Error] = type_table.shape_at(?w.m.types, w.b.values.data[p.value].type);
+        if (sel res_shape.err)                                    { ret captured(w, i, p.origin); }
+        if (sel res_shape.ok.structure || sel res_shape.ok.array) { ret err[allocator.Error].ok{}; }
+        ret captured(w, i, p.origin);
+    }
+    if (b.opcode == table.PTR_ADD && k == 0 && b.results.len == 1) { ret reach(w, fr, b.results.data[0], p.at, p.origin, false); }
+    if ((sel r.forms.member || sel r.forms.index) && b.results.len == 1) {
+        val opt_base: opt[u32] = opcode_row.base(r);
+        if (sel opt_base.some && opt_base.some == k) { ret reach(w, fr, b.results.data[0], p.at, p.origin, false); }
+    }
+    if (k < opcode_row.fixed(r) && sel r.operands[k].role.address && (r.effects.reads || r.effects.writes) && !read.calls(b) && b.opcode != table.ASM) { ret err[allocator.Error].ok{}; }
+    ret captured(w, i, p.origin);
+}
+
+# the bytes into a value of type `ty` the members `at` go down to, in the slot space, none where the layout states none
+fun offset_down(w: *Walk, ty: Type, at: Slice[u32]) opt[u64] {
+    var cur: Type  = ty;
+    var off: u64   = 0;
+    var k:   usize = 0;
+    for (k < at.size) {
+        val res_shape: res[*type_table.Shape, type_table.Error] = type_table.shape_at(?w.m.types, cur);
+        if (sel res_shape.err) { ret opt[u64].none{}; }
+        val s:  *type_table.Shape = res_shape.ok;
+        val ix: u32               = at.data[k];
+        if (sel s.structure) {
+            if (ix::usize >= s.structure.members.size) { ret opt[u64].none{}; }
+            val res_offset: res[u64, record.Error] = layout.offset(?w.l, cur, w.space, ix);
+            if (sel res_offset.err) { ret opt[u64].none{}; }
+            off = off + res_offset.ok;
+            cur = s.structure.members.data[ix];
+        }
+        or (sel s.union) {
+            if (ix::usize >= s.union.members.size) { ret opt[u64].none{}; }
+            cur = s.union.members.data[ix];
+        }
+        or (sel s.array) {
+            if (ix::u64 >= s.array.count) { ret opt[u64].none{}; }
+            val res_stride: res[u64, record.Error] = layout.stride(?w.l, cur, w.space);
+            if (sel res_stride.err) { ret opt[u64].none{}; }
+            off = off + ix::u64 * res_stride.ok;
+            cur = s.array.element;
+        }
+        or { ret opt[u64].none{}; }
+        k = k + 1;
+    }
+    ret opt[u64].some{off};
+}
+
+# the bytes a load or store of type `ty` takes in the slot space, none where the layout states none
+fun bytes(w: *Walk, ty: Type) opt[u64] {
+    val res_size: res[u64, record.Error] = layout.size(?w.l, ty, w.space);
+    if (sel res_size.err) { ret opt[u64].none{}; }
+    ret opt[u64].some{res_size.ok};
+}
+
+# the run of slot `slot` an access through address `v` of `len` bytes reaches, none where it reaches another slot or
+# none, and whether it is known: false where the slot is its own but its offset or length is not known
+rec Span {
+    at:    u64;
+    len:   u64;
+    known: bool;
+}
+
+fun span_in(w: *Walk, slot: Instruction, v: Value, len: opt[u64]) opt[Span] {
+    val opt_slot: opt[Instruction] = slots.slot_of(w.b, v);
+    if (sel opt_slot.none)     { ret opt[Span].none{}; }
+    if (opt_slot.some != slot) { ret opt[Span].none{}; }
+    val opt_offset: opt[u64] = slots.offset_in(w.m, ?w.l, w.b, v);
+    if (sel opt_offset.none) { ret opt[Span].some{Span{at: 0, len: 0, known: false}}; }
+    if (sel len.none)        { ret opt[Span].some{Span{at: 0, len: 0, known: false}}; }
+    ret opt[Span].some{Span{at: opt_offset.some, len: len.some, known: true}};
+}
+
+# whether run `s` may share a byte with the `len` bytes at `at`
+fun meets(s: Span, at: u64, len: u64) bool {
+    if (!s.known) { ret true; }
+    ret s.at < at + len && at < s.at + s.len;
+}
+
+# whether store `s` of a reached value into a slot leaves the pointer where each load of it is a value the walk
+# reaches: the slot's address never escapes and nothing kept or volatile touches it, the store writes at a known offset,
+# no other access but loads of exactly the pointer's bytes, each dominated by the store, touches any of them, and slot
+# markers alone touch it otherwise. each such load is then reached as the store's value is, and true. false where any of
+# it fails, the store then a capture
+fun routed(w: *Walk, fr: *Fresh, p: Pending, s: Instruction) res[bool, allocator.Error] {
+    val b:  *Body            = w.b;
+    val sd: *InstructionData = ?b.instructions.data[s];
+    if (sd.operands.len != 2) { ret res[bool, allocator.Error].ok{false}; }
+    val opt_slot: opt[Instruction] = slots.slot_of(b, sd.operands.data[0]);
+    if (sel opt_slot.none) { ret res[bool, allocator.Error].ok{false}; }
+    val slot: Instruction = opt_slot.some;
+    if (slots.escaped(w.ad, slot) || slots.touched(w.ad, slot)) { ret res[bool, allocator.Error].ok{false}; }
+    if (sd.metadata.flags.volatile || sd.metadata.flags.kept)   { ret res[bool, allocator.Error].ok{false}; }
+    val opt_base: opt[u64] = slots.offset_in(w.m, ?w.l, b, sd.operands.data[0]);
+    val opt_down: opt[u64] = offset_down(w, b.values.data[sd.operands.data[1]].type, p.at);
+    if (sel opt_base.none) { ret res[bool, allocator.Error].ok{false}; }
+    if (sel opt_down.none) { ret res[bool, allocator.Error].ok{false}; }
+    val opt_leaf: opt[Type] = module.promised_type(?w.m.types, b.values.data[sd.operands.data[1]].type, p.at);
+    if (sel opt_leaf.none) { ret res[bool, allocator.Error].ok{false}; }
+    val leaf:     Type     = opt_leaf.some;
+    val opt_wide: opt[u64] = bytes(w, leaf);
+    if (sel opt_wide.none) { ret res[bool, allocator.Error].ok{false}; }
+    val at:  u64 = opt_base.some + opt_down.some;
+    val len: u64 = opt_wide.some;
+    vector.clear[Instruction](?w.loads);
+    var k: usize = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            var i: Instruction = b.blocks.data[k].first;
+            for (i != NO_INSTRUCTION) {
+                if (i != s) {
+                    val res_kept: res[bool, allocator.Error] = keeps(w, slot, s, i, at, len, leaf);
+                    if (sel res_kept.err) { ret res_kept; }
+                    if (!res_kept.ok)     { ret res[bool, allocator.Error].ok{false}; }
+                }
+                i = b.instructions.data[i].next;
+            }
+        }
+        k = k + 1;
+    }
+    var n: usize = 0;
+    for (n < w.loads.len) {
+        val err_reached: err[allocator.Error] = reach(w, fr, b.instructions.data[w.loads.data[n]].results.data[0], Slice[u32]{data: nil, size: 0}, p.origin, p.exact);
+        if (sel err_reached.err) { ret res[bool, allocator.Error].err{err_reached.err}; }
+        n = n + 1;
+    }
+    ret res[bool, allocator.Error].ok{true};
+}
+
+# whether instruction `i` leaves the pointer store `s` wrote at the `len` bytes at `at` of slot `slot`, a load of
+# exactly them that `s` dominates noted to reach, of type `leaf`. an instruction that touches no memory only forms an
+# address of the slot where it names it at all, since every other use would let the slot's address escape
+fun keeps(w: *Walk, slot: Instruction, s: Instruction, i: Instruction, at: u64, len: u64, leaf: Type) res[bool, allocator.Error] {
+    val b: *Body            = w.b;
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (table.marks(d.opcode)) { ret res[bool, allocator.Error].ok{true}; }
+    val opt_row: opt[*Row] = table.at(d.opcode);
+    if (sel opt_row.none)                                            { ret res[bool, allocator.Error].ok{!names(w, slot, d)}; }
+    if (!opt_row.some.effects.reads && !opt_row.some.effects.writes) { ret res[bool, allocator.Error].ok{true}; }
+    if (d.opcode == table.LOAD && d.operands.len == 1 && d.results.len == 1) {
+        val ty:       Type      = b.values.data[d.results.data[0]].type;
+        val opt_span: opt[Span] = span_in(w, slot, d.operands.data[0], bytes(w, ty));
+        if (sel opt_span.none)                                                { ret res[bool, allocator.Error].ok{true}; }
+        if (!meets(opt_span.some, at, len))                                   { ret res[bool, allocator.Error].ok{true}; }
+        if (opt_span.some.at != at || opt_span.some.len != len || ty != leaf) { ret res[bool, allocator.Error].ok{false}; }
+        if (ordered(d) || !dominated(w, s, i))                                { ret res[bool, allocator.Error].ok{false}; }
+        val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?w.loads, i);
+        if (sel res_pushed.err) { ret res[bool, allocator.Error].err{res_pushed.err}; }
+        ret res[bool, allocator.Error].ok{true};
+    }
+    if (d.opcode == table.STORE && d.operands.len == 2) {
+        val opt_span: opt[Span] = span_in(w, slot, d.operands.data[0], bytes(w, b.values.data[d.operands.data[1]].type));
+        if (sel opt_span.none) { ret res[bool, allocator.Error].ok{!names(w, slot, d)}; }
+        ret res[bool, allocator.Error].ok{!meets(opt_span.some, at, len)};
+    }
+    ret res[bool, allocator.Error].ok{!names(w, slot, d)};
+}
+
+# whether an operand of instruction `d` is an address formed from slot `slot`
+fun names(w: *Walk, slot: Instruction, d: *InstructionData) bool {
+    var k: usize = 0;
+    for (k < d.operands.len) {
+        val opt_slot: opt[Instruction] = slots.slot_of(w.b, d.operands.data[k]);
+        if (sel opt_slot.some && opt_slot.some == slot) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# whether an access is ordered or volatile, beyond a plain one
+fun ordered(d: *InstructionData) bool {
+    if (d.metadata.flags.volatile || d.metadata.flags.kept) { ret true; }
+    var i: usize = 0;
+    for (i < d.immediates.len) {
+        val imm: Immediate = d.immediates.data[i];
+        if (sel imm.ordering && !(sel imm.ordering.relaxed)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# whether instruction `a` runs before `b` on every path to `b`
+fun dominated(w: *Walk, a: Instruction, b: Instruction) bool {
+    val opt_a: opt[Capture] = placed(w, a);
+    val opt_b: opt[Capture] = placed(w, b);
+    if (sel opt_a.none)                       { ret false; }
+    if (sel opt_b.none)                       { ret false; }
+    if (opt_a.some.block == opt_b.some.block) { ret opt_a.some.order < opt_b.some.order; }
+    ret dominance.dominates(w.dom, opt_a.some.block, opt_b.some.block);
+}
+
+# what each value is apart from: for each origin, the blocks a path leaves a capturing block for and the first capture
+# in each capturing block, and then each value's place against them
+fun aparts(w: *Walk, fr: *Fresh) err[allocator.Error] {
+    val b:         *Body                = w.b;
+    val count:     usize                = b.blocks.len;
+    val err_apart: err[allocator.Error] = filled[u64](?fr.apart, b.values.len, 0);
+    if (sel err_apart.err) { ret err_apart; }
+    var after: vector.Vector[bool] = vector.init[bool](w.m.a);
+    var first: vector.Vector[u32]  = vector.init[u32](w.m.a);
+    var queue: vector.Vector[u32]  = vector.init[u32](w.m.a);
+    fin {
+        vector.dnit[bool](?after);
+        vector.dnit[u32](?first);
+        vector.dnit[u32](?queue);
+    }
+    val err_after: err[allocator.Error] = filled[bool](?after, count, false);
+    if (sel err_after.err) { ret err_after; }
+    val err_first: err[allocator.Error] = filled[u32](?first, count, NONE);
+    if (sel err_first.err) { ret err_first; }
+    var bit: u32 = 0;
+    for (bit::usize < fr.origins.len) {
+        var j: usize = 0;
+        for (j < count) {
+            after.data[j] = false;
+            first.data[j] = NONE;
+            j             = j + 1;
+        }
+        vector.clear[u32](?queue);
+        var c: usize = 0;
+        for (c < w.captures.len) {
+            val cap: Capture = w.captures.data[c];
+            c = c + 1;
+            if (cap.origin != bit) { cnt; }
+            if (cap.order < first.data[cap.block]) {
+                if (first.data[cap.block] == NONE) {
+                    val res_queued: res[usize, allocator.Error] = vector.push[u32](?queue, cap.block);
+                    if (sel res_queued.err) { ret err[allocator.Error].err{res_queued.err}; }
+                }
+                first.data[cap.block] = cap.order;
+            }
+        }
+        var q: usize = 0;
+        for (q < queue.len) {
+            val succ: Slice[u32] = graph.successors(w.g, queue.data[q]);
+            q = q + 1;
+            var s: usize = 0;
+            for (s < succ.size) {
+                val n: u32 = succ.data[s];
+                s = s + 1;
+                if (after.data[n]) { cnt; }
+                after.data[n] = true;
+                if (first.data[n] == NONE) {
+                    val res_queued: res[usize, allocator.Error] = vector.push[u32](?queue, n);
+                    if (sel res_queued.err) { ret err[allocator.Error].err{res_queued.err}; }
+                }
+            }
+        }
+        val mask: u64   = 1u64 << bit::u64;
+        var v:    usize = 0;
+        for (v < b.values.len) {
+            if ((w.derived.data[v] & mask) == 0) {
+                val opt_at: opt[Capture] = defined(w, v::u32);
+                if (sel opt_at.some) {
+                    val at:   Capture = opt_at.some;
+                    val seen: bool    = after.data[at.block] || (first.data[at.block] != NONE && first.data[at.block] <= at.order);
+                    if (!seen) { fr.apart.data[v] = fr.apart.data[v] | mask; }
+                }
+            }
+            v = v + 1;
+        }
+        bit = bit + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# where value `v` is defined: an instruction's block and position, or its block's start, as 0, for a parameter. none
+# for a constant or a value no placed instruction or block defines
+fun defined(w: *Walk, v: Value) opt[Capture] {
+    val def: *Def = ?w.b.values.data[v].def;
+    if (sel def.result) { ret placed(w, def.result.instruction); }
+    if (sel def.parameter) {
+        if (w.b.blocks.data[def.parameter.block].erased) { ret opt[Capture].none{}; }
+        ret opt[Capture].some{Capture{origin: NONE, block: def.parameter.block, order: 0}};
+    }
+    ret opt[Capture].none{};
+}
