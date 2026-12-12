@@ -17,9 +17,9 @@ mach dep pull .
 mach build .
 ```
 
-The library artifact is `mirl`, whose entry is `src/lib/mirl.mach`, and the
-program is `cli`, whose entry is `src/bin/mirl.mach`. `mach build .` builds the
-library, and `mach build . -a cli` writes the program to
+The library artifact is `libmirl`, whose entry is `src/lib/mirl.mach`, and the
+program is `mirl`, whose entry is `src/bin/mirl.mach`. `mach build .` builds the
+library, and `mach build . -a mirl` writes the program to
 `out/linux-x86_64/debug/bin/mirl` on a Linux x86_64 host. `mirl help` lists the
 commands and `mirl help <command>` shows one's options. A target is named as
 `-t <sys>-<arch>`, as `mach info targets` lists it, with `--env`, `--abi`,
@@ -56,7 +56,7 @@ IR text inputs live in `test/ir/` as `*.mirl` files. Each one is valid IR,
 verifier-clean. A file starts with its `target` statement and has no version statement,
 so no release touches the files. The commands read only whole texts, so a harness
 puts the library's version statement, `mirl "<mirl --version>";`, before a file it reads.
-`python3 test/run.py` is that harness: once mirl is built (`mach build . -a cli`) it
+`python3 test/run.py` is that harness: once mirl is built (`mach build . -a mirl`) it
 compiles every file unoptimised and optimised with `--verify`, for its own target or for
 each target a `# targets:` line under its target statement names, and fails on any
 refusal. Every SPIR-V module it writes must pass `spirv-val`, so a run that compiles a

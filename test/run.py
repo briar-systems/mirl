@@ -291,7 +291,7 @@ def main():
     ap.add_argument('filter', nargs='*')
     cfg = ap.parse_args()
     if not os.path.isfile(cfg.mirl):
-        sys.exit(f'{cfg.mirl} is not built: mach build . -a cli')
+        sys.exit(f'{cfg.mirl} is not built: mach build . -a mirl')
     version = subprocess.run([cfg.mirl, '--version'], capture_output=True, text=True).stdout.strip()
     os.makedirs(os.path.join(HERE, 'out', 'ir'), exist_ok=True)
     files = [p for p in corpus() if not cfg.filter or any(f in p for f in cfg.filter)]
