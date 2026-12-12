@@ -1,0 +1,310 @@
+# a loop's blocks copied in the function that holds them: which blocks a copy stands among, what a loop leaves to,
+# which of its values code after it reads, and how a value read after it is read through the block it leaves to once
+# copies of the loop leave there too
+#
+# the passes that copy a loop (`mirl.opt.unroll`, `mirl.opt.unswitch`) mark its blocks, and then its copies, inside,
+# and route each value of it that code outside reads through a new parameter of the one block every exit leaves to,
+# each edge into that block passing the value its own copy holds.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.build.remap;
+use mirl.build.remap.Remap;
+use mirl.ir.body;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.graph.Edge;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Place;
+use mirl.ir.module;
+use mirl.ir.opcode.table;
+use mirl.ir.point;
+use mirl.ir.point.Reads;
+use mirl.ir.value.Declaration;
+use mirl.ir.value.ValueData;
+use mirl.pass.record.Context;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+
+# one run over a function
+# ---
+# c:       the run
+# f:       the function
+# scratch: storage for one loop's lists
+# inside:  a mark for each block of the loop being copied, then of its copy too
+pub rec Run {
+    c:       *Context;
+    f:       Function;
+    scratch: *allocator.Allocator;
+    inside:  vector.Vector[bool];
+}
+
+pub fun body_of(x: *Run) *Body {
+    ret ?x.c.m.functions.data[x.f].body;
+}
+
+pub fun refused[T](e: allocator.Error) res[T, refusal.Error] {
+    ret res[T, refusal.Error].err{refusal.Error.alloc{e}};
+}
+
+# mark the blocks of a list inside, every other outside
+pub fun mark(x: *Run, blocks: Slice[u32]) err[allocator.Error] {
+    val b: *Body = body_of(x);
+    vector.truncate[bool](?x.inside, 0);
+    var k: usize = 0;
+    for (k < b.blocks.len) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[bool](?x.inside, false);
+        if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < blocks.size) {
+        x.inside.data[blocks.data[k]] = true;
+        k                             = k + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# whether instruction `i` stands in a block marked inside
+pub fun within(x: *Run, i: Instruction) bool {
+    val place: Place = body_of(x).instructions.data[i].place;
+    if (!(sel place.placed)) { ret false; }
+    ret place.placed::usize < x.inside.len && x.inside.data[place.placed];
+}
+
+# the block every exit of the loop leaves to, NO_BLOCK where it has none, none where it leaves to more than one or
+# to one that code outside the loop enters too
+pub fun exit_of(x: *Run, l: *Loops, n: u32) opt[u32] {
+    val b:     *Body       = body_of(x);
+    val exits: Slice[Edge] = loops.exits(l, n);
+    var to:    u32         = graph.NONE;
+    var k:     usize       = 0;
+    for (k < exits.size) {
+        val target: u32 = exits.data[k].to;
+        if (to != graph.NONE && target != to) { ret opt[u32].none{}; }
+        to = target;
+        k  = k + 1;
+    }
+    if (to == graph.NONE) { ret opt[u32].some{to}; }
+    k = 0;
+    for (k < b.blocks.data[to].predecessors.len) {
+        if (!within(x, b.blocks.data[to].predecessors.data[k].instruction)) { ret opt[u32].none{}; }
+        k = k + 1;
+    }
+    ret opt[u32].some{to};
+}
+
+# the instructions of a loop's blocks, none where they hold a slot (`alloca`) or an inline assembly item, whose text may
+# define a label once, or more than `most` instructions
+pub fun count(x: *Run, blocks: Slice[u32], most: usize) opt[usize] {
+    val b:     *Body = body_of(x);
+    var total: usize = 0;
+    var k:     usize = 0;
+    for (k < blocks.size) {
+        var i: Instruction = b.blocks.data[blocks.data[k]].first;
+        for (i != NO_INSTRUCTION) {
+            val op: u32 = b.instructions.data[i].opcode;
+            if (op == table.ALLOCA || op == table.ASM) { ret opt[usize].none{}; }
+            total = total + 1;
+            if (total > most) { ret opt[usize].none{}; }
+            i = b.instructions.data[i].next;
+        }
+        k = k + 1;
+    }
+    ret opt[usize].some{total};
+}
+
+# whether value `v` is read by an instruction outside the blocks marked inside
+pub fun escapes(x: *Run, v: Value) bool {
+    val b: *Body = body_of(x);
+    var u: usize = 0;
+    for (u < b.values.data[v].uses.len) {
+        if (!within(x, b.values.data[v].uses.data[u].instruction)) { ret true; }
+        u = u + 1;
+    }
+    ret false;
+}
+
+# the values of the loop's blocks code outside them reads, into `out`
+pub fun escaping(x: *Run, blocks: Slice[u32], out: *vector.Vector[Value]) err[allocator.Error] {
+    val b: *Body = body_of(x);
+    var k: usize = 0;
+    for (k < blocks.size) {
+        val bk: Block = blocks.data[k];
+        var p:  usize = 0;
+        for (p < b.blocks.data[bk].parameters.len) {
+            val v: Value = b.blocks.data[bk].parameters.data[p];
+            if (escapes(x, v)) {
+                val res_pushed: res[usize, allocator.Error] = vector.push[Value](out, v);
+                if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+            }
+            p = p + 1;
+        }
+        var i: Instruction = b.blocks.data[bk].first;
+        for (i != NO_INSTRUCTION) {
+            var r: usize = 0;
+            for (r < b.instructions.data[i].results.len) {
+                val v: Value = b.instructions.data[i].results.data[r];
+                if (escapes(x, v)) {
+                    val res_pushed: res[usize, allocator.Error] = vector.push[Value](out, v);
+                    if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+                }
+                r = r + 1;
+            }
+            i = b.instructions.data[i].next;
+        }
+        k = k + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# move every edge of instruction `i` into block `from` to block `to`, passing what it passed
+pub fun redirect(x: *Run, i: Instruction, from: Block, to: Block) err[refusal.Error] {
+    val b: *Body = body_of(x);
+    var e: usize = 0;
+    for (e < b.instructions.data[i].edges.len) {
+        if (b.instructions.data[i].edges.data[e].block == from) {
+            val n:        usize                        = b.instructions.data[i].edges.data[e].arguments.len;
+            val res_room: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, n + 1);
+            if (sel res_room.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_room.err}}; }
+            var a: usize = 0;
+            for (a < n) {
+                res_room.ok[a] = b.instructions.data[i].edges.data[e].arguments.data[a];
+                a              = a + 1;
+            }
+            val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, i, e::u32, to, Slice[Value]{data: res_room.ok, size: n}));
+            if (sel err_moved.err) { ret err_moved; }
+        }
+        e = e + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# make the records of a run outside the loop that read an escaping value read its parameter
+pub fun reread(x: *Run, run: point.Run, from: Slice[Value], to: Slice[Value]) err[refusal.Error] {
+    val b: *Body = body_of(x);
+    var p: u32   = run.first;
+    for (p != 0) {
+        val pt:    point.Point = b.points.data[p - 1];
+        val reads: Reads       = pt.reads;
+        if (sel reads.operand) {
+            var j: usize = 0;
+            for (j < from.size) {
+                if (from.data[j] == reads.operand.value) {
+                    val err_rebound: err[refusal.Error] = edit(body.rebind(x.c.m, x.f, p - 1, Reads.operand{point.Operand{value: to.data[j], expression: reads.operand.expression}}));
+                    if (sel err_rebound.err) { ret err_rebound; }
+                }
+                j = j + 1;
+            }
+        }
+        if (p == run.last) { brk; }
+        p = pt.next;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# mark the copy of each of the loop's blocks inside as well
+pub fun mark_copies(x: *Run, blocks: Slice[u32], r: *Remap) err[allocator.Error] {
+    val b: *Body = body_of(x);
+    for (x.inside.len < b.blocks.len) {
+        val res_grown: res[usize, allocator.Error] = vector.push[bool](?x.inside, false);
+        if (sel res_grown.err) { ret err[allocator.Error].err{res_grown.err}; }
+    }
+    var k: usize = 0;
+    for (k < blocks.size) {
+        val opt_copy: opt[Block] = remap.block(r, blocks.data[k]);
+        if (sel opt_copy.some) { x.inside.data[opt_copy.some] = true; }
+        k = k + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the copy block `k` stands in, 0 for the loop's own blocks and i + 1 for a block of the copy the function's blocks
+# from `starts[i]` on hold, the copies appended in order
+pub fun copy_of(k: Block, starts: Slice[usize]) usize {
+    var i: usize = starts.size;
+    for (i > 0) {
+        if (k::usize >= starts.data[i - 1]) { ret i; }
+        i = i - 1;
+    }
+    ret 0;
+}
+
+# make the loop's value `v` read after it through a new parameter of the exit block, each exit edge passing the
+# value or, from a block of copy i + 1 (`copy_of`), `twins[i]`, answering the parameter
+pub fun route(x: *Run, exit: Block, starts: Slice[usize], v: Value, twins: Slice[Value]) res[Value, refusal.Error] {
+    val b:        *Body                        = body_of(x);
+    val preds:    usize                        = b.blocks.data[exit].predecessors.len;
+    val res_room: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, preds + 1);
+    if (sel res_room.err) { ret refused[Value](res_room.err); }
+    var p: usize = 0;
+    for (p < preds) {
+        val place: Place = b.instructions.data[b.blocks.data[exit].predecessors.data[p].instruction].place;
+        var given: Value = v;
+        if (sel place.placed) {
+            val at: usize = copy_of(place.placed, starts);
+            if (at > 0) { given = twins.data[at - 1]; }
+        }
+        res_room.ok[p] = given;
+        p              = p + 1;
+    }
+    val vd:        *ValueData               = ?b.values.data[v];
+    val res_param: res[Value, module.Error] = body.add_parameter(x.c.m, x.f, exit, Declaration{type: vd.type, secret: vd.secret}, Slice[Value]{data: res_room.ok, size: preds});
+    if (sel res_param.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{res_param.err}}; }
+    ret res[Value, refusal.Error].ok{res_param.ok};
+}
+
+# move every reader of `v` outside the loop and its copy to `param`, its instructions and its records
+pub fun reroute(x: *Run, v: Value, param: Value) err[refusal.Error] {
+    var users: vector.Vector[Instruction] = vector.init[Instruction](x.scratch);
+    var b:     *Body                      = body_of(x);
+    var u:     usize                      = 0;
+    for (u < b.values.data[v].uses.len) {
+        val i: Instruction = b.values.data[v].uses.data[u].instruction;
+        if (!within(x, i)) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?users, i);
+            if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        }
+        u = u + 1;
+    }
+    u = 0;
+    for (u < users.len) {
+        val err_moved: err[refusal.Error] = edit(body.substitute(x.c.m, x.f, users.data[u], v, param));
+        if (sel err_moved.err) { ret err_moved; }
+        u = u + 1;
+    }
+    var from: [1]Value = [1]Value{v};
+    var to:   [1]Value = [1]Value{param};
+    b = body_of(x);
+    var k: usize = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased && !(k < x.inside.len && x.inside.data[k])) {
+            var i: Instruction = b.blocks.data[k].first;
+            for (i != NO_INSTRUCTION) {
+                val err_points: err[refusal.Error] = reread(x, body_of(x).instructions.data[i].points, Slice[Value]{data: ?from[0], size: 1}, Slice[Value]{data: ?to[0], size: 1});
+                if (sel err_points.err) { ret err_points; }
+                i = body_of(x).instructions.data[i].next;
+            }
+            val err_ending: err[refusal.Error] = reread(x, body_of(x).blocks.data[k].ending, Slice[Value]{data: ?from[0], size: 1}, Slice[Value]{data: ?to[0], size: 1});
+            if (sel err_ending.err) { ret err_ending; }
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}

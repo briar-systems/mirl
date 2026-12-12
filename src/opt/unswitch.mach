@@ -1,0 +1,597 @@
+# loop unswitching: a loop that branches on a value defined outside it is copied once per way the branch can go, a
+# branch ahead of the copies chooses the one that runs, and in each copy the branch becomes a jump along its own way
+#
+# a loop is taken on a `cbr` or a `switch` of its blocks whose deciding operand is a value the loop does not define:
+# not a constant, which folding decides, not a parameter of one of its blocks or a result of one of their
+# instructions, and not secret, since the branch ahead of the loop would decide on it where the loop might not. the
+# branch is neither volatile nor kept. the loop's blocks are copied (`mirl.ir.cfg.copy.region`) once for each way of
+# the branch past its first, so there is one version of the loop per way, the loop itself taking the first. every
+# edge that entered the loop's header from outside enters a new block instead, the dispatch, which takes the header's
+# parameters and ends in the same branch on the same value, with the same cases, its way i entering the header of
+# version i with the parameters. in version i every branch of the loop's blocks that tests the same value the same
+# way, the chosen one among them, becomes a jump along its way i, and the blocks the versions no longer reach go.
+# a value of the loop that code after it reads is read through a new parameter of the one block every exit leaves to,
+# each version's exit edges passing its own copy (`mirl.opt.region.route`).
+#
+# why it is right: the deciding value is defined outside the loop and read inside it, so it dominates the header and
+# stands at every edge into it, and so in the dispatch. it holds one value through every trip of one entry, so every
+# test of it in that entry goes the way the dispatch went, and the version the dispatch enters runs exactly the
+# instructions the loop ran, in the same order. a value read after the loop is the one the version that ran passed.
+# the dispatch's branch is the only work added, and it reads no memory and cannot trap; the ir has no poison, so
+# deciding on the value where the loop would not have tested it (no trip reaching the test) changes nothing.
+#
+# the rule that bounds the size: each loop has a budget, GROWTH instructions, that the copies made of it share, and a
+# loop is taken only where its instructions times the copies it needs fit what is left. the versions share the budget
+# with every loop they hold, and so do their own versions, so a nest of tests of different values stops when the
+# budget does whatever the number of tests, and a ladder of tests of one selector against constants, one way left
+# open after each, costs each step only the part of the loop that step keeps. loops are looked at outer before inner,
+# so a test of a value two nested loops both leave alone is taken out of the outer one, where it costs one test per
+# entry of the nest, where the outer loop fits. a loop whose header is the function's entry, one holding a slot
+# (`alloca`) or an inline assembly item, and one a value of which is read after it while its exits leave to more
+# than one block, or to one that code outside it enters too, is left alone, as unrolling leaves it
+# (`mirl.opt.unroll`).
+#
+# it runs after loop invariant code motion, which moves the test of a value the loop does not change out of the loop
+# so the branch reads a value defined outside it, and ahead of the passes that read a loop's body whole (unroll and
+# jam, vectorisation, unrolling, rotation), so each sees a version without the branch. folding follows it over the
+# functions it changed, taking a parameter of a join only one of the branch's ways now enters. it costs each loop it
+# takes the copies' instructions and their uses, and a function the loops of it asked again after each loop it takes.
+# it reads the loops (and through them the graph and the dominator tree). the branch ahead of the loop runs on every
+# entry, where the loop may not have reached its test, so it breaks constant time and every function that requires it
+# is skipped.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.build.builder;
+use mirl.build.failure;
+use mirl.build.remap;
+use mirl.build.remap.Remap;
+use mirl.ir.block.Predecessor;
+use mirl.ir.body;
+use mirl.ir.body.Source;
+use mirl.ir.cfg.copy;
+use mirl.ir.cfg.dominance.Dominance;
+use mirl.ir.cfg.failure.Error;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.cfg.prune;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
+use mirl.ir.instruction.Request;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use mirl.ir.point;
+use mirl.ir.point.Reads;
+use mirl.ir.value.Declaration;
+use mirl.ir.value.Def;
+use mirl.ir.value.ValueData;
+use mirl.opt.region;
+use mirl.pass.analysis;
+use mirl.pass.cache;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+
+# the pass: it adds blocks and moves edges, so it keeps no analysis
+pub val UNSWITCH: Pass = Pass{name: "unswitch", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS, preserves: cache.NONE, time: Time.breaks{}};
+
+# the most instructions the copies made of one loop, and of the loops it holds, add together: four versions of a loop
+# of forty instructions, a ladder of three tests of one selector with a call on each way, or two of a loop of a
+# hundred, while a loop past it does enough work each trip that one test more costs it little
+val GROWTH: usize = 128;
+
+# what is left of each loop's budget
+# ---
+# of:   per block, the budget of the loops it stands in once one of them was taken, graph.NONE before
+# left: each budget's instructions left
+rec Budgets {
+    of:   vector.Vector[u32];
+    left: vector.Vector[usize];
+}
+
+fun body_of(x: *region.Run) *Body {
+    ret region.body_of(x);
+}
+
+# whether value `v` is defined by the blocks marked inside
+fun defined_inside(x: *region.Run, v: Value) bool {
+    val def: Def = body_of(x).values.data[v].def;
+    if (sel def.parameter) { ret def.parameter.block::usize < x.inside.len && x.inside.data[def.parameter.block]; }
+    if (sel def.result) {
+        val at: Place = body_of(x).instructions.data[def.result.instruction].place;
+        if (!(sel at.placed)) { ret false; }
+        ret at.placed::usize < x.inside.len && x.inside.data[at.placed];
+    }
+    ret false;
+}
+
+# whether two branches test one value the same way: one opcode, one deciding operand and the same cases
+fun same_test(x: *region.Run, i: Instruction, j: Instruction) bool {
+    val b:  *Body            = body_of(x);
+    val di: *InstructionData = ?b.instructions.data[i];
+    val dj: *InstructionData = ?b.instructions.data[j];
+    if (di.opcode != dj.opcode || di.edges.len != dj.edges.len)   { ret false; }
+    if (di.operands.len != 1 || dj.operands.len != 1)             { ret false; }
+    if (di.operands.data[0] != dj.operands.data[0])               { ret false; }
+    if (di.immediates.len != dj.immediates.len)                   { ret false; }
+    if (di.metadata.flags.volatile || dj.metadata.flags.volatile) { ret false; }
+    if (di.metadata.flags.kept || dj.metadata.flags.kept)         { ret false; }
+    var k: usize = 0;
+    for (k < di.immediates.len) {
+        val a: Immediate = di.immediates.data[k];
+        val c: Immediate = dj.immediates.data[k];
+        if (!(sel a.cases))               { ret false; }
+        if (!(sel c.cases))               { ret false; }
+        if (a.cases.size != c.cases.size) { ret false; }
+        var n: usize = 0;
+        for (n < a.cases.size) {
+            if (a.cases.data[n] != c.cases.data[n]) { ret false; }
+            n = n + 1;
+        }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# the branch ending block `k` the pass may unswitch the loop marked inside on, none where it ends in another
+fun branch_of(x: *region.Run, k: Block) opt[Instruction] {
+    val b: *Body       = body_of(x);
+    val t: Instruction = b.blocks.data[k].last;
+    if (t == NO_INSTRUCTION) { ret opt[Instruction].none{}; }
+    val d: *InstructionData = ?b.instructions.data[t];
+    if (d.opcode != table.CBR && d.opcode != table.SWITCH)  { ret opt[Instruction].none{}; }
+    if (d.operands.len != 1 || d.edges.len < 2)             { ret opt[Instruction].none{}; }
+    if (d.metadata.flags.volatile || d.metadata.flags.kept) { ret opt[Instruction].none{}; }
+    val v: Value = d.operands.data[0];
+    if (sel b.values.data[v].def.constant)               { ret opt[Instruction].none{}; }
+    if (b.values.data[v].secret || defined_inside(x, v)) { ret opt[Instruction].none{}; }
+    ret opt[Instruction].some{t};
+}
+
+# the budget of the loop whose header is `head`, graph.NONE where none of the loops it stands in was taken yet
+fun budget_of(bu: *Budgets, head: Block) u32 {
+    if (head::usize < bu.of.len) { ret bu.of.data[head]; }
+    ret graph.NONE;
+}
+
+# the instructions budget `p` has left, a whole one where it is graph.NONE
+fun left_of(bu: *Budgets, p: u32) usize {
+    if (p == graph.NONE) { ret GROWTH; }
+    ret bu.left.data[p];
+}
+
+# make every record outside the blocks marked inside that reads a value they define unavailable: a version other
+# than the loop may have run, so the value no longer stands there. a value read after the loop is read through the
+# exit's parameter first, which stands outside
+fun unbind_outside(x: *region.Run) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < body_of(x).blocks.len) {
+        if (!body_of(x).blocks.data[k].erased && !(k < x.inside.len && x.inside.data[k])) {
+            var i: Instruction = body_of(x).blocks.data[k].first;
+            for (i != NO_INSTRUCTION) {
+                val err_points: err[refusal.Error] = unbind_run(x, body_of(x).instructions.data[i].points);
+                if (sel err_points.err) { ret err_points; }
+                i = body_of(x).instructions.data[i].next;
+            }
+            val err_ending: err[refusal.Error] = unbind_run(x, body_of(x).blocks.data[k].ending);
+            if (sel err_ending.err) { ret err_ending; }
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# make each record of a run that reads a value the blocks marked inside define unavailable
+fun unbind_run(x: *region.Run, run: point.Run) err[refusal.Error] {
+    var p: u32 = run.first;
+    for (p != 0) {
+        val pt: point.Point = body_of(x).points.data[p - 1];
+        if (sel pt.reads.operand && defined_inside(x, pt.reads.operand.value)) {
+            val err_rebound: err[refusal.Error] = edit(body.rebind(x.c.m, x.f, p - 1, Reads.unavailable{}));
+            if (sel err_rebound.err) { ret err_rebound; }
+        }
+        if (p == run.last) { brk; }
+        p = pt.next;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# give every block marked inside, the loop's and its copies', budget `p`
+fun share(x: *region.Run, bu: *Budgets, p: u32) err[allocator.Error] {
+    for (bu.of.len < x.inside.len) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[u32](?bu.of, graph.NONE);
+        if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+    }
+    var k: usize = 0;
+    for (k < x.inside.len) {
+        if (x.inside.data[k]) { bu.of.data[k] = p; }
+        k = k + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# turn branch `t` into a jump along its edge `way`
+fun decide(x: *region.Run, t: Instruction, way: usize) err[refusal.Error] {
+    val d:   *InstructionData = ?body_of(x).instructions.data[t];
+    var to:  [1]Branch        = [1]Branch{Branch{block: d.edges.data[way].block, arguments: Slice[Value]{data: d.edges.data[way].arguments.data, size: d.edges.data[way].arguments.len}}};
+    var bld: builder.Builder  = builder.make(x.c.m);
+    builder.enter(?bld, x.f);
+    builder.derive(?bld, t);
+    builder.replacing(?bld, t);
+    builder.emit(?bld, Request{opcode: table.BR, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?to[0], size: 1}});
+    val err_built: err[failure.Error] = builder.done(?bld);
+    if (sel err_built.err) { ret err[refusal.Error].err{refusal.Error.build{err_built.err}}; }
+    ret err[refusal.Error].ok{};
+}
+
+# the dispatch: a block taking the parameters of header `head`, ending in branch `t`'s test, its way i entering
+# `heads[i]` with the parameters, which every edge into `head` from outside the loop enters from now on
+fun dispatch(x: *region.Run, t: Instruction, head: Block, heads: Slice[Block]) err[refusal.Error] {
+    val b:       *Body                       = body_of(x);
+    var sources: vector.Vector[Source]       = vector.init[Source](x.scratch);
+    val hd:      *vector.Vector[Predecessor] = ?b.blocks.data[head].predecessors;
+    var q:       usize                       = 0;
+    for (q < hd.len) {
+        val i: Instruction = hd.data[q].instruction;
+        if (!region.within(x, i)) {
+            var e: usize = 0;
+            for (e < b.instructions.data[i].edges.len) {
+                if (b.instructions.data[i].edges.data[e].block == head) {
+                    var seen: bool  = false;
+                    var k:    usize = 0;
+                    for (k < sources.len) {
+                        if (sources.data[k].branch == i && sources.data[k].edge == e::u32) { seen = true; }
+                        k = k + 1;
+                    }
+                    if (!seen) {
+                        val res_pushed: res[usize, allocator.Error] = vector.push[Source](?sources, Source{branch: i, edge: e::u32});
+                        if (sel res_pushed.err) { ret refusal.lost(res_pushed.err); }
+                    }
+                }
+                e = e + 1;
+            }
+        }
+        q = q + 1;
+    }
+
+    val params:    usize                              = b.blocks.data[head].parameters.len;
+    val res_decls: res[*Declaration, allocator.Error] = allocator.zallocate[Declaration](x.scratch, params + 1);
+    val res_args:  res[*Value, allocator.Error]       = allocator.zallocate[Value](x.scratch, params + 1);
+    val res_ways:  res[*Branch, allocator.Error]      = allocator.zallocate[Branch](x.scratch, heads.size + 1);
+    if (sel res_decls.err) { ret refusal.lost(res_decls.err); }
+    if (sel res_args.err)  { ret refusal.lost(res_args.err); }
+    if (sel res_ways.err)  { ret refusal.lost(res_ways.err); }
+    var k: usize = 0;
+    for (k < params) {
+        val vd: *ValueData = ?b.values.data[b.blocks.data[head].parameters.data[k]];
+        res_decls.ok[k] = Declaration{type: vd.type, secret: vd.secret};
+        k               = k + 1;
+    }
+    var bld: builder.Builder = builder.make(x.c.m);
+    builder.enter(?bld, x.f);
+    val gate: Block = builder.block(?bld, Slice[Declaration]{data: res_decls.ok, size: params});
+    k = 0;
+    for (k < params) {
+        res_args.ok[k] = builder.parameter(?bld, gate, k::u32);
+        k              = k + 1;
+    }
+    k = 0;
+    for (k < heads.size) {
+        res_ways.ok[k] = Branch{block: heads.data[k], arguments: Slice[Value]{data: res_args.ok, size: params}};
+        k              = k + 1;
+    }
+    val d:  *InstructionData = ?body_of(x).instructions.data[t];
+    var op: [1]Value         = [1]Value{d.operands.data[0]};
+    builder.at_end(?bld, gate);
+    builder.emit(?bld, Request{opcode: d.opcode, operands: Slice[Value]{data: ?op[0], size: 1}, immediates: Slice[Immediate]{data: d.immediates.data, size: d.immediates.len}, targets: Slice[Branch]{data: res_ways.ok, size: heads.size}});
+    val err_built: err[failure.Error] = builder.done(?bld);
+    if (sel err_built.err) { ret err[refusal.Error].err{refusal.Error.build{err_built.err}}; }
+    ret edit(body.reroute(x.c.m, x.f, Slice[Source]{data: sources.data, size: sources.len}, gate));
+}
+
+# give each version its own way out to each block it leaves to: a block taking that block's parameters and jumping
+# to it, which every edge of the version into it enters instead, so each version leaves to blocks it alone enters, as
+# the loop did, and the passes after that read a loop's exit (`mirl.opt.unroll`) take each version as they took it.
+# the blocks marked inside are the loop's and its copies', and `starts` where each copy begins
+fun split_exits(x: *region.Run, starts: Slice[usize]) err[refusal.Error] {
+    val versions: usize                = starts.size + 1;
+    var targets:  vector.Vector[Block] = vector.init[Block](x.scratch);
+    var k:        usize                = 0;
+    for (k < x.inside.len) {
+        if (x.inside.data[k] && !body_of(x).blocks.data[k].erased) {
+            val last: Instruction = body_of(x).blocks.data[k].last;
+            if (last != NO_INSTRUCTION) {
+                val d: *InstructionData = ?body_of(x).instructions.data[last];
+                var e: usize            = 0;
+                for (e < d.edges.len) {
+                    val to: Block = d.edges.data[e].block;
+                    if (!(to::usize < x.inside.len && x.inside.data[to])) {
+                        var seen: bool  = false;
+                        var q:    usize = 0;
+                        for (q < targets.len) {
+                            if (targets.data[q] == to) { seen = true; }
+                            q = q + 1;
+                        }
+                        if (!seen) {
+                            val res_pushed: res[usize, allocator.Error] = vector.push[Block](?targets, to);
+                            if (sel res_pushed.err) { ret refusal.lost(res_pushed.err); }
+                        }
+                    }
+                    e = e + 1;
+                }
+            }
+        }
+        k = k + 1;
+    }
+    var t: usize = 0;
+    for (t < targets.len) {
+        var v: usize = 0;
+        for (v < versions) {
+            val err_out: err[refusal.Error] = way_out(x, starts, targets.data[t], v);
+            if (sel err_out.err) { ret err_out; }
+            v = v + 1;
+        }
+        t = t + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# move every edge of version `v` into block `to` to a new block that jumps to `to`, passing on its parameters
+fun way_out(x: *region.Run, starts: Slice[usize], to: Block, v: usize) err[refusal.Error] {
+    val b:       *Body                 = body_of(x);
+    var sources: vector.Vector[Source] = vector.init[Source](x.scratch);
+    var k:       usize                 = 0;
+    for (k < x.inside.len) {
+        if (x.inside.data[k] && !b.blocks.data[k].erased && region.copy_of(k::u32, starts) == v) {
+            val last: Instruction = b.blocks.data[k].last;
+            if (last != NO_INSTRUCTION) {
+                var e: usize = 0;
+                for (e < b.instructions.data[last].edges.len) {
+                    if (b.instructions.data[last].edges.data[e].block == to) {
+                        val res_pushed: res[usize, allocator.Error] = vector.push[Source](?sources, Source{branch: last, edge: e::u32});
+                        if (sel res_pushed.err) { ret refusal.lost(res_pushed.err); }
+                    }
+                    e = e + 1;
+                }
+            }
+        }
+        k = k + 1;
+    }
+    if (sources.len == 0) { ret err[refusal.Error].ok{}; }
+    val params:    usize                              = b.blocks.data[to].parameters.len;
+    val res_decls: res[*Declaration, allocator.Error] = allocator.zallocate[Declaration](x.scratch, params + 1);
+    val res_args:  res[*Value, allocator.Error]       = allocator.zallocate[Value](x.scratch, params + 1);
+    if (sel res_decls.err) { ret refusal.lost(res_decls.err); }
+    if (sel res_args.err)  { ret refusal.lost(res_args.err); }
+    k = 0;
+    for (k < params) {
+        val vd: *ValueData = ?b.values.data[b.blocks.data[to].parameters.data[k]];
+        res_decls.ok[k] = Declaration{type: vd.type, secret: vd.secret};
+        k               = k + 1;
+    }
+    var bld: builder.Builder = builder.make(x.c.m);
+    builder.enter(?bld, x.f);
+    val out: Block = builder.block(?bld, Slice[Declaration]{data: res_decls.ok, size: params});
+    k = 0;
+    for (k < params) {
+        res_args.ok[k] = builder.parameter(?bld, out, k::u32);
+        k              = k + 1;
+    }
+    var on: [1]Branch = [1]Branch{Branch{block: to, arguments: Slice[Value]{data: res_args.ok, size: params}}};
+    builder.at_end(?bld, out);
+    builder.emit(?bld, Request{opcode: table.BR, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?on[0], size: 1}});
+    val err_built: err[failure.Error] = builder.done(?bld);
+    if (sel err_built.err) { ret err[refusal.Error].err{refusal.Error.build{err_built.err}}; }
+    ret edit(body.reroute(x.c.m, x.f, Slice[Source]{data: sources.data, size: sources.len}, out));
+}
+
+# remove the blocks the entry no longer reaches, and forget what the cache holds of the function
+fun cut(u: *Unit) err[refusal.Error] {
+    val err_dropped: err[allocator.Error] = cache.forget(u.context.cache, u.f);
+    if (sel err_dropped.err) { ret refusal.lost(err_dropped.err); }
+    val res_dominance_of: res[*Dominance, refusal.Error] = analysis.dominance_of(u.context.cache, u.f);
+    if (sel res_dominance_of.err) { ret err[refusal.Error].err{res_dominance_of.err}; }
+    val err_pruned: err[Error] = prune.unreached(u.context.m, u.f, res_dominance_of.ok);
+    if (sel err_pruned.err) { ret err[refusal.Error].err{refusal.Error.cfg{err_pruned.err}}; }
+    val err_forgot: err[allocator.Error] = cache.forget(u.context.cache, u.f);
+    if (sel err_forgot.err) { ret refusal.lost(err_forgot.err); }
+    ret err[refusal.Error].ok{};
+}
+
+# unswitch loop `n` on the first branch the pass may take it on, answering whether it did
+fun unswitch(u: *Unit, x: *region.Run, bu: *Budgets, l: *Loops, n: u32) res[bool, refusal.Error] {
+    val head:   Block      = loops.loop(l, n).header;
+    val blocks: Slice[u32] = loops.body(l, n);
+    if (head == 0) { ret res[bool, refusal.Error].ok{false}; }
+    val err_marked: err[allocator.Error] = region.mark(x, blocks);
+    if (sel err_marked.err) { ret region.refused[bool](err_marked.err); }
+    var t: Instruction = NO_INSTRUCTION;
+    var k: usize       = 0;
+    for (k < blocks.size && t == NO_INSTRUCTION) {
+        val opt_branch: opt[Instruction] = branch_of(x, blocks.data[k]);
+        if (sel opt_branch.some) { t = opt_branch.some; }
+        k = k + 1;
+    }
+    if (t == NO_INSTRUCTION) { ret res[bool, refusal.Error].ok{false}; }
+    val ways: usize = body_of(x).instructions.data[t].edges.len;
+
+    var p:         u32        = budget_of(bu, head);
+    val opt_count: opt[usize] = region.count(x, blocks, left_of(bu, p) / (ways - 1));
+    if (sel opt_count.none) { ret res[bool, refusal.Error].ok{false}; }
+
+    var out:        vector.Vector[Value] = vector.init[Value](x.scratch);
+    val err_listed: err[allocator.Error] = region.escaping(x, blocks, ?out);
+    if (sel err_listed.err) { ret region.refused[bool](err_listed.err); }
+    var exit: u32 = graph.NONE;
+    if (out.len > 0) {
+        val opt_exit: opt[u32] = region.exit_of(x, l, n);
+        if (sel opt_exit.none)           { ret res[bool, refusal.Error].ok{false}; }
+        if (opt_exit.some == graph.NONE) { ret res[bool, refusal.Error].ok{false}; }
+        exit = opt_exit.some;
+    }
+
+    # one copy per way past the first, each appended from its start on
+    var remaps: vector.Vector[Remap] = vector.init[Remap](x.scratch);
+    fin {
+        var r: usize = 0;
+        for (r < remaps.len) {
+            remap.dnit(?remaps.data[r]);
+            r = r + 1;
+        }
+    }
+    var starts:    vector.Vector[usize]        = vector.init[usize](x.scratch);
+    var heads:     vector.Vector[Block]        = vector.init[Block](x.scratch);
+    val res_first: res[usize, allocator.Error] = vector.push[Block](?heads, head);
+    if (sel res_first.err) { ret region.refused[bool](res_first.err); }
+    var w: usize = 1;
+    for (w < ways) {
+        val res_start: res[usize, allocator.Error] = vector.push[usize](?starts, body_of(x).blocks.len);
+        if (sel res_start.err) { ret region.refused[bool](res_start.err); }
+        val res_remap: res[usize, allocator.Error] = vector.push[Remap](?remaps, remap.init(x.c.m.a));
+        if (sel res_remap.err) { ret region.refused[bool](res_remap.err); }
+        val r:          *Remap     = ?remaps.data[remaps.len - 1];
+        val err_copied: err[Error] = copy.region(x.c.m, x.f, x.f, blocks, r);
+        if (sel err_copied.err) { ret res[bool, refusal.Error].err{refusal.Error.cfg{err_copied.err}}; }
+        val opt_head: opt[Block] = remap.block(r, head);
+        if (sel opt_head.none) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.block{head}}}; }
+        val res_head: res[usize, allocator.Error] = vector.push[Block](?heads, opt_head.some);
+        if (sel res_head.err) { ret region.refused[bool](res_head.err); }
+        w = w + 1;
+    }
+
+    val err_dispatched: err[refusal.Error] = dispatch(x, t, head, Slice[Block]{data: heads.data, size: heads.len});
+    if (sel err_dispatched.err) { ret res[bool, refusal.Error].err{err_dispatched.err}; }
+
+    w = 0;
+    for (w < remaps.len) {
+        val err_copies: err[allocator.Error] = region.mark_copies(x, blocks, ?remaps.data[w]);
+        if (sel err_copies.err) { ret region.refused[bool](err_copies.err); }
+        w = w + 1;
+    }
+    var j: usize = 0;
+    for (j < out.len) {
+        val v:         Value                        = out.data[j];
+        val res_twins: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, remaps.len + 1);
+        if (sel res_twins.err) { ret region.refused[bool](res_twins.err); }
+        w = 0;
+        for (w < remaps.len) {
+            val opt_copy: opt[Value] = remap.value(?remaps.data[w], v);
+            if (sel opt_copy.none) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.value{v}}}; }
+            res_twins.ok[w] = opt_copy.some;
+            w               = w + 1;
+        }
+        val res_param: res[Value, refusal.Error] = region.route(x, exit, Slice[usize]{data: starts.data, size: starts.len}, v, Slice[Value]{data: res_twins.ok, size: remaps.len});
+        if (sel res_param.err) { ret res[bool, refusal.Error].err{res_param.err}; }
+        val err_moved: err[refusal.Error] = region.reroute(x, v, res_param.ok);
+        if (sel err_moved.err) { ret res[bool, refusal.Error].err{err_moved.err}; }
+        j = j + 1;
+    }
+
+    val err_split: err[refusal.Error] = split_exits(x, Slice[usize]{data: starts.data, size: starts.len});
+    if (sel err_split.err) { ret res[bool, refusal.Error].err{err_split.err}; }
+
+    # each version's tests of the value go its own way, the loop's own last, since every test is compared with t
+    var tests:  vector.Vector[Instruction] = vector.init[Instruction](x.scratch);
+    var tested: vector.Vector[Block]       = vector.init[Block](x.scratch);
+    k = 0;
+    for (k < blocks.size) {
+        val last: Instruction = body_of(x).blocks.data[blocks.data[k]].last;
+        if (last != NO_INSTRUCTION && same_test(x, last, t)) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?tests, last);
+            if (sel res_pushed.err) { ret region.refused[bool](res_pushed.err); }
+            val res_block: res[usize, allocator.Error] = vector.push[Block](?tested, blocks.data[k]);
+            if (sel res_block.err) { ret region.refused[bool](res_block.err); }
+        }
+        k = k + 1;
+    }
+    w = 0;
+    for (w < remaps.len) {
+        j = 0;
+        for (j < tests.len) {
+            val opt_block: opt[Block] = remap.block(?remaps.data[w], tested.data[j]);
+            if (sel opt_block.none) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.block{tested.data[j]}}}; }
+            val err_decided: err[refusal.Error] = decide(x, body_of(x).blocks.data[opt_block.some].last, w + 1);
+            if (sel err_decided.err) { ret res[bool, refusal.Error].err{err_decided.err}; }
+            j = j + 1;
+        }
+        w = w + 1;
+    }
+    j = 0;
+    for (j < tests.len) {
+        val err_decided: err[refusal.Error] = decide(x, tests.data[j], 0);
+        if (sel err_decided.err) { ret res[bool, refusal.Error].err{err_decided.err}; }
+        j = j + 1;
+    }
+
+    val err_unbound: err[refusal.Error] = unbind_outside(x);
+    if (sel err_unbound.err) { ret res[bool, refusal.Error].err{err_unbound.err}; }
+    if (p == graph.NONE) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[usize](?bu.left, GROWTH);
+        if (sel res_pushed.err) { ret region.refused[bool](res_pushed.err); }
+        p = (bu.left.len - 1)::u32;
+    }
+    bu.left.data[p] = bu.left.data[p] - opt_count.some * (ways - 1);
+    val err_shared: err[allocator.Error] = share(x, bu, p);
+    if (sel err_shared.err) { ret region.refused[bool](err_shared.err); }
+    val err_cut: err[refusal.Error] = cut(u);
+    if (sel err_cut.err) { ret res[bool, refusal.Error].err{err_cut.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# unswitch the loops of one function, outer before inner, asking for its loops again after each one taken
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, u.context.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+    var x: region.Run = region.Run{c: u.context, f: u.f, scratch: ?scratch, inside: vector.init[bool](u.context.m.a)};
+    fin { vector.dnit[bool](?x.inside); }
+    var bu: Budgets = Budgets{of: vector.init[u32](u.context.m.a), left: vector.init[usize](u.context.m.a)};
+    fin {
+        vector.dnit[u32](?bu.of);
+        vector.dnit[usize](?bu.left);
+    }
+    var changed: bool = false;
+    for {
+        val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(u.context.cache, u.f);
+        if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
+        val l:     *Loops = res_loops_of.ok;
+        var taken: bool   = false;
+        var n:     u32    = 0;
+        for (n < loops.count(l) && !taken) {
+            arena.reset(?ar);
+            val res_done: res[bool, refusal.Error] = unswitch(u, ?x, ?bu, l, n);
+            if (sel res_done.err) { ret res_done; }
+            taken = res_done.ok;
+            n     = n + 1;
+        }
+        if (!taken) { brk; }
+        changed = true;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
