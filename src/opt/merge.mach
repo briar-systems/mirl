@@ -1,0 +1,428 @@
+# the merging of narrow stores: adjacent stores of integer constants a block makes one after another become the
+# fewest stores of the widest integers that hold them
+#
+# a front end writes an initialised array or record member by member, as `[8]u8{0, 0, 0, 0, 0, 0, 0, 0}` is eight
+# byte stores of zero. this pass makes such a run the stores of the widest integers its bytes and their alignment
+# allow, no wider than the word, each the constant its bytes join to in the target's byte order, where that constant
+# is one every target forms cheaply (`reached`). it is the twin of the coalescing of narrow loads
+# (`mirl.opt.coalesce`).
+#
+# a run is the plain stores, none volatile, kept or coherent, of integer constants of whole bytes, that follow one
+# another in a block with nothing between them that reads, writes or orders memory, as the memory analysis states
+# each instruction (`memory.effect_of`), and that the analysis places at one base and one offset form within `SPAN`
+# bytes of the first, no two writing the same byte. a merged store takes the bytes of whole stores of the run, and
+# stands where the last of them stood, so every address it reads is made before it and nothing between reads the
+# bytes it moves later. every merged store stands ahead of that last store, so the stores it takes go only once each
+# store of the run is made. it is made at a width where the bytes are known aligned to it: by the alignment the analysis
+# places the first store at (`memory.place_align`), or by a slot that states its alignment, which the pass raises to
+# the width where the bytes lie at a multiple of it in the slot, since the frame lays out its slots, or misaligned
+# where the target carries out a misaligned access as one access (`Target.misaligned` and `Bytes.unaligned`). it
+# states the alignment its address has, and is public where every store it takes is. it removes stores, which changes
+# when a function's memory traffic happens, so it breaks constant time and every function that requires it is
+# skipped. it costs one walk of each block, and per run at most `SPAN` bytes.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+
+use mink.bytes.reader;
+
+use mirl.ir.body;
+use mirl.ir.contents;
+use mirl.ir.function.Body;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.metadata.Flags;
+use mirl.ir.metadata.NO_FLAGS;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.legal.aggregate;
+use mirl.legal.emit;
+use mirl.legal.emit.Site;
+use mirl.pass.analysis;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Effect;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.memory.Place;
+use mirl.pass.record;
+use mirl.pass.record.Context;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.target.basis;
+
+# the pass: it adds the merged stores in place of the ones it takes, and changes no edge
+pub val MERGE: Pass = Pass{name: "merge", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_MEMORY, preserves: analysis.FLOW, time: Time.breaks{}, applies: physical, counts: "stores merged"};
+
+# the bytes past the first store of a run that the run may reach, either side
+val SPAN: i64 = 16;
+
+# the most stores one run holds
+val MOST: usize = 16;
+
+# whether a target addresses memory physically, so a store writes bytes at an address
+fun physical(g: *Ground) bool {
+    ret sel g.t.caps.addressing.physical;
+}
+
+# one store of a run
+# ---
+# store: the store
+# at:    its first byte, past the first byte of the run's first store
+# size:  its bytes
+# bits:  the constant it stores
+# place: where the analysis places it
+rec Member {
+    store: Instruction;
+    at:    i64;
+    size:  u64;
+    bits:  u64;
+    place: Place;
+}
+
+# one visit
+# ---
+# c:       the run
+# site:    the function being rewritten
+# mem:     its memory analysis
+# little:  the target puts the low byte of an integer first
+# misread: the target carries out a misaligned store as one access
+# word:    the widest integer the target computes at, in bytes
+# run:     the stores of the run being gathered, `count` of them
+rec Work {
+    c:       *Context;
+    site:    Site;
+    mem:     *Memory;
+    little:  bool;
+    misread: bool;
+    word:    u64;
+    run:     [16]Member;
+    count:   usize;
+}
+
+# the bytes of an integer type of whole bytes no wider than eight, none for any other type
+fun bytes_of(w: *Work, ty: Type) opt[u64] {
+    val res_shape: res[*type_table.Shape, type_table.Error] = type_table.shape_at(?w.site.m.types, ty);
+    if (sel res_shape.err)           { ret opt[u64].none{}; }
+    if (!(sel res_shape.ok.integer)) { ret opt[u64].none{}; }
+    val width: u32 = res_shape.ok.integer.width;
+    if (width == 0 || width % 8 != 0 || width > 64) { ret opt[u64].none{}; }
+    ret opt[u64].some{(width / 8)::u64};
+}
+
+# the store `i` is as a member of a run, its place `place`, none where it is no plain store of an integer constant
+fun member_of(w: *Work, i: Instruction, e: *Effect) opt[Member] {
+    val d: *InstructionData = ?w.site.b.instructions.data[i];
+    if (d.opcode != table.STORE || d.operands.len != 2 || !(sel d.place.placed)) { ret opt[Member].none{}; }
+    val fl: Flags = d.metadata.flags;
+    if (fl.volatile || fl.kept || fl.coherent || e.ordered || e.anywhere || e.kept) { ret opt[Member].none{}; }
+    if (e.places.len != 1 || !e.places.data[0].sized)                               { ret opt[Member].none{}; }
+    val opt_size: opt[u64] = bytes_of(w, w.site.b.values.data[d.operands.data[1]].type);
+    if (sel opt_size.none)                                                    { ret opt[Member].none{}; }
+    if (opt_size.some != e.places.data[0].size)                               { ret opt[Member].none{}; }
+    if (w.site.b.values.data[d.operands.data[1]].secret || d.metadata.secret) { ret opt[Member].none{}; }
+    val opt_bits: opt[u64] = emit.known_in(w.site.m, w.site.b, d.operands.data[1]);
+    if (sel opt_bits.none) { ret opt[Member].none{}; }
+    ret opt[Member].some{Member{store: i, at: 0, size: opt_size.some, bits: opt_bits.some, place: e.places.data[0]}};
+}
+
+# add store `x` to the run, answering whether it joins it: one of the run's base and offset form within `SPAN`
+# bytes of its first store, writing no byte another of it writes
+fun joined(w: *Work, x: Member) bool {
+    if (w.count == 0) {
+        w.run[0] = x;
+        w.count  = 1;
+        ret true;
+    }
+    if (w.count >= MOST) { ret false; }
+    val opt_at: opt[i64] = memory.distance(w.run[0].place, x.place);
+    if (sel opt_at.none)                                         { ret false; }
+    if (opt_at.some < -SPAN || opt_at.some + x.size::i64 > SPAN) { ret false; }
+    var k: usize = 0;
+    for (k < w.count) {
+        val m: Member = w.run[k];
+        if (opt_at.some < m.at + m.size::i64 && m.at < opt_at.some + x.size::i64) { ret false; }
+        k = k + 1;
+    }
+    var y: Member = x;
+    y.at           = opt_at.some;
+    w.run[w.count] = y;
+    w.count        = w.count + 1;
+    ret true;
+}
+
+# the member of the run that starts at byte `at`, none for none
+fun starting(w: *Work, at: i64) opt[usize] {
+    var k: usize = 0;
+    for (k < w.count) {
+        if (w.run[k].at == at) { ret opt[usize].some{k}; }
+        k = k + 1;
+    }
+    ret opt[usize].none{};
+}
+
+# the members of the run that make up the bytes from `at` to `at + n` exactly, one after another, by index into
+# `out`, how many, 0 where they do not
+fun covering(w: *Work, at: i64, n: u64, out: Slice[usize]) usize {
+    var count: usize = 0;
+    var p:     i64   = at;
+    for (p < at + n::i64) {
+        val opt_k: opt[usize] = starting(w, p);
+        if (sel opt_k.none) { ret 0; }
+        val m: Member = w.run[opt_k.some];
+        if (p + m.size::i64 > at + n::i64) { ret 0; }
+        out.data[count] = opt_k.some;
+        count           = count + 1;
+        p               = p + m.size::i64;
+    }
+    ret count;
+}
+
+# the alignment the bytes of member `k` are known to have, raising the alignment its slot states to `want` where its
+# bytes lie at a multiple of it in the slot
+fun aligned(w: *Work, k: usize, want: u64) u64 {
+    val m:   Member = w.run[k];
+    var p:   Place  = m.place;
+    val now: u64    = memory.place_align(w.mem, w.site.b, ?p);
+    if (now >= want || p.offset.has)                                 { ret now; }
+    if (!(sel p.base.slot))                                          { ret now; }
+    if (p.offset.constant < 0 || p.offset.constant::u64 % want != 0) { ret now; }
+    val d: *InstructionData = ?w.site.b.instructions.data[p.base.slot];
+    var j: usize            = 0;
+    for (j < d.immediates.len) {
+        val imm: Immediate = d.immediates.data[j];
+        if (sel imm.alignment) {
+            val stated: u64 = imm.alignment;
+            if (stated < want) { d.immediates.data[j] = Immediate.alignment{want}; }
+            ret want;
+        }
+        j = j + 1;
+    }
+    ret now;
+}
+
+# the constant the `count` members `parts` of the run join to, `n` bytes from the first, in the target's byte order
+fun joined_bits(w: *Work, parts: Slice[usize], count: usize, n: u64) u64 {
+    var bits:  u64    = 0;
+    var j:     usize  = 0;
+    val first: Member = w.run[parts.data[0]];
+    for (j < count) {
+        val m:     Member = w.run[parts.data[j]];
+        val off:   u64    = (m.at - first.at)::u64;
+        var shift: u64    = off * 8;
+        if (!w.little) { shift = (n - off - m.size) * 8; }
+        var mask: u64 = ~0::u64;
+        if (m.size < 8) { mask = (1::u64 << (m.size * 8)) - 1; }
+        bits = bits | ((m.bits & mask) << shift);
+        j    = j + 1;
+    }
+    ret bits;
+}
+
+# whether constant `bits` of `n` bytes is one a target forms in at most two instructions, and x86 stores as an
+# immediate: one of at most four bytes, or of eight that a signed 32-bit number holds. a wider one costs more to form
+# than the narrow stores it would take
+fun reached(bits: u64, n: u64) bool {
+    if (n <= 4) { ret true; }
+    val wide: i64 = bits::i64;
+    ret wide >= -0x8000_0000 && wide <= 0x7fff_ffff;
+}
+
+# make the store of `n` bytes from member `k` of the run, joining the constants of `parts`, ahead of `last`
+fun merged(w: *Work, parts: Slice[usize], count: usize, n: u64, align: u64, last: Instruction) err[refusal.Error] {
+    val bits:   u64    = joined_bits(w, parts, count, n);
+    var public: bool   = true;
+    var j:      usize  = 0;
+    val first:  Member = w.run[parts.data[0]];
+    for (j < count) {
+        public = public && w.site.b.instructions.data[w.run[parts.data[j]].store].metadata.flags.public;
+        j      = j + 1;
+    }
+    val res_type: res[Type, type_table.Error] = type_table.intern(?w.site.m.types, type_table.Shape.integer{type_table.Integer{width: (n * 8)::u32}});
+    if (sel res_type.err) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.types{res_type.err}}}; }
+    val s:       *Site = ?w.site;
+    val address: Value = s.b.instructions.data[first.store].operands.data[0];
+    emit.begin(s, last);
+    val res_value: res[Value, refusal.Error] = emit.word_constant(s, res_type.ok, bits);
+    if (sel res_value.err) { ret err[refusal.Error].err{res_value.err}; }
+    var fl: Flags = NO_FLAGS;
+    fl.public = public;
+    emit.flags(s, fl);
+    var ops: [2]Value     = [2]Value{address, res_value.ok};
+    var imm: [1]Immediate = [1]Immediate{Immediate.alignment{align}};
+    emit.emit(s, table.STORE, Slice[Value]{data: ?ops[0], size: 2}, Slice[Immediate]{data: ?imm[0], size: 1});
+    emit.flags(s, NO_FLAGS);
+    ret emit.done(s);
+}
+
+# the widest store, at most the word, that starts at byte `at` of the run and takes whole stores of it at an
+# alignment its bytes have, as its width and its members by index, a width of one store where none is wider
+fun widest(w: *Work, at: i64, parts: Slice[usize], align: *u64) usize {
+    var n: u64 = w.word;
+    if (n > 8) { n = 8; }
+    for (n >= 2) {
+        val count: usize = covering(w, at, n, parts);
+        if (count >= 2 && reached(joined_bits(w, parts, count, n), n)) {
+            val got: u64 = aligned(w, parts.data[0], n);
+            if (got >= n || w.misread) {
+                align[0] = got;
+                if (got > n) { align[0] = n; }
+                ret count;
+            }
+        }
+        n = n / 2;
+    }
+    ret 0;
+}
+
+# merge the run gathered, ahead of `last`, its last store, and empty it: ok true where it merged any
+fun flush(w: *Work, last: Instruction) res[bool, refusal.Error] {
+    val count: usize = w.count;
+    w.count = 0;
+    if (count < 2) { ret res[bool, refusal.Error].ok{false}; }
+    w.count = count;
+    var lo: i64   = w.run[0].at;
+    var hi: i64   = w.run[0].at + w.run[0].size::i64;
+    var k:  usize = 1;
+    for (k < count) {
+        if (w.run[k].at < lo)                      { lo = w.run[k].at; }
+        if (w.run[k].at + w.run[k].size::i64 > hi) { hi = w.run[k].at + w.run[k].size::i64; }
+        k = k + 1;
+    }
+    var any:  bool = false;
+    var gone: [16]bool;
+    k = 0;
+    for (k < count) {
+        gone[k] = false;
+        k       = k + 1;
+    }
+    var p: i64 = lo;
+    for (p < hi) {
+        val opt_k: opt[usize] = starting(w, p);
+        if (sel opt_k.none) {
+            p = p + 1;
+            cnt;
+        }
+        var parts: [16]usize;
+        var align: u64   = 1;
+        val taken: usize = widest(w, p, Slice[usize]{data: ?parts[0], size: 16}, ?align);
+        if (taken < 2) {
+            p = p + w.run[opt_k.some].size::i64;
+            cnt;
+        }
+        var n: u64   = 0;
+        var j: usize = 0;
+        for (j < taken) {
+            n = n + w.run[parts[j]].size;
+            j = j + 1;
+        }
+        val err_made: err[refusal.Error] = merged(w, Slice[usize]{data: ?parts[0], size: 16}, taken, n, align, last);
+        if (sel err_made.err) { ret res[bool, refusal.Error].err{err_made.err}; }
+        j = 0;
+        for (j < taken) {
+            gone[parts[j]] = true;
+            j              = j + 1;
+        }
+        record.did(w.c, w.site.f, taken::u64);
+        any = true;
+        p   = p + n::i64;
+    }
+    # every merged store stands ahead of `last`, so the stores it takes go only once all are made
+    k = 0;
+    for (k < count) {
+        if (gone[k]) {
+            val err_erased: err[refusal.Error] = edit(body.erase(w.site.m, w.site.f, w.run[k].store));
+            if (sel err_erased.err) { ret res[bool, refusal.Error].err{err_erased.err}; }
+        }
+        k = k + 1;
+    }
+    w.count = 0;
+    ret res[bool, refusal.Error].ok{any};
+}
+
+# merge the runs of one function
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val b: *Body = res_body.ok;
+    if (!contents.has_opcode(?b.contents, table.STORE)) { ret res[bool, refusal.Error].ok{false}; }
+    val res_unaligned: res[bool, basis.Error] = basis.offers(c.basis, c.t.caps.bytes.unaligned);
+    if (sel res_unaligned.err) { ret res[bool, refusal.Error].err{refusal.Error.reason{"the target leaves unstated whether it stores an integer at any byte address"}}; }
+    val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(c.cache, u.f);
+    if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
+
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+
+    var w: Work;
+    w.c       = c;
+    w.site    = emit.init(c.m, u.f, b, ?scratch);
+    w.mem     = res_memory_of.ok;
+    w.little  = c.t.arch.order == reader.LITTLE;
+    w.misread = c.t.misaligned && res_unaligned.ok;
+    w.word    = aggregate.word_of(?c.t.caps);
+    w.count   = 0;
+    fin { emit.dnit(?w.site); }
+
+    var changed: bool  = false;
+    var k:       usize = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            var last: Instruction = NO_INSTRUCTION;
+            var n:    Instruction = b.blocks.data[k].first;
+            for (n != NO_INSTRUCTION) {
+                val i: Instruction = n;
+                n = b.instructions.data[i].next;
+                var res_effect: res[Effect, refusal.Error] = memory.effect_of(w.mem, i);
+                if (sel res_effect.err) { ret res[bool, refusal.Error].err{res_effect.err}; }
+                var e:          Effect      = res_effect.ok;
+                val quiet:      bool        = !e.reads && !e.writes && !e.ordered;
+                var opt_member: opt[Member] = opt[Member].none{};
+                if (!quiet) { opt_member = member_of(?w, i, ?e); }
+                memory.dnit(?e);
+                if (quiet) { cnt; }
+                if (sel opt_member.some) {
+                    if (joined(?w, opt_member.some)) {
+                        last = i;
+                        cnt;
+                    }
+                }
+                val res_flushed: res[bool, refusal.Error] = flush(?w, last);
+                if (sel res_flushed.err) { ret res_flushed; }
+                if (res_flushed.ok)      { changed = true; }
+                if (sel opt_member.some) {
+                    joined(?w, opt_member.some);
+                    last = i;
+                }
+            }
+            val res_flushed: res[bool, refusal.Error] = flush(?w, last);
+            if (sel res_flushed.err) { ret res_flushed; }
+            if (res_flushed.ok)      { changed = true; }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
