@@ -9,6 +9,31 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-13
+
+### Added
+
+- The machine storage rule follows a slot's address through virtual registers (a copy, or a register plus a constant) before allocation, and in a checked compilation the steps after frame slot sharing (frame, copies, configure, loops, zero, fuse, clean) are held to the allocated function's order through each instruction's origin (#845).
+
+### Changed
+
+- The own x86-64 rows pass and return 64-byte vectors in vector registers: two ymm under AVX and AVX2, four xmm on SSE2. Convention runs are data on each row (#1101).
+- Under AVX the stack stays 32-byte aligned at mach-convention calls. Own functions no longer realign their frames, and a mach function handed to the platform realigns once in its `$platform` entry. mach-bench `cb_crossed` costs 47% more under AVX as a result (#1100).
+- Aggregate legalisation takes a value apart exactly when the function's row carries it in registers (`call.reach`). An insert chain is built once in one slot or in place, and its public bytes are carried along the chain (#1103).
+- The own rows' preserved registers are unchanged. Each row records the variants measured and why none paid (#1099).
+- The inliner expands a unit function at every call while the growth stays within a budget, and reads calls made by a small member of a recursion as standing in a loop. LangArena Binarytrees::Arena takes 21% fewer instructions and ArithDecode 2.5% fewer, and the self-build gets cheaper (#1210).
+- A carried function stays carried when a callee is expanded into it (#1202).
+- The range analysis counts a loop that steps down, and lets a range wrap within one query. x86 tests a single bit with `bt`. HuffDecode takes 33% fewer instructions (#1215).
+- Adjacent equality tests on consecutive constants fold to one range compare, cse keeps loads available across joins that write nothing, and a switch lowers its case runs as ranges. LangArena Maze::Generator takes 33% fewer instructions, and mach-bench `bytecode_vm` runs about 28% faster (#1214).
+- On riscv a vector held in general registers moves to and from its unit lane by lane, not through a slot. A constant vector of one lane is pooled correctly (#1168).
+- Register allocation looks up a class's storage in the target's sizes instead of rescanning the register file for each pair (#1212).
+
+### Fixed
+
+- A large value held in a slot of its own now states the public ranges it carries. A secret record with public members is no longer refused when it passes through one (#1197).
+- wasm32 takes a constant-time function's private slots from the same addresses its call models read. mach-crypto builds for wasi-wasm32 in release again (#1227).
+- `algebraic.zero` builds a zero of any type, so extracting an aggregate member of a zero aggregate is no longer refused. A partial debug binding record that a later piece overlaps keeps only the bits the later pieces leave (#1210).
+
 ## [0.21.8] - 2026-12-13
 
 ### Fixed
