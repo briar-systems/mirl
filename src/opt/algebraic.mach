@@ -70,6 +70,12 @@
 # commutes exactly: the parameter is combined once, last, so the loop carries one operation and the vectoriser takes
 # it as an accumulator.
 #
+# lanes: an or of scalars whose leaves are every lane of one vector, each read once by a `vextract` and grouped any way,
+# as a source ors the words of a lane compare's mask to test whether any lane is set, is the vector's `reduce.or`, the
+# any-lane operation each target's rules read as one (x86's `pmovmskb` or `ptest`, aarch64's `umaxp`, risc-v's
+# `vredor`), made where the function's vector units pack that reduction at the vector's lanes as it stands
+# (`mirl.opt.packs.served_whole`), so the vector legalisation never splits it back into the lanes it read.
+#
 # truths (`mirl.opt.truth`): an equality or inequality of a truth widened by `ext.u` or `ext.s` against zero or its
 # true value is the truth or its negation, and a `select` on a condition one of whose arms is that condition's truth
 # and the other a constant is the and, the or or the exclusive or of the condition with the other arm, widened back to
@@ -128,6 +134,7 @@ use mirl.ir.body;
 use mirl.ir.body.Records;
 use mirl.ir.constant.Bits;
 use mirl.ir.constant.ConstantData;
+use mirl.ir.form.WHOLE;
 use mirl.ir.function.Body;
 use mirl.ir.id.Block;
 use mirl.ir.id.Constant;
@@ -159,6 +166,7 @@ use mirl.legal.emit.Lane;
 use mirl.legal.emit.Site;
 use mirl.legal.rotate;
 use mirl.opt.number;
+use mirl.opt.packs;
 use mirl.opt.queue;
 use mirl.opt.truth;
 use mirl.pass.analysis;
@@ -314,7 +322,9 @@ rec Regroup {
 # site:    where a canonical form is built
 # caps:    the target's declarations, which say where a rotate runs natively
 # basis:   the build's basis, none when it has none
+# c:       the run, through which the vector units are asked what they pack for the function
 rec Work {
+    c:       *Context;
     m:       *Module;
     f:       Function;
     b:       *Body;
@@ -453,6 +463,69 @@ fun binary(w: *Work, d: *InstructionData, row: *Row, a: Algebra) res[Found, refu
     if (!(sel res_left.ok.nothing))                            { ret res_left; }
     if (!a.associative || traps(row) || d.immediates.len != 0) { ret res_left; }
     ret regroup(w, d, d.opcode, a.commutative);
+}
+
+# the most lanes an or is read as the reduction of
+val LANED: u32 = 64;
+
+# the lanes of one vector an or of scalars reads, gathered into `seen`, one bit per lane, the vector in `from` once
+# `leaves` counts one: through each or of the same
+# type open to a rewrite, down to `vextract`s of one vector, none where a leaf is anything else, the lanes are of
+# another vector, one lane is read twice or the leaves pass LANED
+fun lanes_of(w: *Work, v: Value, from: *Value, seen: *[1]u64, leaves: *u32) bool {
+    val def: Def = w.b.values.data[v].def;
+    if (!(sel def.result)) { ret false; }
+    val d: *InstructionData = ?w.b.instructions.data[def.result.instruction];
+    if (!open(w, d)) { ret false; }
+    if (d.opcode == table.OR && d.operands.len == 2 && d.immediates.len == 0) {
+        if (!type_table.same(w.b.values.data[d.operands.data[0]].type, w.b.values.data[v].type)) { ret false; }
+        if (!lanes_of(w, d.operands.data[0], from, seen, leaves))                                { ret false; }
+        ret lanes_of(w, d.operands.data[1], from, seen, leaves);
+    }
+    if (d.opcode != table.VEXTRACT || d.operands.len != 1 || d.immediates.len != 1) { ret false; }
+    val imm: Immediate = d.immediates.data[0];
+    if (!(sel imm.lane))    { ret false; }
+    if (imm.lane >= LANED)  { ret false; }
+    if (leaves[0] == LANED) { ret false; }
+    val x: Value = d.operands.data[0];
+    if (leaves[0] != 0 && from[0] != x) { ret false; }
+    from[0] = x;
+    val bit: u64 = 1::u64 << imm.lane::u64;
+    if ((seen[0][0] & bit) != 0) { ret false; }
+    seen[0][0] = seen[0][0] | bit;
+    leaves[0]  = leaves[0] + 1;
+    ret true;
+}
+
+# an or of scalars whose leaves are every lane of one vector, each read once by a `vextract`, grouped any way, as the
+# or of the words of a mask a source writes to test whether any lane is set: the vector's `reduce.or`, the any-lane
+# operation every target's rules read as one, as x86's `pmovmskb`, aarch64's `umaxp` and risc-v's `vredor`. it is made
+# only where the function's vector units pack the reduction at the vector's lanes as it stands
+# (`mirl.opt.packs.served_whole`), so nothing takes it back apart into the lanes it read
+fun laned(w: *Work, d: *InstructionData) res[Found, refusal.Error] {
+    if (d.operands.len != 2 || d.results.len != 1) { ret res[Found, refusal.Error].ok{Found.nothing{}}; }
+    val ty:       Type                          = w.b.values.data[d.results.data[0]].type;
+    val res_lane: res[opt[Lane], refusal.Error] = scalar(w, d.results.data[0]);
+    if (sel res_lane.err)     { ret res[Found, refusal.Error].err{res_lane.err}; }
+    if (sel res_lane.ok.none) { ret res[Found, refusal.Error].ok{Found.nothing{}}; }
+    var from:   Value  = 0;
+    var seen:   [1]u64 = [1]u64{0};
+    var leaves: u32    = 0;
+    if (!lanes_of(w, d.operands.data[0], ?from, ?seen, ?leaves)) { ret res[Found, refusal.Error].ok{Found.nothing{}}; }
+    if (!lanes_of(w, d.operands.data[1], ?from, ?seen, ?leaves)) { ret res[Found, refusal.Error].ok{Found.nothing{}}; }
+    val x:         Value                                   = from;
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?w.m.types, w.b.values.data[x].type);
+    if (sel res_shape.err)          { ret res[Found, refusal.Error].err{refusal.Error.ir{module.Error.types{res_shape.err}}}; }
+    if (!(sel res_shape.ok.vector)) { ret res[Found, refusal.Error].ok{Found.nothing{}}; }
+    val count: u32 = res_shape.ok.vector.lanes;
+    if (count != leaves || !type_table.same(res_shape.ok.vector.element, ty))    { ret res[Found, refusal.Error].ok{Found.nothing{}}; }
+    if (w.b.values.data[x].secret && !w.b.values.data[d.results.data[0]].secret) { ret res[Found, refusal.Error].ok{Found.nothing{}}; }
+    val res_served: res[bool, refusal.Error] = packs.served_whole(w.c, w.f, table.REDUCE_OR, WHOLE, ty, count);
+    if (sel res_served.err) { ret res[Found, refusal.Error].err{res_served.err}; }
+    if (!res_served.ok)     { ret res[Found, refusal.Error].ok{Found.nothing{}}; }
+    var f: Formed;
+    push(?f, table.REDUCE_OR, Ref.value{x}, Ref.value{x}, Ref.value{x}, 1);
+    ret res[Found, refusal.Error].ok{Found.formed{f}};
 }
 
 # the instruction a value is the one result of, open to a rewrite and of opcode `code` with two operands, none for
@@ -1507,7 +1580,12 @@ fun canonical(w: *Work, d: *InstructionData) res[Found, refusal.Error] {
             }
             ret res[Found, refusal.Error].ok{Found.nothing{}};
         }
-        if (d.opcode == table.FDIV)                                                 { ret reciprocal(w, y); }
+        if (d.opcode == table.FDIV) { ret reciprocal(w, y); }
+        if (d.opcode == table.OR) {
+            val res_laned: res[Found, refusal.Error] = laned(w, d);
+            if (sel res_laned.err)           { ret res_laned; }
+            if (!(sel res_laned.ok.nothing)) { ret res_laned; }
+        }
         if (d.opcode == table.OR || d.opcode == table.XOR || d.opcode == table.ADD) { ret turned(w, d); }
         if (d.opcode == table.SUB)                                                  { ret offset(w, x, y); }
         if (d.opcode == table.ROTL || d.opcode == table.ROTR)                       { ret reduced(w, d); }
@@ -1805,7 +1883,7 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
 
     var site: Site = emit.init(c.m, u.f, res_body.ok, ?scratch);
     fin { emit.dnit(?site); }
-    var w: Work = Work{m: c.m, f: u.f, b: res_body.ok, scratch: ?scratch, nans: res_nans.ok, q: queue.init(c.m.a), changed: false, cache: c.cache, ranges: nil, site: ?site, caps: ?c.t.caps, basis: c.basis};
+    var w: Work = Work{c: c, m: c.m, f: u.f, b: res_body.ok, scratch: ?scratch, nans: res_nans.ok, q: queue.init(c.m.a), changed: false, cache: c.cache, ranges: nil, site: ?site, caps: ?c.t.caps, basis: c.basis};
     fin { queue.dnit(?w.q); }
     val err_seeded: err[refusal.Error] = seed(?w);
     if (sel err_seeded.err) { ret res[bool, refusal.Error].err{err_seeded.err}; }
