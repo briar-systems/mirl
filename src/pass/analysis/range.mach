@@ -28,6 +28,16 @@
 # counter between its loops, the loop is counted again assuming the range the
 # count before found, and a count within its assumption holds by induction.
 #
+# the range of a block parameter found under no assumption and within the
+# budget is kept for the function's later queries, as the body's stamp stands
+# (`mirl.ir.body.edited`): a parameter read again is found once, and a loop
+# header is counted once, however many queries reach it. a range that read a
+# parameter whose own range was still being found, which answered its
+# assumption or full, or that a bound cut short, holds only within its query
+# and is not kept. every range kept holds of the values the parameter takes,
+# so one found under it holds alike, and the first query after an edit forgets
+# every one.
+#
 # within a query a range may wrap: lo above hi holds the values from lo to the
 # greatest and from zero to hi, the numbers from lo - 2^n to hi read signed, as
 # a sum of a constant that is negative read signed gives, `i - 1` of i in [0, 7]
@@ -41,10 +51,13 @@
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
+use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 
+use std.allocator;
+use std.collections.map;
 use std.collections.slice.Slice;
 
 use mirl.fold.algebra;
@@ -87,22 +100,28 @@ pub rec Range {
 }
 
 # the ranges of one function's values, read from its body, graph, dominance and
-# loops, all of which stay valid for as long as the cache holds this. it holds
-# nothing it read from the body, and the registry's sets of what an edit keeps
-# (`analysis.MOVES`) keep it on that ground: a field that keeps a fact of the
-# body between queries must take it out of every set that names it
+# loops, all of which stay valid for as long as the cache holds this. the one
+# fact of the body it keeps between queries is the range of a block parameter,
+# each kept only while the body's stamp stands at the count it was found at, so
+# an edit anywhere makes the next query forget them all, and the registry's
+# sets of what an edit keeps (`analysis.MOVES`) keep it on that ground
 # ---
-# m: the module
-# f: the function
-# g: its graph
-# d: its dominance
-# l: its loops
+# m:     the module
+# f:     the function
+# g:     its graph
+# d:     its dominance
+# l:     its loops
+# known: by value, the range of each block parameter found under no assumption
+#        and within the budget since the body's stamp stood at `stamp`
+# stamp: the count of the body's edits `known` was found at
 pub rec Ranges {
-    m: *Module;
-    f: Function;
-    g: *Graph;
-    d: *Dominance;
-    l: *Loops;
+    m:     *Module;
+    f:     Function;
+    g:     *Graph;
+    d:     *Dominance;
+    l:     *Loops;
+    known: map.Map[u32, Range];
+    stamp: u64;
 }
 
 # the longest chain of definitions a query follows
@@ -123,6 +142,8 @@ val ROUNDS: u32 = 2;
 # assumed:  the range each of them is assumed to take while its loop is counted again
 # assuming: whether it has an assumed range
 # touched:  a bit for each of them read again with no assumed range, which answered full
+# leaned:   a bit for each of them read again at all, which answered its assumption or full
+# cut:      a bound on the query's steps or depth answered full
 rec Walk {
     r:        *Ranges;
     body:     *Body;
@@ -133,13 +154,20 @@ rec Walk {
     assuming: [12]bool;
     held:     u32;
     touched:  u32;
+    leaned:   u32;
+    cut:      bool;
     failed:   bool;
     why:      refusal.Error;
 }
 
-# an empty set of ranges over a function's analyses
+# an empty set of ranges over a function's analyses, keeping what it finds in the module's allocator until `dnit`
 pub fun make(m: *Module, f: Function, g: *Graph, d: *Dominance, l: *Loops) Ranges {
-    ret Ranges{m: m, f: f, g: g, d: d, l: l};
+    ret Ranges{m: m, f: f, g: g, d: d, l: l, known: map.init[u32, Range](m.a), stamp: 0};
+}
+
+# give back the ranges a set kept
+pub fun dnit(r: *Ranges) err[allocator.Error] {
+    ret map.dnit[u32, Range](?r.known);
 }
 
 # every value of a width
@@ -612,6 +640,7 @@ fun entered(w: *Walk, s: *Sources, arg: Value, from: Block, bits: u32, k: u32, s
 fun sources(w: *Walk, s: *Sources, cur: Value, v: Value, ins: *InstructionData, e: usize, from: Block, header: Block, lp: u32, bits: u32, k: u32, seeding: bool, depth: u32) {
     if (w.failed || s.broken || cur == v) { ret; }
     if (depth == 0 || w.steps >= STEPS) {
+        if (w.steps >= STEPS) { w.cut = true; }
         s.broken = true;
         ret;
     }
@@ -743,6 +772,7 @@ fun stepped_within(w: *Walk, arg: Value, param: Value, bits: u32, depth: u32) Wi
         cur  = next;
         hops = hops + 1;
     }
+    if (w.steps >= STEPS) { w.cut = true; }
     ret word.zero();
 }
 
@@ -962,20 +992,34 @@ fun bounded(w: *Walk, blk: Block, v: Value, lp: u32, step: Wide, entry: Range, b
 # the range of a block parameter: counted at a loop header, merged over the
 # arguments elsewhere, and full at the entry or past `DEPTH`. a parameter read
 # again while its own range is being found answers the range it is assumed to
-# take, or full where it has none, noting that it was read again (`touched`)
+# take, or full where it has none, noting that it was read again (`touched`,
+# `leaned`). one found leaning on no parameter seen before it, and cut short by
+# no bound, is kept (`Ranges.known`)
 fun parameter(w: *Walk, v: Value, blk: Block, index: u32, bits: u32) Range {
     if (blk == 0) { ret full(bits); }
     var i: u32 = 0;
     for (i < w.held) {
         if (w.seen[i] == v) {
+            w.leaned = w.leaned | (1::u32 << i);
             if (w.assuming[i]) { ret w.assumed[i]; }
             w.touched = w.touched | (1::u32 << i);
             ret full(bits);
         }
         i = i + 1;
     }
-    if (w.held >= DEPTH) { ret full(bits); }
-    val k: u32 = w.held;
+    var key:       u32         = v;
+    val opt_known: opt[*Range] = map.get[u32, Range](?w.r.known, ?key);
+    if (sel opt_known.some) { ret @opt_known.some; }
+    if (w.held >= DEPTH) {
+        w.cut = true;
+        ret full(bits);
+    }
+    val k:      u32  = w.held;
+    val below:  u32  = (1::u32 << k) - 1;
+    val cut:    bool = w.cut;
+    val leaned: u32  = w.leaned;
+    w.cut         = false;
+    w.leaned      = 0;
     w.seen[k]     = v;
     w.assuming[k] = false;
     w.held        = k + 1;
@@ -989,9 +1033,20 @@ fun parameter(w: *Walk, v: Value, blk: Block, index: u32, bits: u32) Range {
     or {
         out = merged(w, blk, index, bits);
     }
+    if (!w.failed && !w.cut && (w.leaned & below) == 0) {
+        val res_kept: res[bool, allocator.Error] = map.insert[u32, Range](?w.r.known, v, out);
+        if (sel res_kept.err) {
+            if (!w.failed) {
+                w.failed = true;
+                w.why    = refusal.Error.alloc{res_kept.err};
+            }
+        }
+    }
     w.assuming[k] = false;
     w.held        = k;
-    w.touched     = w.touched & ((1::u32 << k) - 1);
+    w.touched     = w.touched & below;
+    w.leaned      = leaned | (w.leaned & below);
+    w.cut         = cut || w.cut;
     ret out;
 }
 
@@ -1106,7 +1161,11 @@ fun guarded(w: *Walk, v: Value, bits: u32, at: Block, cur: Range) Range {
 # failed or spent `STEPS` or `DEPTH`
 fun eval(w: *Walk, v: Value, at: Block) Range {
     val bits: u32 = width_of(w, v);
-    if (w.failed || w.steps >= STEPS || w.depth >= DEPTH) { ret full(bits); }
+    if (w.failed) { ret full(bits); }
+    if (w.steps >= STEPS || w.depth >= DEPTH) {
+        w.cut = true;
+        ret full(bits);
+    }
     w.steps = w.steps + 1;
     w.depth = w.depth + 1;
     var out: Range = definition(w, v, bits, at);
@@ -1126,10 +1185,16 @@ pub fun range_at(r: *Ranges, v: Value, at: Block) res[Range, refusal.Error] {
     val res_body: res[*Body, module.Error] = module.body(r.m, r.f);
     if (sel res_body.err)                    { ret res[Range, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
     if (at::usize >= res_body.ok.blocks.len) { ret res[Range, refusal.Error].err{refusal.Error.ir{module.Error.block{at}}}; }
+    if (res_body.ok.stamp != r.stamp) {
+        map.clear[u32, Range](?r.known);
+        r.stamp = res_body.ok.stamp;
+    }
     var w: Walk;
     w.r       = r;
     w.body    = res_body.ok;
     w.touched = 0;
+    w.leaned  = 0;
+    w.cut     = false;
     val out: Range = eval(?w, v, at);
     if (w.failed) { ret res[Range, refusal.Error].err{w.why}; }
     ret res[Range, refusal.Error].ok{plain(out, width_of(?w, v))};
