@@ -14,6 +14,13 @@
 # multiply did, and address folding reads an index as wide as the address as it stands, so each trip reads the value
 # or the address it read.
 #
+# an extension of the parameter, or of the parameter plus a constant `j`, to a wider integer is a product by one into
+# that type: the new parameter is of the wider type, each edge from outside passes its start zero extended, each edge
+# from inside the new parameter plus the step sign extended, and the extension becomes the new parameter plus `j`
+# sign extended. it is taken only where the ranges (`mirl.pass.analysis.range`) put every value the parameter takes at
+# the header, and the parameter plus `j` where it is read, at most 2^(n-1) - 1, so no step or offset wraps at the
+# narrow width and the sign and zero extensions agree: an `i32` index of an array is extended once, not every trip.
+#
 # the products this finds are the element addresses of records whose size is no power of two, as `a[i].f` of a
 # 24-byte record, and the offsets of rows of a matrix walked by an inner index, which no target's addressing scales:
 # an element of a power of two in size is addressed by a scale where the target has one, and a product by a power of
@@ -21,8 +28,8 @@
 # is, is left alone, as is a loop whose header is the function's entry, which no edge enters from outside.
 #
 # it runs after vectorisation, which reads the products as the strides of its streams, and before unrolling, which
-# steps the new parameter twice once per pair as any other. it costs each loop the uses of its stepping parameters. it
-# reads the function's loops and inductions. it adds a parameter the loop carries and changes which registers a loop
+# steps the new parameter twice once per pair as any other. it costs each loop the uses of its stepping parameters, and a range query for each extension. it
+# reads the function's loops, inductions and ranges. it adds a parameter the loop carries and changes which registers a loop
 # holds, so it breaks constant time and every function that requires it is skipped.
 
 use std.types.bool.bool;
@@ -39,6 +46,7 @@ use std.collections.slice.Slice;
 use std.collections.vector;
 
 use constants: mirl.ct.global;
+use mirl.fold.word;
 use mirl.ir.body;
 use mirl.ir.body.Records;
 use mirl.ir.cfg.loops;
@@ -65,6 +73,9 @@ use mirl.legal.emit.Site;
 use mirl.pass.analysis;
 use mirl.pass.analysis.induction;
 use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.range;
+use mirl.pass.analysis.range.Range;
+use mirl.pass.analysis.range.Ranges;
 use mirl.pass.analysis.read;
 use mirl.pass.cache;
 use mirl.pass.record.Context;
@@ -82,19 +93,21 @@ use mirl.target.layout.Layout;
 use target_record: mirl.target.record;
 
 # the pass: it adds header parameters and edge arguments and moves no edge, so the graph and the loops hold
-pub val STRENGTH: Pass = Pass{name: "strength", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS, preserves: analysis.FLOW, time: Time.breaks{}, counts: "products reduced"};
+pub val STRENGTH: Pass = Pass{name: "strength", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_RANGES, preserves: analysis.FLOW, time: Time.breaks{}, counts: "products reduced"};
 
 # one run over a function
 # ---
 # c:       the run
 # f:       the function
 # l:       its loops
+# ranges:  its value ranges
 # layout:  the target's data layout of the module's types
 # scratch: storage for one loop's lists
 rec Run {
     c:       *Context;
     f:       Function;
     l:       *Loops;
+    ranges:  *Ranges;
     layout:  Layout;
     scratch: *allocator.Allocator;
 }
@@ -115,10 +128,21 @@ rec Product {
 # of:   the value multiplied
 # by:   the constant it is multiplied by
 # base: the address an element address starts at, none for a `mul`
+# to:   the type of the product, wider than the value's for an extension
 rec Factors {
     of:   Value;
     by:   u64;
     base: opt[Value];
+    to:   Type;
+}
+
+# the constant and the type the products of one new parameter share
+# ---
+# by: the constant
+# to: the type
+rec Key {
+    by: u64;
+    to: Type;
 }
 
 fun body_of(x: *Run) *Body {
@@ -192,7 +216,7 @@ fun element_of(x: *Run, d: *InstructionData) opt[Factors] {
     if (integer_bits(x, b.values.data[index].type)::u64 != res_bytes.ok * 8) { ret opt[Factors].none{}; }
     val k: u64 = res_step.ok;
     if (k == 0 || (k & (k - 1)) == 0) { ret opt[Factors].none{}; }
-    ret opt[Factors].some{Factors{of: index, by: k, base: opt[Value].some{base}}};
+    ret opt[Factors].some{Factors{of: index, by: k, base: opt[Value].some{base}, to: b.values.data[index].type}};
 }
 
 # what instruction `d` multiplies by a constant, none where it is no product the pass takes
@@ -200,17 +224,37 @@ fun factors_of(x: *Run, d: *InstructionData) opt[Factors] {
     if (d.metadata.flags.volatile || d.metadata.flags.kept) { ret opt[Factors].none{}; }
     if (d.opcode == table.MUL && d.operands.len == 2) {
         val opt_k: opt[i64] = constants.constant_of(x.c.m, body_of(x), d.operands.data[1]);
-        if (sel opt_k.some) { ret opt[Factors].some{Factors{of: d.operands.data[0], by: opt_k.some::u64, base: opt[Value].none{}}}; }
+        if (sel opt_k.some) { ret opt[Factors].some{Factors{of: d.operands.data[0], by: opt_k.some::u64, base: opt[Value].none{}, to: body_of(x).values.data[d.results.data[0]].type}}; }
         ret opt[Factors].none{};
+    }
+    if ((d.opcode == table.EXT_U || d.opcode == table.EXT_S) && d.operands.len == 1 && d.results.len == 1) {
+        ret opt[Factors].some{Factors{of: d.operands.data[0], by: 1, base: opt[Value].none{}, to: body_of(x).values.data[d.results.data[0]].type}};
     }
     ret element_of(x, d);
 }
 
-# the products of stepping parameter `p` by one constant in loop `n`, into `out`, answering the constant, none where
-# there is no product
-fun products(x: *Run, n: u32, p: Value, out: *vector.Vector[Product]) res[opt[u64], refusal.Error] {
+# whether value `v` is at least zero and at most 2^(n-1) - 1 at its own width where block `at` reads it
+fun narrow_positive(x: *Run, v: Value, at: Block) bool {
+    val bits: u32 = integer_bits(x, body_of(x).values.data[v].type);
+    if (bits == 0) { ret false; }
+    val res_range: res[Range, refusal.Error] = range.range_at(x.ranges, v, at);
+    if (sel res_range.err) { ret false; }
+    ret word.compare(res_range.ok.hi, word.least(bits)) < 0;
+}
+
+# whether the extension of `v`, parameter `p` of the header of loop `n` plus a constant, read in block `at`, is the
+# extension of `p` plus the constant extended: every value `p` takes at the header and `v` where it is read is at most
+# 2^(n-1) - 1, so neither the parameter's steps nor the offset wrap and both extensions agree
+fun exact(x: *Run, n: u32, p: Value, v: Value, at: Block) bool {
+    if (!narrow_positive(x, p, loops.loop(x.l, n).header)) { ret false; }
+    ret v == p || narrow_positive(x, v, at);
+}
+
+# the products of stepping parameter `p` by one constant into one type in loop `n`, into `out`, answering the constant
+# and the type, none where there is no product
+fun products(x: *Run, n: u32, p: Value, out: *vector.Vector[Product]) res[opt[Key], refusal.Error] {
     val b:      *Body      = body_of(x);
-    var found:  opt[u64]   = opt[u64].none{};
+    var found:  opt[Key]   = opt[Key].none{};
     val blocks: Slice[u32] = loops.body(x.l, n);
     var q:      usize      = 0;
     for (q < blocks.size) {
@@ -223,11 +267,12 @@ fun products(x: *Run, n: u32, p: Value, out: *vector.Vector[Product]) res[opt[u6
                 val opt_off: opt[u64] = offset_of(x, p, fs.of);
                 if (sel opt_off.some) {
                     var take: bool = true;
-                    if (sel found.some) { take = found.some == fs.by; }
+                    if (sel found.some)                                         { take = found.some.by == fs.by && type_table.same(found.some.to, fs.to); }
+                    if (take && !type_table.same(fs.to, b.values.data[p].type)) { take = exact(x, n, p, fs.of, blocks.data[q]); }
                     if (take) {
-                        found = opt[u64].some{fs.by};
+                        found = opt[Key].some{Key{by: fs.by, to: fs.to}};
                         val res_pushed: res[usize, allocator.Error] = vector.push[Product](out, Product{at: i, offset: opt_off.some, base: fs.base});
-                        if (sel res_pushed.err) { ret res[opt[u64], refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+                        if (sel res_pushed.err) { ret res[opt[Key], refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
                     }
                 }
             }
@@ -235,7 +280,7 @@ fun products(x: *Run, n: u32, p: Value, out: *vector.Vector[Product]) res[opt[u6
         }
         q = q + 1;
     }
-    ret res[opt[u64], refusal.Error].ok{found};
+    ret res[opt[Key], refusal.Error].ok{found};
 }
 
 # replace the argument at position `index` of every edge of instruction `i` into block `to` by `v`
@@ -287,14 +332,18 @@ fun entering(x: *Run, k: Block, out: *vector.Vector[Instruction]) err[refusal.Er
 fun reduce(x: *Run, sp: induction.Step) res[bool, refusal.Error] {
     val head: Block = loops.loop(x.l, sp.loop).header;
     val b:    *Body = body_of(x);
-    val ty:   Type  = b.values.data[sp.value].type;
-    val bits: u32   = integer_bits(x, ty);
-    if (head == 0 || bits == 0 || bits > 64 || b.values.data[sp.value].secret) { ret res[bool, refusal.Error].ok{false}; }
+    val from: Type  = b.values.data[sp.value].type;
+    val own:  u32   = integer_bits(x, from);
+    if (head == 0 || own == 0 || own > 64 || b.values.data[sp.value].secret) { ret res[bool, refusal.Error].ok{false}; }
     var found:    vector.Vector[Product]       = vector.init[Product](x.scratch);
-    val res_some: res[opt[u64], refusal.Error] = products(x, sp.loop, sp.value, ?found);
+    val res_some: res[opt[Key], refusal.Error] = products(x, sp.loop, sp.value, ?found);
     if (sel res_some.err)     { ret res[bool, refusal.Error].err{res_some.err}; }
     if (sel res_some.ok.none) { ret res[bool, refusal.Error].ok{false}; }
-    val k: u64 = res_some.ok.some;
+    val k:     u64  = res_some.ok.some.by;
+    val ty:    Type = res_some.ok.some.to;
+    val bits:  u32  = integer_bits(x, ty);
+    val wider: bool = !type_table.same(ty, from);
+    if (bits == 0 || bits > 64) { ret res[bool, refusal.Error].ok{false}; }
 
     # what each edge into the header passes the stepping parameter, every start public
     var preds:   vector.Vector[Instruction] = vector.init[Instruction](x.scratch);
@@ -364,7 +413,9 @@ fun reduce(x: *Run, sp: induction.Step) res[bool, refusal.Error] {
                     }
                     or {
                         emit.begin(?st, t);
-                        first = emit.binary(?st, table.MUL, start, res_k.ok);
+                        first = start;
+                        if (wider)  { first = emit.convert(?st, table.EXT_U, start, ty); }
+                        if (k != 1) { first = emit.binary(?st, table.MUL, first, res_k.ok); }
                         val err_built: err[refusal.Error] = emit.done(?st);
                         if (sel err_built.err) { ret res[bool, refusal.Error].err{err_built.err}; }
                     }
@@ -415,14 +466,16 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
     val res_inductions_of: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
     if (sel res_inductions_of.err) { ret res[bool, refusal.Error].err{res_inductions_of.err}; }
-    val ind:      *Inductions          = res_inductions_of.ok;
+    val ind:           *Inductions                 = res_inductions_of.ok;
+    val res_ranges_of: res[*Ranges, refusal.Error] = analysis.ranges_of(c.cache, u.f);
+    if (sel res_ranges_of.err) { ret res[bool, refusal.Error].err{res_ranges_of.err}; }
     var ar:       arena.Arena;
     val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
     if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
     fin { arena.dnit(?ar); }
     var scratch: allocator.Allocator;
     arena.allocator(?scratch, ?ar);
-    var x:       Run   = Run{c: c, f: u.f, l: res_loops_of.ok, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), scratch: ?scratch};
+    var x:       Run   = Run{c: c, f: u.f, l: res_loops_of.ok, ranges: res_ranges_of.ok, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), scratch: ?scratch};
     var changed: bool  = false;
     var s:       usize = 0;
     for (s < ind.steps.len) {
