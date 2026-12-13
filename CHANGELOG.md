@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.21.6] - 2026-12-13
+
+### Changed
+
+- The split takes a tag's union payload apart in open ir, one band per member, so a returned `res` or `opt` leaves memory before legalisation. The inliner no longer counts aggregate extracts and inserts, which the aggregates legalisation removes, so `vector.push` sizes at 21 and expands inside loops. The fresh analysis allows a read of the union's other member that touches only bytes away from the promised pointer (#1174).
+
+### Fixed
+
+- A trapping inline block (`svc`, `ecall`, `syscall`) writes what its system's handler writes, stated per architecture and system as the target's `trap` set: `x0, x1` on linux-aarch64, `rax, rdx` with `rcx` and `r11` on linux-x86_64, `a0, a1` on linux risc-v, and the carry flag beside them on darwin. A system with no fixed handler convention counts every register written. The allocator kept values in the result register across a system call, so once inlining put two system calls in one function, std's `os.thread_priority` on linux-aarch64 called `getpriority(tid, tid)` (#1198).
+
 ## [0.21.5] - 2026-12-13
 
 ### Fixed
