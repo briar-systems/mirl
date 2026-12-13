@@ -9,6 +9,19 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.21.4] - 2026-12-13
+
+### Changed
+
+- rotate takes a loop whose header values are read below a block where its exits meet, giving each such block a parameter fed per edge. A load that runs on every iteration then leaves the loop by LICM's header rule. LangArena's Graph::BFS loads its neighbour list once per loop entry and runs 6% fewer instructions (#1187).
+- The inliner counts the register saves a crossing between conventions costs in the cost of a call. A small mach function called from its windows `$platform` entry is expanded, so the entry saves only the registers the body writes instead of xmm6 to xmm15, rsi and rdi (#1098).
+- aarch64 builds a 64-bit constant from a zero or all-ones base and only the 16-bit chunks that differ from it (#1189).
+- x86 reads a 256-bit reduction's low half through its xmm view instead of an identity `vextracti128` or `pshufd` (#1079).
+
+### Fixed
+
+- `win64.mach` passes eight integer arguments in rdi, rsi, rdx, rcx, r8, r9, r10 and r11, as `sysv64.mach` does, from one shared list. The windows stack probe keeps r10 and r11 (#1102).
+
 ## [0.21.3] - 2026-12-12
 
 ### Added
