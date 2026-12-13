@@ -9,6 +9,22 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-13
+
+masc 0.9.3 or newer is required. A consumer that pins masc itself, as mach does, must take masc 0.9.3 in the same change. With masc 0.9.2 the allocator trusts `rdi` and `rsi` across a string instruction, and the compiler it builds is wrong.
+
+### Changed
+
+- The allocator remembers that a register still holds a value after copying it out, so a parameter kept across a call is no longer copied into a preserved register and straight back. Selection forms a slot address plus a constant as one slot address, so the dead `lea` before slot stores is gone. mach-bench takes 0.32% fewer instructions, the self-build 0.36% fewer and the std build 0.49% fewer (#1077).
+- An i1 in memory is a byte holding 0 or 1, stated in the IR reference, so a loaded truth counts as a sum (`movzx` and `add`, `ldrb` and `add`, `lbu` and `addw`) instead of a select chain. A narrow loop index is widened into a header parameter of its own, so it is no longer sign-extended every trip. LangArena Etc::GameOfLife takes 12% fewer instructions (#1237).
+- The range analysis bounds a signed up-counter by the greatest value its bound takes read as signed, so a signed division or remainder by a power of two on it is a shift or an `and`. LangArena Hash::SHA256 takes 29.5% fewer instructions (#1236, in part).
+- The range analysis counts a counter that starts again from a reset, and carries it through a loop nest by assumption. HuffEncode's shift guard is gone, and HuffEncode takes 7.7% fewer instructions. A block parameter's range found under no assumption is kept until the body is edited, so loop headers are not counted again. The self-build takes 0.91% fewer instructions (#1238, in part).
+- A load of a global the program never writes folds to the constant its initial value holds, and a compare of a value with itself folds. An or of every lane of one vector reads as its `reduce.or`, so `pmovmskb`, `vptest`, `umaxp` and `vredor` fire from source code (#1239, mach-std#1289).
+
+### Fixed
+
+- The storage rule follows a slot's address stored into a slot of the function's own frame to where that frame slot lets it out, rather than refusing the store. mach builds with `--verify` under the release profile again. No shipped code was affected: the refused instructions only wrote an address down (#1234).
+
 ## [0.22.0] - 2026-12-13
 
 ### Added
