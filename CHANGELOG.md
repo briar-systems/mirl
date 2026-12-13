@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.21.5] - 2026-12-13
+
+### Fixed
+
+- Naming follows the offer. A module decides which bodies it offers for expansion first, `inline("always")` and size-based alike, then gives every unit function an offered body names a `program` name, transitively. A private helper, such as an `inline("never")` slow path, no longer drops its caller from the offer, so `inline("always")` holds across modules whatever the body calls. std's stack allocator's `allocate[T]` and `release` now expand into callers, and mach-bench's `binary_trees_stack` runs 12% fewer instructions (#1193).
+
 ## [0.21.4] - 2026-12-13
 
 ### Changed
