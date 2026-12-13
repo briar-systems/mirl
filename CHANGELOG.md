@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.21.7] - 2026-12-13
+
+### Fixed
+
+- A selection rule's immediate for a condition is the 0 or 1 a register holds, not the constant sign extended from one bit. riscv selects `xor`, `or` and `eq` on a condition at its own width, so `xor(c, true)` became `xori -1`, a full not that left -1 or -2, and the branch on it always went one way. Optimised riscv64 and riscv32 builds miscompiled any condition negated or combined with a constant: mach-std failed 69 tests on riscv64 and 75 on riscv32 under mach 8.7.0, and passes all 779 with this fix. x86 and aarch64 widen a condition before these rules and were not affected (#1188).
+
 ## [0.21.6] - 2026-12-13
 
 ### Changed
