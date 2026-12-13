@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.21.9] - 2026-12-13
+
+### Changed
+
+- The inliner keeps a function carried into a loop small enough to expand there. A call that is hot only because its caller is carried, and that stands in no loop of the caller's own, is expanded only while the caller stays under SMALL. A colder expansion into the caller no longer pushes it over the limit and leaves the hotter call in the loop. mach-bench runs 1.37% fewer instructions and LangArena 0.56% fewer (#1202).
+- The value map reads each register class's storage from a table built once per scope, instead of walking every register row of the file for each sub-part pair it compares. Generated code is unchanged. A release self-build of mach runs 3.0% fewer instructions than with the previous lookup, and 1.69% fewer than mach 8.7.1 as released (#1212).
+
 ## [0.21.8] - 2026-12-13
 
 ### Fixed
