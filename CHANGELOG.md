@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.21.8] - 2026-12-13
+
+### Fixed
+
+- The aggregates legalisation keeps every aggregate it pulls out of an ABI-placed parameter, not only the parameter's own leaves. A pulled leaf used by a later `insert` was read again through an uncached union member, and `union_extracted` rebuilt that member ahead of the words it converts, so the definition no longer dominated its use. The union-payload code #1174 emits in 0.21.6 made this common enough that a mach compiler built in release by a 0.21.6 or 0.21.7 compiler refused every build. The defect itself predates 0.21.6 (#1208).
+
+### Changed
+
+- `doc/select.md` names only `xor` and `or` as condition operations seen taking an immediate.
+
 ## [0.21.7] - 2026-12-13
 
 ### Fixed
