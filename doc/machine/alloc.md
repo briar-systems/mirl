@@ -6,17 +6,17 @@ Each clause carries its status. **holds** is true of main. **with #N** is the co
 
 ## The pipeline
 
-A machine function goes through the layer once, in this order. Each stage reads only what an earlier stage wrote and writes only its own output.
+A machine function goes through the layer once, in this order, as the `allocate` and `frame` steps of `STAGES` and the steps before them (emit.md). Each stage reads only what an earlier stage wrote and writes only its own output.
 
 | stage | module | reads | writes | status |
 |---|---|---|---|---|
 | shape | `mirl.machine.shape` | the selected function's blocks and edges | `Shape`: graph, dominance, loops, linear order, block frequency | with #1054 |
+| pairing, timing | `mirl.machine.pair`, `mirl.machine.timing` | function | function, pairs joined within a block | holds |
 | constant sharing | `mirl.machine.constants` | function, `Shape` | function, constants shared and hoisted | holds, reads its own dominance until #1054 |
 | frame facts | `frame.scan.facts`, `lay.keeps_pointer`, `lay.keeps_base` | function, effects, request | `Facts`, and whether the frame pointer and base register are withheld | holds |
 | allowed set | `allowed.of_build`, `allowed.unset` | build, convention, `Facts` answers | `Allowed`, the entry's unset locations | holds |
-| allocation | `alloc.allocate` | function, `Shape`, effects, `Allowed`, clobbers, `Sizes` | `Allocation`: located function, spill slots, used locations, origins | holds |
-| slot sharing | `mirl.machine.addressed`, `frame.share` | located function | `Allocation.shared`, slots renamed | holds, after the drops until #1077 |
-| frame | `frame.lay`, `frame.scavenge`, `frame.finish` | `Allocation`, `Facts`, `Shape`, frame code | `Framed`: prologue, epilogues, call frame rules | holds |
+| allocation | `alloc.allocate`, then `mirl.machine.addressed` and `frame.share` | function, `Shape`, effects, `Allowed`, clobbers, `Sizes` | `Allocation`: located function, spill slots, shared slots, used locations, origins | holds, reading `Shape` with #1054 |
+| frame | `frame.lay`, `frame.scavenge`, `frame.finish` | `Allocation`, `Facts`, `Shape`, frame code | `Framed`: prologue, epilogues, call frame rules | holds, reading `Shape` with #748 |
 
 What follows the frame (zeroing, cleaning, copy lowering, configuration, layout) is outside the layer and computes its own facts over the forms it changes.
 
@@ -27,28 +27,28 @@ Two loops go back, and both are bounded and carry a stated fact forward, never a
 
 ### Inside allocation
 
-| step | module | reads | writes |
-|---|---|---|---|
-| plan | `alloc.plan` | input function, `Shape` | `Plan`: each value's ranges and their places, decisions only added |
-| form | `alloc.spill` | input, `Plan`, `Sizes` | the round's virtual form, with reloads, stores, remade values and copies inserted, each instruction's source |
-| liveness | `alloc.live` | form, effects, clobbers, `Shape` | `Live`: intervals, uses, holds, clobber marks |
-| scan | `alloc.scan` | form, `Live`, `Allowed` | `scan.Result`: a location per bundle, or what to add to the plan |
-| slot naming | `frame.share` | form under its assignment | final slot of every spill and local |
-| value map | `alloc.value` | form, assignment, final slots | which copies, stores and reloads to drop |
-| rewrite | `alloc.rewrite` | form, assignment, drops | the located function |
-| check | `alloc.check`, `alloc.contents` | input, form, located function | a proof or a refusal |
+| step | module | reads | writes | status |
+|---|---|---|---|---|
+| plan | `alloc.plan` | input function, `Shape` | `Plan`: each value's ranges and their places, decisions only added | holds as modes, halves and loop splits, as ranges with #1238 |
+| form | `alloc.spill` | input, `Plan`, `Sizes` | the round's virtual form, with reloads, stores, remade values and copies inserted, each instruction's source | holds |
+| liveness | `alloc.live` | form, effects, clobbers, `Shape` | `Live`: intervals, uses, holds, clobber marks | holds, reading `Shape` with #1054 |
+| scan | `alloc.scan` | form, `Live`, `Allowed` | `scan.Result`: a location per bundle, or what to add to the plan | holds |
+| value map | `alloc.value` | form, assignment | which copies, stores and reloads to drop | holds |
+| rewrite | `alloc.rewrite` | form, assignment, drops | the located function | holds |
+| check | `alloc.check`, `alloc.contents` | input, form, located function | a proof or a refusal | holds |
+| slot sharing | `mirl.machine.addressed`, `frame.share` | located function | `Allocation.shared`, slots renamed | holds |
 
-Slot naming runs before the value map with #1077: the value map then sees two slots merged by sharing as one place, so a reload whose store goes back to the slot it came from is a move of a place to itself and is dropped. Until then sharing runs on the located function after the drops are decided, and those stores stay (#1077 item 2).
+Slot sharing runs last, after the value map has decided its drops, so two slots merged there can leave a reload whose store goes back to the slot it came from, and nothing removes it (#1077 item 2). The fix puts the slot naming ahead of the drop decision: rewrite without drops, run `addressed` and share the slots on that, then run the value map over the shared naming and drop. That is an open fork (below), since it moves `frame.share` inside allocation, the checker then proves a form whose slots were renamed after the scan, and the constant-time slot marking must keep its order through the move.
 
 ## Analyses and their owners
 
-Every analysis has one owner, which computes it and drops it, and a stated form it is valid for. A reader borrows it and never changes it.
+Every analysis has one owner, which computes it and drops it, and a stated form it is valid for. A reader borrows it and never changes it. Today allocation reads only its own copies of these, so every row naming `Shape` is the contract with #1054.
 
 | analysis | computed by | owner | valid for | readers | status |
 |---|---|---|---|---|---|
 | graph, dominance, loops | `mirl.ir.cfg` | `Shape` | blocks and edges of the selected function | constants, plan, live, value, frame save placement | with #1054 |
 | linear order | `Shape` | `Shape` | as above | live, value, scan | with #1054 |
-| block frequency | `Shape` | `Shape` | as above | plan's costs, scan's weights, frame save placement | with #1238 |
+| block frequency | `Shape` | `Shape` | as above | plan's costs, scan's weights, frame save placement | open fork: nothing derives one today |
 | effects | `mirl.machine.effects` | compile step | the selected function | live, frame facts | holds |
 | events and touched locations | `live.Known` | allocation | the input function, forms mapped back through their sources | live, value | holds |
 | liveness | `live.round` | allocation round | that round's form | scan, value | holds |
@@ -57,7 +57,7 @@ Every analysis has one owner, which computes it and drops it, and a stated form 
 | checker liveness, contents | `alloc.check`, `alloc.contents` | the checker | the settled form and the located function | the checker alone | holds |
 | scratch liveness | `live.compute` | frame scavenging | the located function | `scavenge.needed` | holds |
 
-`Shape` is made once per machine function right after selection, and lent to every stage of the layer. No stage of the layer adds or removes a block or an edge: allocation inserts instructions in blocks the input has, the frame writes its prologue in the entry and an epilogue before each exit, and constant sharing moves instructions between existing blocks. So the shape the selected function has is the one every stage reads, and the first stage that changes edges (layout) computes its own. Today the same dominance and loops are computed separately in `constants`, in `plan.find_splits` and in `live.shape`, within one function's allocation. With #1054 they are `Shape`'s, computed once.
+`Shape` is made once per machine function right after selection, and lent to every stage of the layer. No stage of the layer adds or removes a block or an edge: pairing moves an instruction within its block, constant sharing moves instructions between existing blocks, allocation inserts instructions in blocks the input has and on edges as the edge's parallel copy, and the frame writes its prologue in the entry and an epilogue before each exit. The steps that do add blocks, the expansion of loops and the lowering of copies, run after the frame. So the shape the selected function has is the one every stage reads, and the first stage that changes edges (layout) computes its own. Today the same dominance and loops are computed separately in `constants`, in `plan.find_splits` and in `live.shape`, within one function's allocation. With #1054 they are `Shape`'s, computed once.
 
 The graph analyses themselves stay in `mirl.ir.cfg`, which the ir passes share. This layer reads them through their existing interface and changes none of it.
 
@@ -67,7 +67,7 @@ The graph analyses themselves stay in `mirl.ir.cfg`, which the ir passes share. 
 
 Each analysis is linear in the function's instructions, blocks and edges, plus the size of what it answers, as a value's live blocks summed over values. A fact that is local to a block is computed per block. Then compile cost depends on how much code there is and not on how it is split into functions (#1054).
 
-- **Linear order.** Each loop's blocks stand together from its header on, every other edge running forward. Today `live.nest` sorts the blocks by a key of their enclosing headers' ranks, as long as the block's loop depth, so the order costs blocks times depth times a logarithm. With #1054 it is one walk of the loop forest, each loop's blocks placed in reverse postorder within it, linear in the blocks.
+- **Linear order.** Each loop's blocks stand together from its header on, every other edge running forward. Today `live.nest` sorts the blocks by a key of their enclosing headers' ranks, as long as the block's loop depth, so by reading the code the order costs blocks times depth times a logarithm. That is the bound, not yet a measured share of #1054's remainder. With #1054 it is one walk of the loop forest, each loop's blocks placed in reverse postorder within it, linear in the blocks.
 - **Liveness.** A round's liveness is the sparse backward solve of `mirl.ir.cfg.flow` over per-block summaries, then one walk that builds intervals. With #1054 a round reuses the summary of every block whose instructions it left as the round before had them, since a round's new decisions insert into the blocks the changed values live in and no others.
 - **Rounds.** The plan only grows, and each round adds at least one decision. The rounds a function took are counted (`Allocation.rounds`), and a member that changes how decisions are added states its effect on that count.
 
@@ -86,11 +86,11 @@ A range is a connected part of a value's live points that the scan places as one
 | half | just before or after one operand's instruction | `spill.OWN`, a pinned or tied operand | holds |
 | loop | the entry and exit edges of a loop, the value in a register inside | `spill.SPLIT`, at the outermost loop only | holds, any loop level with #1238 |
 | call | just before and just after a call, the value at home across it | the cold call reloads | with #1238 |
-| join | the edges into a block, a parameter's range starting at the join | identical exit copy blocks | with #1077 |
+| join | the edges into a block, a parameter's range starting at the join, its transitions in each edge's parallel copy | identical exit copy blocks | with #1077 |
 
 Moving between a register range and home is a **transition**. Entering a register range from home is a reload, or a remade value (below). Leaving one needs nothing when the home is current, and the home is kept current by a store at each write of the value. So a range that only reads the value, as a loop that never writes it, enters by a reload and leaves by nothing. That is what today's loop split relies on, and it is the general rule.
 
-When a round does not settle, the bundles it could not place are cut, not spilled whole. The cut is the cheapest boundary set that frees the points in conflict, costed by block frequency: a call boundary around a conflicting clobber mark, a loop boundary around the innermost loop holding the conflict, and runs as the last resort. A loop cut that the scan cannot place is tried again at the next loop inward, not dropped for good as `plan.unsplit` does today (with #1238).
+When a round does not settle, the bundles it could not place are cut, not spilled whole. The cut is the cheapest boundary set that frees the points in conflict, costed by block frequency (an open fork, below): a call boundary around a conflicting clobber mark, a loop boundary around the innermost loop holding the conflict, and runs as the last resort. A loop cut that the scan cannot place is tried again at the next loop inward, not dropped for good as `plan.unsplit` does today (with #1238).
 
 What may not be cut is stated by the class, never special-cased in the scan:
 
@@ -108,7 +108,9 @@ A value has one home, fixed by the first decision that needs it. The kinds:
 | formula | nothing: the value is a frame address or a constant, made again at each entry (`alloc.remade`) | holds |
 | stored slot | a frame slot the input already stores the value to, which still holds it | with #820 |
 
-A formula is preferred to a slot, and a frame address to a constant. A stored slot is a home only where the slot holds the value at every reload: its address never leaves the registers (`mirl.machine.addressed`), and no write of the slot reaches the reload after the store. The contents proof already tracks slots as places, so it proves a reload from a stored slot as it proves one from a spill slot, and no store or slot is added.
+A spill slot is the class's size, or the value's width where the class's `rule.Hold.narrow` says no rule reads above it. holds.
+
+A formula is preferred to a slot, and a frame address to a constant. A stored slot is a home only where the slot holds the value at every reload: its address never leaves the registers, read on the virtual form as `mirl.machine.lifetime` reads it before allocation (`remade.frames`), and no write of the slot reaches the reload after the store. The contents proof already tracks slots as places, so it proves a reload from a stored slot as it proves one from a spill slot, and no store or slot is added.
 
 Two invariants every home and transition keeps, for constant-time code:
 
@@ -121,7 +123,7 @@ Two invariants every home and transition keeps, for constant-time code:
 |---|---|---|
 | #1054 | `Shape` owned once, linear order and liveness linear | open |
 | #1238 HuffEncode | a call boundary around the rarely taken `vector.reserve` | open |
-| #1238 regex DFA, json scan | a loop boundary at the inner, call-free loop, tried inward when the outer loop's split fails | open |
+| #1238 regex DFA, json scan | a loop boundary at the inner, call-free loop. Two causes are live by reading and neither is measured yet: the outer loop's dropped split is never tried inward, and a split needs a strict preheader and every naming in the loop a plain read | open |
 | #820 | a stored slot home | open |
 | #1077 item 2 | slot naming before the value map | open |
 | #1077 item 3 | a join boundary, and a call boundary letting a parameter keep its arguments' caller-saved register up to the call | open |
@@ -138,9 +140,9 @@ A register target states, for its register file:
 
 - **Locations**, numbered once from masc's file and any memory-backed classes the target supplies (`alloc.location`). Two locations share storage where masc's storage model says they do, so sub-registers, pairs, tuples and scalable registers need no case of their own. holds.
 - **The allowed set**, from the calling convention, never a register masc gives a fixed role (`alloc.allowed`). holds.
-- **Clobbers**, as a call's own row states them. holds. A register a row keeps only in part, as aapcs64 keeps the low 64 bits of v8 to v15, keeps a value across a call only where the value lies in that part (`convention.Kept`).
+- **Clobbers**, as a call's own row states them. A register a row keeps only in part, as aapcs64 keeps the low 64 bits of v8 to v15, is in the clobber set and its kept part is not, so a value lives across a call there only in the kept part (`convention.clobbers`). holds.
 - **Per class**: whether its values may be at a home (`unspilled`), its spill slot's storage, fixed or scaled (`spill.Sizes`), and its moves. holds.
-- **Per class, its extension.** What the target's rules assume of the bits above a narrow value in a register: nothing, zero or sign. A value narrower than its register is stored at its own width only where the class's frame code states a load that gives back that extension. The contents proof holds a narrow reload to the same statement. Until then every integer is stored at its register's width (#1077 item 4).
+- **Per class, its extension.** What the target's rules assume of the bits above a narrow value in a register. Today that is the class row's one bit, `rule.Hold.narrow`: true where no rule reads above the value, so a load of exactly its bits restores it, and false otherwise, as for every integer row, so every integer is stored at its register's width (#1077 item 4). With #1077 the bit becomes a statement of nothing, zero, sign or nan-boxed, and a value narrower than its register is stored at its own width where the class's frame code states a load that gives back that extension. The contents proof holds a narrow reload to the same statement.
 
 The hardest members:
 
@@ -170,6 +172,13 @@ The frame's shape is the convention row's `Prologue` and the frame code, as fram
 - **Placement reads** `Shape`'s dominance, loops and frequency and the frame facts, and changes no block or edge. A point that needs a new block is not taken.
 
 The hardest members are Windows x64, whose unwinder takes code only of a fixed prologue order, pushes first, and Windows arm64, whose epilogues are scopes of their own (frame.md, "The prologue's shape").
+
+## Open forks
+
+- **Block frequency.** No analysis derives one. Loop depth alone puts HuffEncode's rarely taken `vector.reserve` call in the hottest block, so it cannot cost a call boundary. Options: a static estimate in `Shape` (loop depth, an even split at each branch, fault blocks cold), or no frequency and a cost model that compares a store at each write and a reload on the call's own path against the reloads in the loop. Recommended: the static estimate, since the frame's save placement needs it too.
+- **Slot naming before the value map** (#1077 item 2), above.
+- **Who owns `Shape`**: the compile step's per-function work, made after selection and dropped after the frame, or allocation alone, with the frame computing its own.
+- **Save points**: whether the contract keeps a list of save points when the first member places at most one.
 
 ## Outside this layer
 
