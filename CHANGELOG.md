@@ -9,6 +9,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-14
+
+### Added
+
+- The constant `unspecified`, which a plain `store` writes over bytes no read reaches. Legalisation erases the store, and promotion and the split carry nothing past it. A `slot.begin` likewise leaves its slot holding no defined value, so nothing a reused slot held is carried on. mach stores it over a tag before writing a case. mach's self-build takes 3.4% fewer instructions (#1257).
+
+### Changed
+
+- Loop rotation copies a header that loads its bound, and reads the loops and dominator tree once a round rather than once a rotation. A union is taken apart past bytes every member pads, and a member insert writes that padding zero, since a union's padding is not held by its value. LangArena Graph's sized-vector BFS takes 1.5% fewer instructions and DFS 3.7% fewer (#1248).
+- A copy into or out of a physical register moves the bits its value holds, so v4 passes 16- and 32-byte vectors as `xmm` and `ymm` moves rather than whole `zmm` registers (#1251).
+
 ## [0.24.0] - 2026-12-14
 
 masc 0.9.4 or newer is required. A consumer that pins masc itself, as mach does, takes masc 0.9.4 in the same change.
