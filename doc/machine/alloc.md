@@ -38,7 +38,7 @@ Two loops go back, and both are bounded and carry a stated fact forward, never a
 | check | `alloc.check`, `alloc.contents` | input, form, located function | a proof or a refusal | holds |
 | slot sharing | `mirl.machine.addressed`, `frame.share` | located function | `Allocation.shared`, slots renamed | holds |
 
-Slot sharing runs last, after the value map has decided its drops, so two slots merged there can leave a reload whose store goes back to the slot it came from, and nothing removes it (#1077 item 2). The fix puts the slot naming ahead of the drop decision: rewrite without drops, run `addressed` and share the slots on that, then run the value map over the shared naming and drop. That is an open fork (below), since it moves `frame.share` inside allocation, the checker then proves a form whose slots were renamed after the scan, and the constant-time slot marking must keep its order through the move.
+Slot sharing runs last, after the value map has decided its drops, so two slots merged there can leave a reload whose store goes back to the slot it came from, and nothing removes it (#1077 item 2). With #1077 the slot naming moves ahead of the drop decision: the form is rewritten without drops, `addressed` runs and the slots are shared on that, then the value map runs over the shared naming and the drops are made. `frame.share` then runs inside allocation, the checker still proves the result from the moves it holds, never from the plan or the sharing, and the constant-time slot marking keeps its order through the move.
 
 ## Analyses and their owners
 
@@ -48,7 +48,7 @@ Every analysis has one owner, which computes it and drops it, and a stated form 
 |---|---|---|---|---|---|
 | graph, dominance, loops | `mirl.ir.cfg` | `Shape` | blocks and edges of the selected function | constants, plan, live, value, frame save placement | with #1054 |
 | linear order | `Shape` | `Shape` | as above | live, value, scan | with #1054 |
-| block frequency | `Shape` | `Shape` | as above | plan's costs, scan's weights, frame save placement | open fork: nothing derives one today |
+| block frequency | `Shape` | `Shape` | as above | plan's costs, scan's weights, frame save placement | with #1238, none today |
 | effects | `mirl.machine.effects` | compile step | the selected function | live, frame facts | holds |
 | events and touched locations | `live.Known` | allocation | the input function, forms mapped back through their sources | live, value | holds |
 | liveness | `live.round` | allocation round | that round's form | scan, value | holds |
@@ -57,7 +57,7 @@ Every analysis has one owner, which computes it and drops it, and a stated form 
 | checker liveness, contents | `alloc.check`, `alloc.contents` | the checker | the settled form and the located function | the checker alone | holds |
 | scratch liveness | `live.compute` | frame scavenging | the located function | `scavenge.needed` | holds |
 
-`Shape` is made once per machine function right after selection, and lent to every stage of the layer. No stage of the layer adds or removes a block or an edge: pairing moves an instruction within its block, constant sharing moves instructions between existing blocks, allocation inserts instructions in blocks the input has and on edges as the edge's parallel copy, and the frame writes its prologue in the entry and an epilogue before each exit. The steps that do add blocks, the expansion of loops and the lowering of copies, run after the frame. So the shape the selected function has is the one every stage reads, and the first stage that changes edges (layout) computes its own. Today the same dominance and loops are computed separately in `constants`, in `plan.find_splits` and in `live.shape`, within one function's allocation. With #1054 they are `Shape`'s, computed once.
+`Shape` is owned by the compile step's per-function record: made once right after selection, lent to every stage of the layer, and dropped after the frame. No stage of the layer adds or removes a block or an edge: pairing moves an instruction within its block, constant sharing moves instructions between existing blocks, allocation inserts instructions in blocks the input has and on edges as the edge's parallel copy, and the frame writes its prologue in the entry and an epilogue before each exit. The steps that do add blocks, the expansion of loops and the lowering of copies, run after the frame. So the shape the selected function has is the one every stage reads, and the first stage that changes edges (layout) computes its own. Today the same dominance and loops are computed separately in `constants`, in `plan.find_splits` and in `live.shape`, within one function's allocation. With #1054 they are `Shape`'s, computed once.
 
 The graph analyses themselves stay in `mirl.ir.cfg`, which the ir passes share. This layer reads them through their existing interface and changes none of it.
 
@@ -90,7 +90,7 @@ A range is a connected part of a value's live points that the scan places as one
 
 Moving between a register range and home is a **transition**. Entering a register range from home is a reload, or a remade value (below). Leaving one needs nothing when the home is current, and the home is kept current by a store at each write of the value. So a range that only reads the value, as a loop that never writes it, enters by a reload and leaves by nothing. That is what today's loop split relies on, and it is the general rule.
 
-When a round does not settle, the bundles it could not place are cut, not spilled whole. The cut is the cheapest boundary set that frees the points in conflict, costed by block frequency (an open fork, below): a call boundary around a conflicting clobber mark, a loop boundary around the innermost loop holding the conflict, and runs as the last resort. A loop cut that the scan cannot place is tried again at the next loop inward, not dropped for good as `plan.unsplit` does today (with #1238).
+When a round does not settle, the bundles it could not place are cut, not spilled whole. The cut is the cheapest boundary set that frees the points in conflict, costed by block frequency: a call boundary around a conflicting clobber mark, a loop boundary around the innermost loop holding the conflict, and runs as the last resort. A loop cut that the scan cannot place is tried again at the next loop inward, not dropped for good as `plan.unsplit` does today (with #1238).
 
 What may not be cut is stated by the class, never special-cased in the scan:
 
@@ -173,12 +173,15 @@ The frame's shape is the convention row's `Prologue` and the frame code, as fram
 
 The hardest members are Windows x64, whose unwinder takes code only of a fixed prologue order, pushes first, and Windows arm64, whose epilogues are scopes of their own (frame.md, "The prologue's shape").
 
-## Open forks
+## Block frequency
 
-- **Block frequency.** No analysis derives one. Loop depth alone puts HuffEncode's rarely taken `vector.reserve` call in the hottest block, so it cannot cost a call boundary. Options: a static estimate in `Shape` (loop depth, an even split at each branch, fault blocks cold), or no frequency and a cost model that compares a store at each write and a reload on the call's own path against the reloads in the loop. Recommended: the static estimate, since the frame's save placement needs it too.
-- **Slot naming before the value map** (#1077 item 2), above.
-- **Who owns `Shape`**: the compile step's per-function work, made after selection and dropped after the frame, or allocation alone, with the frame computing its own.
-- **Save points**: whether the contract keeps a list of save points when the first member places at most one.
+Block frequency is an estimate per block that `Shape` holds, relative to the entry. It is made from sources, each stating what it knows, so a new source is added without a change to the readers:
+
+- **Static**, the one source today: a block's frequency is its predecessors' shares, each branch splitting its block's frequency evenly among its successors, a loop's header taking its entering frequency times the loop's weight (`live.weight` of one more level), and a block that ends in a fault or a call that does not return cold.
+- **Stated**, later: a block or branch the front end marks, as a `#[cold]` attribute (mach#5391) would, overrides the static share where it states one.
+- **Measured**, later: a profile's counts override both where it has them.
+
+Readers ask only a block's frequency and never which source gave it. with #1238.
 
 ## Outside this layer
 
