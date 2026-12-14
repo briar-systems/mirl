@@ -68,8 +68,8 @@ The graph analyses themselves stay in `mirl.ir.cfg`, which the ir passes share. 
 Each analysis is linear in the function's instructions, blocks and edges, plus the size of what it answers, as a value's live blocks summed over values. A fact that is local to a block is computed per block. Then compile cost depends on how much code there is and not on how it is split into functions (#1054).
 
 - **Linear order.** Each loop's blocks stand together from its header on, every other edge running forward. It is one walk of the loop forest, each loop's blocks placed in reverse postorder within it, linear in the blocks. The sort by depth-long keys it replaced measured 0.01% of mach's self-build.
-- **Liveness.** A round's liveness is the sparse backward solve of `mirl.ir.cfg.flow` over per-block summaries, then one walk that builds intervals. Every round computes it whole. Rounds are what is left of #1054: a function that needs several rounds pays its whole size in each, so a large function of high pressure costs rounds times size. Whether to take fewer rounds or make a round cost what it changed is open under #1054.
-- **Rounds.** The plan only grows, and each round adds at least one decision. The rounds a function took are counted (`Allocation.rounds`), and a member that changes how decisions are added states its effect on that count.
+- **Liveness.** A round's liveness is the sparse backward solve of `mirl.ir.cfg.flow` over per-block summaries, then one walk that builds intervals. Every round computes it whole, so a function that needs several rounds pays its whole size in each. A round that costs only what its new decisions changed is #1105's.
+- **Rounds.** The plan only grows, and each round adds at least one decision. The rounds a function took are counted (`Allocation.rounds`), and a member that changes how decisions are added states its effect on that count. A round decides all it can on its own form. It walks even when it gives halves values of their own, leaving to the next round only the bundles those halves change. It tries each loop split of a value it spills as a trial bundle over the loop's positions, so a split no location takes is dropped with the spill.
 
 ## The allocation model
 
@@ -121,7 +121,7 @@ Two invariants every home and transition keeps, for constant-time code:
 
 | issue | instance of | status |
 |---|---|---|
-| #1054 | `Shape` owned once, linear order and liveness linear | `Shape` and the linear order hold. Rounds times size is open |
+| #1054 | `Shape` owned once, linear order and liveness linear | holds. A round costing only what it changed is #1105 |
 | #1238 HuffEncode | a call boundary around the rarely taken `vector.reserve` | open |
 | #1238 regex DFA, json scan | a loop boundary at the inner, call-free loop. Two causes are live by reading and neither is measured yet: the outer loop's dropped split is never tried inward, and a split needs a strict preheader and every naming in the loop a plain read | open |
 | #820 | a stored slot home | open |
