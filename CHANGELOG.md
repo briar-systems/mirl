@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-14
+
+### Added
+
+- A function may state that its branches stay, `#[branching]` in the text form (`FunctionData.branching`). If-conversion converts nothing in such a function. Calls into it are expanded as usual and their branches stay too, while the function itself is never expanded into a caller, so the statement is never lost. mach's `#[ifconvert("never")]` lowers to it. LangArena Compress::ArithDecode with it on its decode function runs in 29% fewer cycles (#1216).
+
+### Fixed
+
+- A test of a function pointer known to be nil folds, so an inlined `if (f == nil)` guard drops its dead call arm. A call through the null pointer, which is undefined, ends its block in `unreachable`. Selection takes a call through any constant that is not a symbol's address as an indirect call on x86, aarch64 and riscv, rather than refusing it. Release builds that inlined such a guard at a known-nil site were refused at selection on every native target (#1247).
+
 ## [0.23.0] - 2026-12-13
 
 masc 0.9.3 or newer is required. A consumer that pins masc itself, as mach does, must take masc 0.9.3 in the same change. With masc 0.9.2 the allocator trusts `rdi` and `rsi` across a string instruction, and the compiler it builds is wrong.
