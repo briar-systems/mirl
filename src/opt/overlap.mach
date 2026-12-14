@@ -11,21 +11,50 @@
 # together are less than the address space, which the bytes one loop reaches always are. a target whose addresses are
 # not numbers has no such test, and a pass making one first asks that its addresses are (`mirl.target.capability`'s
 # physical addressing). the word must be as wide as an address, so no bit of one is dropped
+#
+# a guard that enters a copy of a loop where its runs share no byte records what it proved (doc/analysis/proofs.md)
+# through this module too: it states each proof as a claim, the runs it tests and the accesses those runs cover, tests
+# every claim's runs (`test`) and, once its blocks are final, records each claim as a proof and puts the accesses on its
+# sides (`prove`). both read the one record, so the test and the claim cannot drift apart. `prove` holds the writer to
+# coverage: a claim is recorded only where the runs of one of its sides read nothing that changes over the trips of the
+# loops around the guard, so what the guard tests on one trip holds against the other side's runs of every trip
 
 use mirl.build.builder;
+use mirl.ir.body;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.function;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
 use mirl.ir.instruction.Request;
+use mirl.ir.metadata;
+use mirl.ir.metadata.Metadata;
+use mirl.ir.module.Module;
 use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Row;
 use mirl.ir.opcode.table;
 use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
 use mirl.legal.emit;
 use mirl.legal.emit.Site;
 use mirl.pass.refusal;
 
+use std.allocator;
 use std.collections.slice.Slice;
+use std.collections.vector;
 use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
 use std.types.result.res;
+use std.types.size.usize;
 
 # a number of `bits` wrapped to that width
 fun wrapped(x: u64, bits: u32) u64 {
@@ -92,4 +121,175 @@ pub fun meets(st: *Site, word: Type, a: Value, a_end: Value, b: Value, b_end: Va
 # `bytes` less one, the case `past` tests for, decided for numbers known before the loop runs
 pub fun past_known(apart: u64, bytes: u64, bits: u32) bool {
     ret wrapped(apart - 1, bits) < wrapped(bytes - 1, bits);
+}
+
+# a run of bytes a guard tests: its first byte and the byte past its last, numbers of the word type formed in the guard
+pub rec Run {
+    start: Value;
+    end:   Value;
+}
+
+# one proof a guard states: every access of `first` shares no byte with every access of `second`, since the runs of
+# `firsts` cover every byte the first touch, and those of `seconds` every byte the second touch, on every trip of the
+# loops between the guard and the accesses, and the guard tests each run of one against each run of the other
+pub rec Claim {
+    firsts:  Slice[Run];
+    seconds: Slice[Run];
+    first:   Slice[Instruction];
+    second:  Slice[Instruction];
+}
+
+# whether any run of any claim's first side shares a byte with a run of its second, the condition a guard enters the
+# copy it leaves as it was on
+# ---
+# st:     the site, at the guard
+# word:   the word type
+# claims: the claims, at least one with a run on each side
+# ret:    the condition, true where two runs share a byte
+pub fun test(st: *Site, word: Type, claims: Slice[Claim]) res[Value, refusal.Error] {
+    var met: Value = 0;
+    var any: bool  = false;
+    var c:   usize = 0;
+    for (c < claims.size) {
+        var a: usize = 0;
+        for (a < claims.data[c].firsts.size) {
+            val x: Run   = claims.data[c].firsts.data[a];
+            var b: usize = 0;
+            for (b < claims.data[c].seconds.size) {
+                val y:         Run                       = claims.data[c].seconds.data[b];
+                val res_meets: res[Value, refusal.Error] = meets(st, word, x.start, x.end, y.start, y.end);
+                if (sel res_meets.err) { ret res_meets; }
+                if (any)               { met = emit.binary(st, table.OR, met, res_meets.ok); }
+                or                     { met = res_meets.ok; }
+                any = true;
+                b   = b + 1;
+            }
+            a = a + 1;
+        }
+        c = c + 1;
+    }
+    if (!any) { ret res[Value, refusal.Error].err{refusal.Error.reason{"a guard tests no two runs"}}; }
+    ret res[Value, refusal.Error].ok{met};
+}
+
+# where a guard stands, which `prove` reads to hold the writer to coverage
+# ---
+# l:      the loops, as they were before the writer added the guard's blocks
+# around: the innermost of them that holds the guard, none where none does
+# guard:  the block the guard's runs are formed in, which they read nothing of but its own pure operations, its loads
+#         and what stands outside it
+# entry:  the block the guard's taken edge enters, the proof's entry
+pub rec Stand {
+    l:      *Loops;
+    around: opt[u32];
+    guard:  Block;
+    entry:  Block;
+}
+
+# where a guard stands (`Stand`)
+# ---
+# l:      the loops, as they were before the writer added the guard's blocks
+# around: the innermost of them that holds the guard, none where none does
+# guard:  the block the guard's runs are formed in
+# entry:  the block the guard's taken edge enters
+pub fun stand(l: *Loops, around: opt[u32], guard: Block, entry: Block) Stand {
+    ret Stand{l: l, around: around, guard: guard, entry: entry};
+}
+
+# the outermost loop holding loop `n`, itself where none does
+fun outermost(l: *Loops, n: u32) u32 {
+    var at: u32 = n;
+    for (loops.loop(l, at).parent != graph.NONE) { at = loops.loop(l, at).parent; }
+    ret at;
+}
+
+# whether value `v`, read by a run of a guard standing at `s`, is one value on every trip of loop `out`: a constant, a
+# value standing outside it, or a pure operation of the guard on such values. a load of the guard may read another
+# value on each trip, so it counts as standing where the guard does, which is inside `out`
+fun steady(b: *Body, s: *Stand, out: u32, v: Value, depth: u32) bool {
+    if (depth > 64) { ret false; }
+    val def: Def = b.values.data[v].def;
+    if (sel def.constant)  { ret true; }
+    if (sel def.parameter) { ret !held(s, out, def.parameter.block); }
+    if (!(sel def.result)) { ret false; }
+    val d: *InstructionData = ?b.instructions.data[def.result.instruction];
+    if (!(sel d.place.placed)) { ret false; }
+    val at: Block = d.place.placed;
+    if (at != s.guard) { ret !held(s, out, at); }
+    val opt_row: opt[*Row] = table.at(d.opcode);
+    if (sel opt_row.none)                                          { ret false; }
+    if (opt_row.some.effects.reads || opt_row.some.effects.writes) { ret false; }
+    var o: usize = 0;
+    for (o < d.operands.len) {
+        if (!steady(b, s, out, d.operands.data[o], depth + 1)) { ret false; }
+        o = o + 1;
+    }
+    ret true;
+}
+
+# whether loop `out` holds block `k`, which a block the loops do not know, one the writer added, is held to be
+fun held(s: *Stand, out: u32, k: Block) bool {
+    if (!loops.known(s.l, k)) { ret true; }
+    ret loops.contains(s.l, out, k);
+}
+
+# whether every run of a side reads only values one on every trip of loop `out`
+fun steady_side(b: *Body, s: *Stand, out: u32, runs: Slice[Run]) bool {
+    var r: usize = 0;
+    for (r < runs.size) {
+        if (!steady(b, s, out, runs.data[r].start, 0) || !steady(b, s, out, runs.data[r].end, 0)) { ret false; }
+        r = r + 1;
+    }
+    ret true;
+}
+
+# whether a claim covers every trip of every loop around its guard: none holds the guard, or the runs of one side are
+# one run on every trip of the outermost that does, so the test of any one trip holds that side apart from the other
+# side's runs of each trip
+fun covers(b: *Body, s: *Stand, c: *Claim) bool {
+    if (sel s.around.none) { ret true; }
+    val out: u32 = outermost(s.l, s.around.some);
+    ret steady_side(b, s, out, c.firsts) || steady_side(b, s, out, c.seconds);
+}
+
+# put the accesses of a slice on side `side` of proof `p`
+fun tag_side(m: *Module, f: Function, b: *Body, p: u32, side: u32, accesses: Slice[Instruction]) err[refusal.Error] {
+    var i: usize = 0;
+    for (i < accesses.size) {
+        var md: Metadata = b.instructions.data[accesses.data[i]].metadata;
+        md.proved = md.proved | metadata.side_bit(p, side);
+        val err_set: err[refusal.Error] = refusal.edit(body.set_metadata(m, f, accesses.data[i], md));
+        if (sel err_set.err) { ret err_set; }
+        i = i + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# record each claim a guard tested (`test`) as a proof entered at its entry, and put its accesses on the proof's sides,
+# once the guard's blocks are final. a claim that does not cover every trip of the loops around the guard, or that
+# finds the body's table full, is recorded as nothing, which leaves its accesses held apart by nothing, as is sound
+# ---
+# m:      the module
+# f:      the function
+# s:      where the guard stands
+# claims: the claims it tested
+# ret:    how many it recorded, or why the body refused an edit
+pub fun prove(m: *Module, f: Function, s: *Stand, claims: Slice[Claim]) res[u32, refusal.Error] {
+    val b:    *Body = ?m.functions.data[f].body;
+    var made: u32   = 0;
+    var c:    usize = 0;
+    for (c < claims.size) {
+        if (b.proofs.len::u32 < function.MOST_PROOFS && covers(b, s, ?claims.data[c])) {
+            val p:          u32                         = b.proofs.len::u32;
+            val res_pushed: res[usize, allocator.Error] = vector.push[function.Proof](?b.proofs, function.Proof{entry: s.entry});
+            if (sel res_pushed.err) { ret res[u32, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+            val err_first: err[refusal.Error] = tag_side(m, f, b, p, 0, claims.data[c].first);
+            if (sel err_first.err) { ret res[u32, refusal.Error].err{err_first.err}; }
+            val err_second: err[refusal.Error] = tag_side(m, f, b, p, 1, claims.data[c].second);
+            if (sel err_second.err) { ret res[u32, refusal.Error].err{err_second.err}; }
+            made = made + 1;
+        }
+        c = c + 1;
+    }
+    ret res[u32, refusal.Error].ok{made};
 }
