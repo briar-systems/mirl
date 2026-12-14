@@ -1,0 +1,262 @@
+# cold code: the blocks of a machine function that run rarely, read from the faults they end in and the calls they
+# make of functions their declarations state cold (`FunctionData.cold`)
+#
+# a block is a source when it ends in a fault, which control never comes back from, or holds a call or a tail call of
+# a cold function. a block is cold when it is a source, when it has successors and every one is cold, so every path
+# from it reaches a source, or when it has predecessors and every one is cold, so only cold code reaches it. the cold
+# blocks are the least set those rules close over, so a loop is cold only where a rule makes it so from outside it,
+# and a loop no source leaves stays hot. the entry is never colder than its function: where the rules make it cold,
+# every path through the function is, so no part of it is colder than another and no block is marked.
+#
+# a call is named by its own operand, a symbol or an address through one, or where the call goes through a register by
+# the instruction just before it whose relocation transfers control to the symbol it names, as risc-v's auipc of a
+# call's pair. the facts read only the module's declarations and the function's code, the selected form as much as
+# the laid out one, so layout (`mirl.machine.layout.order`) and the allocation's block frequency read the one rule.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mink.model.reloc;
+
+use masc.core.effect;
+use masc.core.query;
+
+use mirl.base.slice;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.graph.Graph;
+use mirl.ir.id;
+use mirl.ir.module.Module;
+use mirl.machine.function;
+use mirl.machine.function.Function;
+use mirl.machine.instruction;
+use mirl.machine.instruction.InstructionData;
+use mirl.machine.instruction.Undecided;
+use mirl.machine.operand;
+use mirl.machine.operand.Block;
+use mirl.machine.operand.Instruction;
+use mirl.machine.operand.Operand;
+
+# why the cold blocks were not found
+# ---
+# alloc:     the allocator refused storage
+# undecided: an instruction whose control turns on an operand that names no register
+pub tag Error: u8 {
+    alloc:     allocator.Error;
+    undecided: Undecided;
+}
+
+# the control of instruction `i` of `f`, or why it is undecided
+fun control_of(f: *Function, i: Instruction) res[effect.Control, Undecided] {
+    val got: query.Answer[effect.Control] = instruction.transfer(function.file(f), function.data(f, i));
+    if (sel got.undecided) { ret res[effect.Control, Undecided].err{Undecided{instruction: i, why: got.undecided}}; }
+    ret res[effect.Control, Undecided].ok{got.decided};
+}
+
+# whether instruction `i` of `f` ends in a fault, which control never comes back from
+pub fun faults(f: *Function, i: Instruction) res[bool, Undecided] {
+    val res_control: res[effect.Control, Undecided] = control_of(f, i);
+    if (sel res_control.err) { ret res[bool, Undecided].err{res_control.err}; }
+    ret res[bool, Undecided].ok{res_control.ok.transfer == effect.FAULT && !res_control.ok.conditional};
+}
+
+# whether instruction `i` of `f` leaves for a function: a call, or a jump whose target is no block, a tail call
+fun leaves(f: *Function, i: Instruction) res[bool, Undecided] {
+    val res_control: res[effect.Control, Undecided] = control_of(f, i);
+    if (sel res_control.err) { ret res[bool, Undecided].err{res_control.err}; }
+    val c: effect.Control = res_control.ok;
+    if (c.transfer == effect.CALL) { ret res[bool, Undecided].ok{true}; }
+    if (c.transfer != effect.JUMP) { ret res[bool, Undecided].ok{false}; }
+    val d: *InstructionData = function.data(f, i);
+    if (c.operand::usize < d.operands.size) {
+        val target: Operand = d.operands.data[c.operand];
+        if (sel target.block) { ret res[bool, Undecided].ok{false}; }
+    }
+    ret res[bool, Undecided].ok{true};
+}
+
+# whether operand `o` names a cold function of `m`, and whether the relocation it names it by transfers control there
+# ---
+# named:     it names a cold function
+# transfers: its relocation transfers control to the function
+rec Named {
+    named:     bool;
+    transfers: bool;
+}
+
+fun named(m: *Module, o: Operand) Named {
+    var s: opt[id.Symbol] = opt[id.Symbol].none{};
+    var t: bool           = false;
+    if (sel o.symbol) {
+        s = opt[id.Symbol].some{o.symbol.symbol};
+        t = (o.symbol.kind.caps & reloc.TRANSFERS) != 0;
+    }
+    or (sel o.address) {
+        val opt_sym: opt[operand.Symbol] = o.address.symbol;
+        if (sel opt_sym.some) {
+            s = opt[id.Symbol].some{opt_sym.some.symbol};
+            t = (opt_sym.some.kind.caps & reloc.TRANSFERS) != 0;
+        }
+    }
+    if (sel s.none)             { ret Named{}; }
+    if (!(sel s.some.function)) { ret Named{}; }
+    ret Named{named: m.functions.data[s.some.function].data.cold, transfers: t};
+}
+
+# what the operands of `d` name of a cold function of `m`, the first operand naming one
+fun names(m: *Module, d: *InstructionData) Named {
+    var k: usize = 0;
+    for (k < d.operands.size) {
+        val n: Named = named(m, d.operands.data[k]);
+        if (n.named) { ret n; }
+        k = k + 1;
+    }
+    ret Named{};
+}
+
+# whether block `b` of `f` holds a call or a tail call of a function `m` declares cold
+# ---
+# m:   the module, whose declarations name each function's facts
+# f:   the function, unchanged
+# b:   the block
+# ret: whether it does, or the instruction whose control is undecided
+pub fun calls_cold(m: *Module, f: *Function, b: Block) res[bool, Undecided] {
+    val list: Slice[Instruction] = function.instructions(f, b);
+    var k:    usize              = 0;
+    for (k < list.size) {
+        val n: Named = names(m, function.data(f, list.data[k]));
+        if (n.named) {
+            val res_leaves: res[bool, Undecided] = leaves(f, list.data[k]);
+            if (sel res_leaves.err) { ret res_leaves; }
+            if (res_leaves.ok)      { ret res_leaves; }
+            if (n.transfers && k + 1 < list.size) {
+                val res_next: res[bool, Undecided] = leaves(f, list.data[k + 1]);
+                if (sel res_next.err) { ret res_next; }
+                if (res_next.ok)      { ret res_next; }
+            }
+        }
+        k = k + 1;
+    }
+    ret res[bool, Undecided].ok{false};
+}
+
+# whether block `b` of `f` is a source of cold: it ends in a fault, or it holds a call of a cold function
+pub fun source(m: *Module, f: *Function, b: Block) res[bool, Undecided] {
+    val list: Slice[Instruction] = function.instructions(f, b);
+    if (list.size > 0) {
+        val res_faults: res[bool, Undecided] = faults(f, list.data[list.size - 1]);
+        if (sel res_faults.err) { ret res_faults; }
+        if (res_faults.ok)      { ret res_faults; }
+    }
+    ret calls_cold(m, f, b);
+}
+
+# whether every block of `list` is marked in `marks`, false for an empty list
+fun all_marked(list: Slice[u32], marks: *vector.Vector[bool]) bool {
+    if (list.size == 0) { ret false; }
+    var e: usize = 0;
+    for (e < list.size) {
+        if (!marks.data[list.data[e]]) { ret false; }
+        e = e + 1;
+    }
+    ret true;
+}
+
+# whether block `n` of `g` is cold by the rules, its successors or its predecessors all cold
+fun follows(g: *Graph, n: u32, marks: *vector.Vector[bool]) bool {
+    ret all_marked(graph.successors(g, n), marks) || all_marked(graph.predecessors(g, n), marks);
+}
+
+# close the marks over the rules: mark each block whose successors or predecessors are all marked, and clear every
+# mark where the entry ends up marked
+# ---
+# a:     the allocator the walk's own storage takes
+# g:     the function's graph, its nodes the blocks of `marks`
+# marks: per block, whether it is a source, left whether it is cold
+pub fun close(a: *allocator.Allocator, g: *Graph, marks: *vector.Vector[bool]) err[allocator.Error] {
+    var work: vector.Vector[u32] = vector.init[u32](a);
+    fin { vector.dnit[u32](?work); }
+    var n: u32 = 0;
+    for (n::usize < marks.len) {
+        if (marks.data[n]) {
+            val err_queued: err[allocator.Error] = queue(g, n, marks, ?work);
+            if (sel err_queued.err) { ret err_queued; }
+        }
+        n = n + 1;
+    }
+    for (work.len > 0) {
+        val at: u32 = work.data[work.len - 1];
+        work.len = work.len - 1;
+        if (!marks.data[at] && follows(g, at, marks)) {
+            marks.data[at] = true;
+            val err_queued: err[allocator.Error] = queue(g, at, marks, ?work);
+            if (sel err_queued.err) { ret err_queued; }
+        }
+    }
+    if (marks.len == 0 || !marks.data[graph.entry(g)]) { ret err[allocator.Error].ok{}; }
+    var c: usize = 0;
+    for (c < marks.len) {
+        marks.data[c] = false;
+        c             = c + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# queue the unmarked neighbours of block `n`, whose rules its mark may now meet
+fun queue(g: *Graph, n: u32, marks: *vector.Vector[bool], work: *vector.Vector[u32]) err[allocator.Error] {
+    val lists: [2]Slice[u32] = [2]Slice[u32]{graph.successors(g, n), graph.predecessors(g, n)};
+    var l:     usize         = 0;
+    for (l < 2) {
+        var e: usize = 0;
+        for (e < lists[l].size) {
+            val s: u32 = lists[l].data[e];
+            if (!marks.data[s]) {
+                val res_pushed: res[usize, allocator.Error] = vector.push[u32](work, s);
+                if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+            }
+            e = e + 1;
+        }
+        l = l + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the cold blocks of a function
+# ---
+# a:   the allocator the result takes
+# m:   the module, whose declarations name each function's facts
+# f:   the function, unchanged
+# g:   its graph, one node per block of `f`, a block no edge names standing alone
+# ret: per block, whether it is cold, or why it was not found
+pub fun blocks(a: *allocator.Allocator, m: *Module, f: *Function, g: *Graph) res[vector.Vector[bool], Error] {
+    var marks:     vector.Vector[bool]  = vector.init[bool](a);
+    val err_sized: err[allocator.Error] = slice.fill[bool](?marks, f.blocks.len, false);
+    if (sel err_sized.err) {
+        vector.dnit[bool](?marks);
+        ret res[vector.Vector[bool], Error].err{Error.alloc{err_sized.err}};
+    }
+    var b: u32 = 0;
+    for (b::usize < f.blocks.len) {
+        val res_source: res[bool, Undecided] = source(m, f, b);
+        if (sel res_source.err) {
+            vector.dnit[bool](?marks);
+            ret res[vector.Vector[bool], Error].err{Error.undecided{res_source.err}};
+        }
+        marks.data[b] = res_source.ok;
+        b             = b + 1;
+    }
+    val err_closed: err[allocator.Error] = close(a, g, ?marks);
+    if (sel err_closed.err) {
+        vector.dnit[bool](?marks);
+        ret res[vector.Vector[bool], Error].err{Error.alloc{err_closed.err}};
+    }
+    ret res[vector.Vector[bool], Error].ok{marks};
+}
