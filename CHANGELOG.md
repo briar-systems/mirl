@@ -9,6 +9,21 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-14
+
+### Added
+
+- Cold functions. `#[cold]` on a function or declaration marks it unlikely to run. Layout places a block that calls one, and every block only cold blocks reach or leave to, after the hot code, the inliner keeps a call to it unless it states `always`, and an object holds cold functions after the hot ones (mach#5391).
+- The `lanes` pass copies a counted loop that reaches a stack slot at an offset its stepping parameter moves, as `h[i % 8]`, until each offset is a constant, so the slot is split and promoted. SHA-256 compression takes half the time (#1260).
+- `doc/machine/alloc.md`, the contract of the allocation and frame layer (#1054).
+
+### Changed
+
+- The inliner joins a loop-free callee's expansion into its caller's block, so a result tested in a loop is tested in place (#1262).
+- If-conversion sinks a store both arms make last to one address into their join, then converts the branch. LangArena GameOfLife's branch misses fall from 6.9M to 0.68M (#1261).
+- Each function's shape (graph, dominance, loops, linear order) is computed once after selection and read by every later stage, and the allocator's claim check and range meet are no longer quadratic (#1054).
+- The per-loop work of carry, region marking, region copying, unroll, jam and the induction analysis is linear in the loop, not in the function. On a function of 3,200 loop nests the optimiser takes 6.5 times fewer instructions (#1269).
+
 ## [0.24.1] - 2026-12-14
 
 ### Added
