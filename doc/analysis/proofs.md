@@ -27,9 +27,11 @@ Readers trust every side they see. No reader checks a back edge, a loop or a pat
 
 ## The writer's obligations
 
-A pass that guards (jam, the loop overlap check of #1169's follow-up, a future one) writes a proof through one helper in `mirl.opt.overlap`, which builds the test and records the proof together, so the test and the claim cannot drift apart. with #1169's writers.
+A pass that guards (jam, the loop overlap check of #1272, a future one) writes a proof through `mirl.opt.overlap`. It states each proof as a `Claim`: the runs of bytes on each side, as numbers its guard forms, and the accesses those runs cover. `overlap.test` builds the guard's condition from every claim's runs, and `overlap.prove` records each claim as a proof and puts its accesses on the proof's sides. Both read the one record, so the test and the claim cannot drift apart. holds, with jam as the first writer.
 
 1. **Coverage.** A writer puts a side on an access only where the guard's runs cover every byte that access touches **on every trip of every loop that holds both the proof's entry and the access**. A guard inside an outer loop proves only that trip's runs unless its runs cover every outer trip. So the writer either hoists the guard to the outermost loop where its runs are invariant, or computes runs over every trip of the loops around the entry, as jam does for the outer loop it fuses. A guard that can do neither emits no sides. This is what lets readers trust a side without knowing about back edges.
+
+   The loops that hold the entry but not the guard, as the loop a guard enters, are covered by the runs themselves: the guard forms them once before the loop runs, over every trip of it. For the loops that hold the guard as well, `overlap.prove` checks the claim and records it only where **the runs of one side are the same on every trip of the outermost loop that holds the guard**. A run is the same on every trip where every value it is formed from is a constant, or stands outside that loop, or is a pure operation of the guard on such values. A load the guard makes counts as standing inside it. Then the guard's test on any trip holds that side's one run apart from the other side's run of that trip, and an access of the other side on another trip stood in that trip's run, which that trip's guard tested against the same run. So the claim covers every pair of trips. This is the invariant half of the rule applied to one side, and it is what holds matrix_lu's fused product: its stored row changes with each outer row, and the arrays it is tested against are whole globals. holds.
 2. **Completeness of a pair.** Two accesses are held apart only by a proof they stand on opposite sides of. A writer that wants a store held apart from a load tags both.
 3. **Entry.** The entry is the block the guard's taken edge enters, and the fast copy is reached only through it. The writer adds the proof only once its blocks are final, after any `body.rewind` that could reuse a block id.
 4. **Room.** A body holds at most 32 proofs. A writer that finds no room emits none and leaves the guard's copy unproven, which is sound.
@@ -46,6 +48,7 @@ A pass that guards (jam, the loop overlap check of #1169's follow-up, a future o
 | making a new access (builder) | none. A pass never invents a side | holds |
 | widening, splitting or merging accesses into a new one (vectoriser wide accesses, legalisation merges) | the new access stands on no side, unless its pass proves every byte it touches lies in the runs its sources stood in, and then it may give it their common sides | holds as none: builder-made accesses carry none |
 | erasing the entry block | the proof holds nowhere, as above. Its slot in the table stays until the body is dropped | holds |
+| taking the entry block back (`body.rewind`) | the proof's entry becomes none, since a block made after the rewind may take the id | holds |
 
 ## The verifier
 
@@ -53,7 +56,11 @@ A side must sit on an instruction whose row states a memory access, and must nam
 
 ## Text form
 
-Proofs print in the IR text, so tests can state them: a `#[proofs(...)]` decorator on the function names each proof's entry block, and a `#[sides(...)]` decorator on an access lists its sides. with #1169.
+Proofs print in the IR text, so tests can state them. holds.
+
+- `#[proofs(fast, _, ...)]` on a function names each proof's entry block, in the table's order. `_` stands for a proof that holds nowhere, its entry erased or taken back. The list is read once the body's blocks are made, since it names blocks the body defines after it.
+- `#[sides(a0, b2)]` on an access lists its sides: `a` for a proof's first side and `b` for its second, then the proof's place in the table.
+- The verifier refuses a proof entered at the function's entry block, which no guard's edge enters, or at a block the body does not hold, and a side of a proof the table does not hold. The text comparison reads both, so a round trip through `mirl fmt` keeps them.
 
 ## A second way to name a side
 
