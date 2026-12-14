@@ -9,6 +9,18 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-14
+
+masc 0.9.4 or newer is required. A consumer that pins masc itself, as mach does, takes masc 0.9.4 in the same change.
+
+### Added
+
+- x86-64 AVX-512, first slice. Under AVX-512BW, a 512-bit vector unit holds vectors of 4 to 64 bytes in `zmm` registers and states every operation AVX2's unit states, through EVEX rows over 64 bytes. EVEX rows can use all 32 vector registers, while VEX rows keep to the first 16. mach's own convention passes a `zmm` run first under AVX-512BW. AVX-512F alone states no 512-bit unit, so vectors there compute on AVX2's unit. Code for x86-64, v2 and v3 is byte-identical to 0.23. Nothing in this release has run on AVX-512 hardware, since encodings are checked against masc's tables and by disassembly. What remains is recorded on #1207.
+
+### Fixed
+
+- v4 no longer refuses a function holding 36 live 16-byte vectors (#959).
+
 ## [0.23.1] - 2026-12-14
 
 ### Added
