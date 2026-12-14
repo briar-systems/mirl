@@ -10,12 +10,12 @@ A machine function goes through the layer once, in this order, as the `allocate`
 
 | stage | module | reads | writes | status |
 |---|---|---|---|---|
-| shape | `mirl.machine.shape` | the selected function's blocks and edges | `Shape`: graph, dominance, loops, linear order, block frequency | with #1054 |
+| shape | `mirl.machine.shape` | the selected function's blocks and edges | `Shape`: graph, dominance, loops, linear order, loop depths, block frequency | holds, block frequency with #1238 |
 | pairing, timing | `mirl.machine.pair`, `mirl.machine.timing` | function | function, pairs joined within a block | holds |
-| constant sharing | `mirl.machine.constants` | function, `Shape` | function, constants shared and hoisted | holds, reads its own dominance until #1054 |
+| constant sharing | `mirl.machine.constants` | function, `Shape` | function, constants shared and hoisted | holds |
 | frame facts | `frame.scan.facts`, `lay.keeps_pointer`, `lay.keeps_base` | function, effects, request | `Facts`, and whether the frame pointer and base register are withheld | holds |
 | allowed set | `allowed.of_build`, `allowed.unset` | build, convention, `Facts` answers | `Allowed`, the entry's unset locations | holds |
-| allocation | `alloc.allocate`, then `mirl.machine.addressed` and `frame.share` | function, `Shape`, effects, `Allowed`, clobbers, `Sizes` | `Allocation`: located function, spill slots, shared slots, used locations, origins | holds, reading `Shape` with #1054 |
+| allocation | `alloc.allocate`, then `mirl.machine.addressed` and `frame.share` | function, `Shape`, effects, `Allowed`, clobbers, `Sizes` | `Allocation`: located function, spill slots, shared slots, used locations, origins | holds |
 | frame | `frame.lay`, `frame.scavenge`, `frame.finish` | `Allocation`, `Facts`, `Shape`, frame code | `Framed`: prologue, epilogues, call frame rules | holds, reading `Shape` with #748 |
 
 What follows the frame (zeroing, cleaning, copy lowering, configuration, layout) is outside the layer and computes its own facts over the forms it changes.
@@ -31,7 +31,7 @@ Two loops go back, and both are bounded and carry a stated fact forward, never a
 |---|---|---|---|---|
 | plan | `alloc.plan` | input function, `Shape` | `Plan`: each value's ranges and their places, decisions only added | holds as modes, halves and loop splits, as ranges with #1238 |
 | form | `alloc.spill` | input, `Plan`, `Sizes` | the round's virtual form, with reloads, stores, remade values and copies inserted, each instruction's source | holds |
-| liveness | `alloc.live` | form, effects, clobbers, `Shape` | `Live`: intervals, uses, holds, clobber marks | holds, reading `Shape` with #1054 |
+| liveness | `alloc.live` | form, effects, clobbers, `Shape` | `Live`: intervals, uses, holds, clobber marks | holds |
 | scan | `alloc.scan` | form, `Live`, `Allowed` | `scan.Result`: a location per bundle, or what to add to the plan | holds |
 | value map | `alloc.value` | form, assignment | which copies, stores and reloads to drop | holds |
 | rewrite | `alloc.rewrite` | form, assignment, drops | the located function | holds |
@@ -42,12 +42,12 @@ Slot sharing runs last, after the value map has decided its drops, so two slots 
 
 ## Analyses and their owners
 
-Every analysis has one owner, which computes it and drops it, and a stated form it is valid for. A reader borrows it and never changes it. Today allocation reads only its own copies of these, so every row naming `Shape` is the contract with #1054.
+Every analysis has one owner, which computes it and drops it, and a stated form it is valid for. A reader borrows it and never changes it.
 
 | analysis | computed by | owner | valid for | readers | status |
 |---|---|---|---|---|---|
-| graph, dominance, loops | `mirl.ir.cfg` | `Shape` | blocks and edges of the selected function | constants, plan, live, value, frame save placement | with #1054 |
-| linear order | `Shape` | `Shape` | as above | live, value, scan | with #1054 |
+| graph, dominance, loops | `mirl.ir.cfg` | `Shape` | blocks and edges of the selected function | constants, plan, live, value, frame save placement | holds, frame save placement with #748 |
+| linear order, loop depths | `Shape` | `Shape` | as above | live, value, scan | holds |
 | block frequency | `Shape` | `Shape` | as above | plan's costs, scan's weights, frame save placement | with #1238, none today |
 | effects | `mirl.machine.effects` | compile step | the selected function | live, frame facts | holds |
 | events and touched locations | `live.Known` | allocation | the input function, forms mapped back through their sources | live, value | holds |
@@ -57,7 +57,7 @@ Every analysis has one owner, which computes it and drops it, and a stated form 
 | checker liveness, contents | `alloc.check`, `alloc.contents` | the checker | the settled form and the located function | the checker alone | holds |
 | scratch liveness | `live.compute` | frame scavenging | the located function | `scavenge.needed` | holds |
 
-`Shape` is owned by the compile step's per-function record: made once right after selection, lent to every stage of the layer, and dropped after the frame. No stage of the layer adds or removes a block or an edge: pairing moves an instruction within its block, constant sharing moves instructions between existing blocks, allocation inserts instructions in blocks the input has and on edges as the edge's parallel copy, and the frame writes its prologue in the entry and an epilogue before each exit. The steps that do add blocks, the expansion of loops and the lowering of copies, run after the frame. So the shape the selected function has is the one every stage reads, and the first stage that changes edges (layout) computes its own. Today the same dominance and loops are computed separately in `constants`, in `plan.find_splits` and in `live.shape`, within one function's allocation. With #1054 they are `Shape`'s, computed once.
+`Shape` is owned by the compile step's per-function record: made once right after selection, lent to every stage of the layer, and dropped after the frame. No stage of the layer adds or removes a block or an edge: pairing moves an instruction within its block, constant sharing moves instructions between existing blocks, allocation inserts instructions in blocks the input has and on edges as the edge's parallel copy, and the frame writes its prologue in the entry and an epilogue before each exit. The steps that do add blocks, the expansion of loops and the lowering of copies, run after the frame. So the shape the selected function has is the one every stage reads, and the first stage that changes edges (layout) computes its own. The checker and the liveness of the located function (`live.compute`, read by cleaning, configuration, copy lowering and frame scavenging) make a shape of their own from the function they are given.
 
 The graph analyses themselves stay in `mirl.ir.cfg`, which the ir passes share. This layer reads them through their existing interface and changes none of it.
 
@@ -67,8 +67,8 @@ The graph analyses themselves stay in `mirl.ir.cfg`, which the ir passes share. 
 
 Each analysis is linear in the function's instructions, blocks and edges, plus the size of what it answers, as a value's live blocks summed over values. A fact that is local to a block is computed per block. Then compile cost depends on how much code there is and not on how it is split into functions (#1054).
 
-- **Linear order.** Each loop's blocks stand together from its header on, every other edge running forward. Today `live.nest` sorts the blocks by a key of their enclosing headers' ranks, as long as the block's loop depth, so by reading the code the order costs blocks times depth times a logarithm. That is the bound, not yet a measured share of #1054's remainder. With #1054 it is one walk of the loop forest, each loop's blocks placed in reverse postorder within it, linear in the blocks.
-- **Liveness.** A round's liveness is the sparse backward solve of `mirl.ir.cfg.flow` over per-block summaries, then one walk that builds intervals. With #1054 a round reuses the summary of every block whose instructions it left as the round before had them, since a round's new decisions insert into the blocks the changed values live in and no others.
+- **Linear order.** Each loop's blocks stand together from its header on, every other edge running forward. It is one walk of the loop forest, each loop's blocks placed in reverse postorder within it, linear in the blocks. The sort by depth-long keys it replaced measured 0.01% of mach's self-build.
+- **Liveness.** A round's liveness is the sparse backward solve of `mirl.ir.cfg.flow` over per-block summaries, then one walk that builds intervals. Every round computes it whole. Rounds are what is left of #1054: a function that needs several rounds pays its whole size in each, so a large function of high pressure costs rounds times size. Whether to take fewer rounds or make a round cost what it changed is open under #1054.
 - **Rounds.** The plan only grows, and each round adds at least one decision. The rounds a function took are counted (`Allocation.rounds`), and a member that changes how decisions are added states its effect on that count.
 
 ## The allocation model
@@ -121,7 +121,7 @@ Two invariants every home and transition keeps, for constant-time code:
 
 | issue | instance of | status |
 |---|---|---|
-| #1054 | `Shape` owned once, linear order and liveness linear | open |
+| #1054 | `Shape` owned once, linear order and liveness linear | `Shape` and the linear order hold. Rounds times size is open |
 | #1238 HuffEncode | a call boundary around the rarely taken `vector.reserve` | open |
 | #1238 regex DFA, json scan | a loop boundary at the inner, call-free loop. Two causes are live by reading and neither is measured yet: the outer loop's dropped split is never tried inward, and a split needs a strict preheader and every naming in the loop a plain read | open |
 | #820 | a stored slot home | open |
