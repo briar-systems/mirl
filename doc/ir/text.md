@@ -335,6 +335,11 @@ decorators
                             call is expanded into it or of it (see ir.md 6.8)
   #[branching]              a function's branches are never if-converted, and
                             no call of it is expanded (see ir.md 6.8)
+  #[cold]                   a call of a function is rare: its callers' blocks
+                            that lead only to it are laid out last, its code
+                            follows the module's other functions, and no call
+                            of it is expanded unless it states `always`, on a
+                            definition or a declaration (see ir.md 6.8)
   #[available]              a function's body is a copy of the one
                             definition another module holds, read by the
                             inliner alone and dropped before any later pass
