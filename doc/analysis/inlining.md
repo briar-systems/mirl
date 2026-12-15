@@ -60,7 +60,7 @@ callee's code was itself inlined through re-rooted under it.
 
 a call hands its result over once, and so does its copy. where every return of the callee hands back whole the
 slot it built its result in and the call's one result is stored whole into memory the callee cannot name, the
-judgement the abi legalisation builds a result returned by reference in place by (`mirl.legal.handover`), the copy
+judgement the abi legalisation builds a result returned by reference in place by (`mirl.transform.handover`), the copy
 builds the result in the store's destination: the slot is not made, its address is the destination's, its markers
 are not copied, as the destination's own govern its storage, a load of it a return alone reads is not copied, the
 returns pass nothing and the store goes. so an aggregate the callee builds is never moved from its slot to the
@@ -71,7 +71,7 @@ returned by reference does, so the result never travels as a value through that 
 word. a constant-time expansion keeps its slots, as its frame statements are copied whole, and so does a secret
 result. a variable the slot holds is bound to nothing in the copy.
 
-a call hands an aggregate argument over once too, the mirror of its result (`mirl.legal.handover`, `taken`). where
+a call hands an aggregate argument over once too, the mirror of its result (`mirl.transform.handover`, `taken`). where
 the caller loads the argument in the call's block, with nothing writing its memory before the call, for that call
 alone, and the callee stores the parameter whole into a stack slot in its entry as its one use, the copy does not
 carry the aggregate as a value: the load goes. where the callee only reads the slot otherwise, and the memory the
