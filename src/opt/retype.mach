@@ -1,0 +1,190 @@
+# the typing of a load as its one reader reinterprets it: a `bitcast` of a load that nothing else reads becomes the
+# load of the bitcast's type
+#
+# a front end that reads a float's encoding from a table of integers, as a math library's table of exponents does,
+# loads the integer and reinterprets it, and selection then reads the load into an integer register and moves it to
+# a float one. the bytes are the same either way, so this pass types the load as the reinterpretation reads it and
+# the value lands in the register its reader takes.
+#
+# a load is taken where its result has the bitcast as its one use and it is plain: not volatile, kept or coherent,
+# whose access each states the type it is made at. the two types read the same bytes: each is an integer of whole
+# bytes or a float, of the same bits, whose size in the load's address space is exactly those bits, so a load of
+# either reads the bytes the other does and no padding, or each is a vector of the same lane count whose lanes are
+# such a pair, whose lanes then lie in memory as the scalars do. a float format the build holds no unit for never
+# reaches the pass, as the family's legalisations before it compute such a format in one it holds.
+#
+# the load keeps its place, its operand, its alignment and its metadata: it is retyped where it stands, so it reads
+# what it read when it read it, and the bitcast's uses read it. the records that read the load keep reading it
+# through the same bits. it runs after the last rows that compare loads by their types, common subexpression
+# elimination and forwarding among them, so a load it retypes is one no merge was left to make. a target whose
+# addressing is logical types a place, not a load, so the pass applies where addressing is physical alone. it
+# changes the instruction a load selects, which the timing proof of a function that requires constant time has not
+# read, so every such function is skipped.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mirl.ir.body;
+use mirl.ir.body.Records;
+use mirl.ir.contents;
+use mirl.ir.function.Body;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use mirl.ir.type.format;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.pass.analysis;
+use mirl.pass.record;
+use mirl.pass.record.Context;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+use mirl.target.basis;
+use mirl.target.layout;
+use mirl.target.layout.Layout;
+use TargetError: mirl.target.record.Error;
+
+# the pass: it retypes loads where they stand and erases bitcasts, never an edge
+pub val RETYPE: Pass = Pass{name: "retype", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: 0, preserves: analysis.FLOW, time: Time.breaks{}, applies: physical, counts: "loads retyped"};
+
+# whether a target addresses memory physically, so a load reads bytes at an address whatever type it is made at
+fun physical(g: *Ground) bool {
+    ret sel g.t.caps.addressing.physical;
+}
+
+# the bits of an integer of whole bytes or a float, zero for any other type
+fun scalar_bits(m: *module.Module, ty: Type) u32 {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?m.types, ty);
+    if (sel res_shape.err) { ret 0; }
+    if (sel res_shape.ok.integer) {
+        if (res_shape.ok.integer.width % 8 != 0) { ret 0; }
+        ret res_shape.ok.integer.width;
+    }
+    if (sel res_shape.ok.float) {
+        val opt_row: opt[format.Row] = format.row(res_shape.ok.float.format);
+        if (sel opt_row.none) { ret 0; }
+        ret opt_row.some.width;
+    }
+    ret 0;
+}
+
+# whether a scalar of type `ty` takes exactly `bits` bits in address space `space`, so a load of it reads those bytes
+fun fills(l: *Layout, ty: Type, space: u32, bits: u32) bool {
+    val res_size: res[u64, TargetError] = layout.size(l, ty, space);
+    if (sel res_size.err) { ret false; }
+    ret res_size.ok * 8 == bits::u64;
+}
+
+# whether scalars `x` and `y` are an integer of whole bytes or a float each, of the same bits, which fill their size
+fun scalars(m: *module.Module, l: *Layout, x: Type, y: Type, space: u32) bool {
+    val bits: u32 = scalar_bits(m, x);
+    if (bits == 0 || scalar_bits(m, y) != bits) { ret false; }
+    ret fills(l, x, space, bits) && fills(l, y, space, bits);
+}
+
+# whether a load made at type `x` reads the bytes a load made at type `y` reads, each lane at the same place
+fun alike(m: *module.Module, l: *Layout, x: Type, y: Type, space: u32) bool {
+    val res_x: res[type_table.Shape, type_table.Error] = type_table.shape(?m.types, x);
+    if (sel res_x.err)          { ret false; }
+    if (!(sel res_x.ok.vector)) { ret scalars(m, l, x, y, space); }
+    val lanes: u32                                     = res_x.ok.vector.lanes;
+    val lx:    Type                                    = res_x.ok.vector.element;
+    val res_y: res[type_table.Shape, type_table.Error] = type_table.shape(?m.types, y);
+    if (sel res_y.err)                  { ret false; }
+    if (!(sel res_y.ok.vector))         { ret false; }
+    if (res_y.ok.vector.lanes != lanes) { ret false; }
+    ret scalars(m, l, lx, res_y.ok.vector.element, space);
+}
+
+# the address space a load reads, the space its address points into
+fun space_of(m: *module.Module, b: *Body, d: *InstructionData) opt[u32] {
+    if (d.operands.len != 1) { ret opt[u32].none{}; }
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?m.types, b.values.data[d.operands.data[0]].type);
+    if (sel res_shape.err)           { ret opt[u32].none{}; }
+    if (!(sel res_shape.ok.pointer)) { ret opt[u32].none{}; }
+    ret opt[u32].some{res_shape.ok.pointer.space};
+}
+
+# the load bitcast `i` reads that the pass may retype to the bitcast's type, none where it is no such load
+fun taken(m: *module.Module, l: *Layout, b: *Body, i: Instruction) opt[Instruction] {
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (d.operands.len != 1 || d.results.len != 1) { ret opt[Instruction].none{}; }
+    val v: Value = d.operands.data[0];
+    if (b.values.data[v].uses.len != 1)     { ret opt[Instruction].none{}; }
+    if (!(sel b.values.data[v].def.result)) { ret opt[Instruction].none{}; }
+    val at: Instruction      = b.values.data[v].def.result.instruction;
+    val ld: *InstructionData = ?b.instructions.data[at];
+    if (ld.opcode != table.LOAD || ld.results.len != 1)                                     { ret opt[Instruction].none{}; }
+    if (ld.metadata.flags.volatile || ld.metadata.flags.kept || ld.metadata.flags.coherent) { ret opt[Instruction].none{}; }
+    val opt_space: opt[u32] = space_of(m, b, ld);
+    if (sel opt_space.none)                                                                         { ret opt[Instruction].none{}; }
+    if (!alike(m, l, b.values.data[v].type, b.values.data[d.results.data[0]].type, opt_space.some)) { ret opt[Instruction].none{}; }
+    ret opt[Instruction].some{at};
+}
+
+# make load `at` one of bitcast `i`'s type, its uses reading the load, and erase the bitcast
+fun retype(m: *module.Module, f: Function, b: *Body, i: Instruction, at: Instruction) err[refusal.Error] {
+    val loaded:      Value              = b.instructions.data[at].results.data[0];
+    val cast:        Value              = b.instructions.data[i].results.data[0];
+    val ty:          Type               = b.values.data[cast].type;
+    val err_retyped: err[refusal.Error] = refusal.edit(body.retype(m, f, loaded, ty, body.Retyped.bits{}));
+    if (sel err_retyped.err) { ret err_retyped; }
+    val ld: *InstructionData = ?b.instructions.data[at];
+    var k:  usize            = 0;
+    for (k < ld.immediates.len) {
+        val typed: bool = sel ld.immediates.data[k].ty;
+        if (typed) { ld.immediates.data[k] = Immediate.ty{ty}; }
+        k = k + 1;
+    }
+    body.edited(b);
+    val err_replaced: err[refusal.Error] = refusal.edit(body.replace(m, f, cast, loaded, Records.follow{}));
+    if (sel err_replaced.err) { ret err_replaced; }
+    ret refusal.edit(body.erase(m, f, i));
+}
+
+# retype each load a bitcast alone reads of one function
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val b: *Body = res_body.ok;
+    if (!contents.has_opcode(?b.contents, table.BITCAST) || !contents.has_opcode(?b.contents, table.LOAD)) { ret res[bool, refusal.Error].ok{false}; }
+    var l:       Layout = layout.of(c.t, ?c.m.types, basis.context_of(c.basis));
+    var changed: bool   = false;
+    var k:       usize  = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            var n: Instruction = b.blocks.data[k].first;
+            for (n != NO_INSTRUCTION) {
+                val i: Instruction = n;
+                n = b.instructions.data[i].next;
+                if (b.instructions.data[i].opcode == table.BITCAST) {
+                    val opt_at: opt[Instruction] = taken(c.m, ?l, b, i);
+                    if (sel opt_at.some) {
+                        val err_done: err[refusal.Error] = retype(c.m, u.f, b, i, opt_at.some);
+                        if (sel err_done.err) { ret res[bool, refusal.Error].err{err_done.err}; }
+                        changed = true;
+                        record.did(c, u.f, 1);
+                    }
+                }
+            }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
