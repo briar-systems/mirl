@@ -1,0 +1,371 @@
+# a parameter a function's declaration promises apart (`mirl.ir.function.Fact.apart`, doc/analysis/proofs.md): the row
+# that records the promise as a proof of the body, and the row that checks it at run time
+#
+# `PROMISE` gives each parameter the declaration promises apart a proof of the body, its root the parameter, so the
+# memory analysis reads the promise as it reads a guard's proof. it runs ahead of every other row, a legalisation, so
+# every build reads the one record, and a body that holds the proof already is left as it is.
+#
+# `CHECK` runs where the build asks for run-time checks (`Ground.checks`), right after it, and checks each promise
+# against what the memory analysis holds of it, so a program the check passes keeps every fact the analysis gives an
+# optimising build. for each proof it keeps the span from the lowest to the highest byte accessed so far through an
+# address on the proof's first side, in two slots of the frame, widened ahead of each such access, and ahead of each
+# write through an address on its second side it traps where the bytes written share one with that span. a write
+# ahead of the first access of a byte through the parameter is not caught, and nothing a callee writes is checked,
+# since its accesses stand on no side of this body's proofs. the check reads the addresses as numbers, so the analysis
+# holds the parameter let out from the first access on, and an optimising build that checks gains nothing from the
+# promise. a target whose addresses are not numbers is not checked
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.build.builder;
+use mirl.ir.body;
+use mirl.ir.function;
+use mirl.ir.function.Body;
+use mirl.ir.function.FunctionData;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use InstructionPlace: mirl.ir.instruction.Place;
+use mirl.ir.instruction.Request;
+use mirl.ir.metadata;
+use mirl.ir.module;
+use mirl.ir.module.Module;
+use opcode_row: mirl.ir.opcode.row;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.legal.emit;
+use mirl.legal.emit.Site;
+use mirl.opt.overlap;
+use mirl.pass.analysis;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Effect;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.read;
+use mirl.pass.cache;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+use mirl.target.basis;
+use mirl.target.layout;
+use mirl.target.record;
+
+pub val PROMISE: Pass = Pass{name: "promise", kind: Kind.legalise{}, scope: Scope.function{promise}, needs: 0, preserves: analysis.FLOW, time: Time.keeps{}};
+
+pub val CHECK: Pass = Pass{name: "check", kind: Kind.legalise{}, scope: Scope.function{check}, needs: analysis.OF_MEMORY, preserves: cache.NONE, time: Time.keeps{}, applies: checks};
+
+# whether a build asks for run-time checks, on a target whose addresses are numbers
+fun checks(g: *Ground) bool {
+    ret g.checks && sel g.t.caps.addressing.physical;
+}
+
+# give each parameter the declaration promises apart its proof, where the body holds none of it
+fun promise(u: *Unit) res[bool, refusal.Error] {
+    val m: *Module       = u.context.m;
+    val d: *FunctionData = ?m.functions.data[u.f].data;
+    if (!function.promises_apart(d) || m.functions.data[u.f].body.blocks.len == 0) { ret res[bool, refusal.Error].ok{false}; }
+    var changed: bool  = false;
+    var i:       usize = 0;
+    for (i < d.promises.size) {
+        val of: function.Subject = d.promises.data[i].of;
+        if (sel of.param) {
+            if (!proved(?m.functions.data[u.f].body, of.param)) {
+                val res_proof: res[u32, module.Error] = body.promise(m, u.f, of.param);
+                # a body that holds the most proofs already leaves the promise unproven, which is sound
+                if (sel res_proof.err) {
+                    if (!(sel res_proof.err.proofs)) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_proof.err}}; }
+                }
+                or { changed = true; }
+            }
+        }
+        i = i + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
+
+# whether body `b` holds the proof of the promise of parameter `k`
+fun proved(b: *Body, k: u32) bool {
+    var p: usize = 0;
+    for (p < b.proofs.len) {
+        val root: opt[u32] = b.proofs.data[p].root;
+        if (sel root.some) {
+            if (root.some == k) { ret true; }
+        }
+        p = p + 1;
+    }
+    ret false;
+}
+
+# one access the check widens a span or tests a write ahead of
+# ---
+# at:      the instruction
+# address: the address it goes through
+# bytes:   how many bytes it covers, a constant where `sized`
+# length:  else the value of its length operand
+# sized:   its byte count is the constant
+# widens:  the proofs whose first side it stands on, a bit each
+# tests:   the proofs whose second side it writes on, a bit each
+rec Access {
+    at:      Instruction;
+    address: Value;
+    bytes:   u64;
+    length:  Value;
+    sized:   bool;
+    widens:  u32;
+    tests:   u32;
+}
+
+# check each promise of the visited function at run time
+fun check(u: *Unit) res[bool, refusal.Error] {
+    val m:        *Module                  = u.context.m;
+    val res_body: res[*Body, module.Error] = module.body(m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val roots: u32 = rooted(res_body.ok);
+    if (roots == 0) { ret res[bool, refusal.Error].ok{false}; }
+    val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(u.context.cache, u.f);
+    if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
+    var list: vector.Vector[Access] = vector.init[Access](m.a);
+    fin { vector.dnit[Access](?list); }
+    val err_gathered: err[refusal.Error] = gather(m, res_memory_of.ok, res_body.ok, roots, ?list);
+    if (sel err_gathered.err) { ret res[bool, refusal.Error].err{err_gathered.err}; }
+    if (list.len == 0)        { ret res[bool, refusal.Error].ok{false}; }
+    val err_checked: err[refusal.Error] = checked(u, roots, Slice[Access]{data: list.data, size: list.len});
+    if (sel err_checked.err) { ret res[bool, refusal.Error].err{err_checked.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# the promises' proofs of body `b`, a bit each
+fun rooted(b: *Body) u32 {
+    var out: u32 = 0;
+    var p:   u32 = 0;
+    for (p::usize < b.proofs.len && p < function.MOST_PROOFS) {
+        if (sel b.proofs.data[p].root.some) { out = out | (1::u32 << p); }
+        p = p + 1;
+    }
+    ret out;
+}
+
+# the accesses the check of proofs `roots` reads: each place of a load, store, copy, fill or atomic access that stands
+# on a side of one of them, the first side widening the span and a write on the second tested. a call, a slot marker,
+# inline assembly and a target op stand on no side
+fun gather(m: *Module, mem: *Memory, b: *Body, roots: u32, out: *vector.Vector[Access]) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            var i: Instruction = b.blocks.data[k].first;
+            for (i != NO_INSTRUCTION) {
+                val err_one: err[refusal.Error] = gather_one(m, mem, b, roots, i, out);
+                if (sel err_one.err) { ret err_one; }
+                i = b.instructions.data[i].next;
+            }
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+fun gather_one(m: *Module, mem: *Memory, b: *Body, roots: u32, i: Instruction, out: *vector.Vector[Access]) err[refusal.Error] {
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (table.marks(d.opcode) || table.target_op(d.opcode) || d.opcode == table.ASM || read.calls(d)) { ret err[refusal.Error].ok{}; }
+    val opt_row: opt[*Row] = table.at(d.opcode);
+    if (sel opt_row.none) { ret err[refusal.Error].ok{}; }
+    val r: *Row = opt_row.some;
+    if (!r.effects.reads && !r.effects.writes) { ret err[refusal.Error].ok{}; }
+    val res_effect: res[Effect, refusal.Error] = memory.effect_of(mem, i);
+    if (sel res_effect.err) { ret err[refusal.Error].err{res_effect.err}; }
+    var e: Effect = res_effect.ok;
+    fin { memory.dnit(?e); }
+    var length: opt[Value] = opt[Value].none{};
+    val n:      u32        = opcode_row.fixed(r);
+    var k:      u32        = 0;
+    for (k < n && k::usize < d.operands.len) {
+        if (sel r.operands[k].role.length) { length = opt[Value].some{d.operands.data[k]}; }
+        k = k + 1;
+    }
+    var q: usize = 0;
+    k = 0;
+    for (k < n && k::usize < d.operands.len && q < e.places.len) {
+        if (sel r.operands[k].role.address) {
+            val pl: memory.Place = e.places.data[q];
+            # a copy writes its first address and reads its second, and every other access has one
+            val writes: bool = e.writes && (d.opcode != table.MEM_COPY || q == 0);
+            var widens: u32  = 0;
+            var tests:  u32  = 0;
+            var p:      u32  = 0;
+            for (p < function.MOST_PROOFS) {
+                if ((roots & (1::u32 << p)) != 0) {
+                    if ((pl.proved & metadata.side_bit(p, 0)) != 0)           { widens = widens | (1::u32 << p); }
+                    if (writes && (pl.proved & metadata.side_bit(p, 1)) != 0) { tests = tests | (1::u32 << p); }
+                }
+                p = p + 1;
+            }
+            if (widens != 0 || tests != 0) {
+                var a:     Access = Access{at: i, address: d.operands.data[k], bytes: pl.size, length: 0, sized: pl.sized, widens: widens, tests: tests};
+                var known: bool   = pl.sized;
+                if (!known) {
+                    if (sel length.some) {
+                        a.length = length.some;
+                        known    = true;
+                    }
+                }
+                # an access of no byte count the check can read is not checked
+                if (known) {
+                    val res_pushed: res[usize, allocator.Error] = vector.push[Access](out, a);
+                    if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+                }
+            }
+            q = q + 1;
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# the slots of one proof's span: the lowest byte accessed and the byte past the highest
+rec Span {
+    low:  Value;
+    high: Value;
+}
+
+# make the spans' slots, then widen and test ahead of each access
+fun checked(u: *Unit, roots: u32, list: Slice[Access]) err[refusal.Error] {
+    val m:         *Module                = u.context.m;
+    val res_space: res[u32, record.Error] = record.slot_space(u.context.t);
+    if (sel res_space.err) { ret err[refusal.Error].err{refusal.Error.reason{"the target states no address space for its stack slots"}}; }
+    val res_slot: res[Type, type_table.Error] = type_table.intern(?m.types, type_table.Shape.pointer{type_table.Pointer{space: res_space.ok}});
+    if (sel res_slot.err) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.types{res_slot.err}}}; }
+    var l:         layout.Layout          = layout.of(u.context.t, ?m.types, basis.context_of(u.context.build));
+    val res_bytes: res[u64, record.Error] = layout.size(?l, res_slot.ok, res_space.ok);
+    if (sel res_bytes.err) { ret err[refusal.Error].err{refusal.Error.reason{"the target lays out no pointer of its stack slots"}}; }
+    val word_bytes: u64                         = res_bytes.ok;
+    val res_word:   res[Type, type_table.Error] = type_table.intern(?m.types, type_table.Shape.integer{type_table.Integer{width: (word_bytes * 8)::u32}});
+    if (sel res_word.err) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.types{res_word.err}}}; }
+    val word:     Type                     = res_word.ok;
+    val res_body: res[*Body, module.Error] = module.body(m, u.f);
+    if (sel res_body.err) { ret err[refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    var st: Site = emit.init(m, u.f, res_body.ok, m.a);
+    fin { emit.dnit(?st); }
+    var spans: [32]Span;
+    val first: Instruction = res_body.ok.blocks.data[0].first;
+    if (first == NO_INSTRUCTION) { ret err[refusal.Error].ok{}; }
+    emit.begin(?st, first);
+    var ones: u64 = 0xffffffffffffffff;
+    if (word_bytes < 8) { ones = (1::u64 << (word_bytes * 8)) - 1; }
+    val res_all: res[Value, refusal.Error] = emit.word_constant(?st, word, ones);
+    if (sel res_all.err) { ret err[refusal.Error].err{res_all.err}; }
+    val res_none: res[Value, refusal.Error] = emit.word_constant(?st, word, 0);
+    if (sel res_none.err) { ret err[refusal.Error].err{res_none.err}; }
+    var p: u32 = 0;
+    for (p < function.MOST_PROOFS) {
+        if ((roots & (1::u32 << p)) != 0) {
+            spans[p] = Span{low: slot(?st, word, res_slot.ok, word_bytes), high: slot(?st, word, res_slot.ok, word_bytes)};
+            store(?st, spans[p].low, res_all.ok, word_bytes);
+            store(?st, spans[p].high, res_none.ok, word_bytes);
+        }
+        p = p + 1;
+    }
+    val err_made: err[refusal.Error] = emit.done(?st);
+    if (sel err_made.err) { ret err_made; }
+    var i: usize = 0;
+    for (i < list.size) {
+        val err_one: err[refusal.Error] = checked_one(u, ?st, word, word_bytes, ?spans[0], list.data[i]);
+        if (sel err_one.err) { ret err_one; }
+        i = i + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# widen the spans access `a` stands on the first side of, then trap where its write meets a span it is tested against
+fun checked_one(u: *Unit, st: *Site, word: Type, word_bytes: u64, spans: *Span, a: Access) err[refusal.Error] {
+    val m: *Module = u.context.m;
+    emit.begin(st, a.at);
+    val at:  Value = overlap.number(st, word, a.address);
+    var len: Value = a.length;
+    if (a.sized) {
+        val res_len: res[Value, refusal.Error] = emit.word_constant(st, word, a.bytes);
+        if (sel res_len.err) { ret err[refusal.Error].err{res_len.err}; }
+        len = res_len.ok;
+    }
+    or (st.b.values.data[len].type != word) { len = emit.convert(st, table.EXT_U, len, word); }
+    val end:  Value = emit.binary(st, table.ADD, at, len);
+    var hit:  Value = 0;
+    var some: bool  = false;
+    var p:    u32   = 0;
+    for (p < function.MOST_PROOFS) {
+        val bit: u32  = 1::u32 << p;
+        val s:   Span = spans[p];
+        if ((a.tests & bit) != 0) {
+            val low:   Value = load(st, s.low, word, word_bytes);
+            val high:  Value = load(st, s.high, word, word_bytes);
+            val meets: Value = emit.binary(st, table.AND, emit.binary(st, table.LT_U, at, high), emit.binary(st, table.LT_U, low, end));
+            if (some) { hit = emit.binary(st, table.OR, hit, meets); }
+            or        { hit = meets; }
+            some = true;
+        }
+        if ((a.widens & bit) != 0) {
+            val low:  Value = load(st, s.low, word, word_bytes);
+            val high: Value = load(st, s.high, word, word_bytes);
+            store(st, s.low, emit.ternary(st, table.SELECT, emit.binary(st, table.LT_U, at, low), at, low), word_bytes);
+            store(st, s.high, emit.ternary(st, table.SELECT, emit.binary(st, table.LT_U, high, end), end, high), word_bytes);
+        }
+        p = p + 1;
+    }
+    val err_built: err[refusal.Error] = emit.done(st);
+    if (sel err_built.err) { ret err_built; }
+    if (!some)             { ret err[refusal.Error].ok{}; }
+    val place: InstructionPlace = st.b.instructions.data[a.at].place;
+    if (!(sel place.placed)) { ret err[refusal.Error].err{refusal.Error.reason{"a checked access stands in no block"}}; }
+    val from:     Block                    = place.placed;
+    val res_rest: res[Block, module.Error] = body.split_block(m, u.f, a.at, Slice[Declaration]{data: nil, size: 0});
+    if (sel res_rest.err) { ret refusal.edit(err[module.Error].err{res_rest.err}); }
+    val res_trap: res[Block, module.Error] = body.block(m, u.f, Slice[Declaration]{data: nil, size: 0});
+    if (sel res_trap.err) { ret refusal.edit(err[module.Error].err{res_trap.err}); }
+    builder.derive(?st.bld, a.at);
+    builder.at_end(?st.bld, res_trap.ok);
+    builder.emit(?st.bld, Request{opcode: table.UNREACHABLE, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: nil, size: 0}});
+    builder.at_end(?st.bld, from);
+    var ops:     [1]Value  = [1]Value{hit};
+    var targets: [2]Branch = [2]Branch{Branch{block: res_trap.ok, arguments: Slice[Value]{data: nil, size: 0}}, Branch{block: res_rest.ok, arguments: Slice[Value]{data: nil, size: 0}}};
+    builder.emit(?st.bld, Request{opcode: table.CBR, operands: Slice[Value]{data: ?ops[0], size: 1}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?targets[0], size: 2}});
+    ret emit.done(st);
+}
+
+# a slot of one word of the frame, ahead of the site's instruction
+fun slot(st: *Site, word: Type, pointer: Type, align: u64) Value {
+    var imm:  [3]Immediate = [3]Immediate{Immediate.ty{word}, Immediate.ty{pointer}, Immediate.alignment{align}};
+    val made: Instruction  = emit.emit(st, table.ALLOCA, Slice[Value]{data: nil, size: 0}, Slice[Immediate]{data: ?imm[0], size: 3});
+    ret emit.result(st, made, 0);
+}
+
+fun load(st: *Site, address: Value, ty: Type, align: u64) Value {
+    var ops: [1]Value     = [1]Value{address};
+    var imm: [2]Immediate = [2]Immediate{Immediate.ty{ty}, Immediate.alignment{align}};
+    val i:   Instruction  = emit.emit(st, table.LOAD, Slice[Value]{data: ?ops[0], size: 1}, Slice[Immediate]{data: ?imm[0], size: 2});
+    ret emit.result(st, i, 0);
+}
+
+fun store(st: *Site, address: Value, x: Value, align: u64) {
+    var ops: [2]Value     = [2]Value{address, x};
+    var imm: [1]Immediate = [1]Immediate{Immediate.alignment{align}};
+    emit.emit(st, table.STORE, Slice[Value]{data: ?ops[0], size: 2}, Slice[Immediate]{data: ?imm[0], size: 1});
+}
