@@ -10,7 +10,7 @@ A machine function goes through the layer once, in this order, as the `allocate`
 
 | stage | module | reads | writes | status |
 |---|---|---|---|---|
-| shape | `mirl.machine.shape` | the selected function's blocks and edges | `Shape`: graph, dominance, loops, linear order, loop depths, block frequency | holds, block frequency with #1238 |
+| shape | `mirl.machine.shape` | the selected function's blocks and edges | `Shape`: graph, dominance, loops, linear order, loop depths, block frequency | holds |
 | pairing, timing | `mirl.machine.pair`, `mirl.machine.timing` | function | function, pairs joined within a block | holds |
 | constant sharing | `mirl.machine.constants` | function, `Shape` | function, constants shared and hoisted | holds |
 | frame facts | `frame.scan.facts`, `lay.keeps_pointer`, `lay.keeps_base` | function, effects, request | `Facts`, and whether the frame pointer and base register are withheld | holds |
@@ -29,7 +29,7 @@ Two loops go back, and both are bounded and carry a stated fact forward, never a
 
 | step | module | reads | writes | status |
 |---|---|---|---|---|
-| plan | `alloc.plan` | input function, `Shape` | `Plan`: each value's ranges and their places, decisions only added | holds as modes, halves and loop splits, as ranges with #1238 |
+| plan | `alloc.plan` | input function, `Shape` | `Plan`: each value's ranges and their places, decisions only added | holds: modes, halves and loop ranges |
 | form | `alloc.spill` | input, `Plan`, `Sizes` | the round's virtual form, with reloads, stores, remade values and copies inserted, each instruction's source | holds |
 | liveness | `alloc.live` | form, effects, clobbers, `Shape` | `Live`: intervals, uses, holds, clobber marks | holds |
 | scan | `alloc.scan` | form, `Live`, `Allowed` | `scan.Result`: a location per bundle, or what to add to the plan | holds |
@@ -48,7 +48,7 @@ Every analysis has one owner, which computes it and drops it, and a stated form 
 |---|---|---|---|---|---|
 | graph, dominance, loops | `mirl.ir.cfg` | `Shape` | blocks and edges of the selected function | constants, plan, live, value, frame save placement | holds, frame save placement with #748 |
 | linear order, loop depths | `Shape` | `Shape` | as above | live, value, scan | holds |
-| block frequency | `Shape` | `Shape` | as above | plan's costs, scan's weights, frame save placement | with #1238, none today |
+| block frequency | `shape.weigh`, optimised compilations only | `Shape` | as above | the call boundary, later scan's weights and frame save placement | holds |
 | effects | `mirl.machine.effects` | compile step | the selected function | live, frame facts | holds |
 | events and touched locations | `live.Known` | allocation | the input function, forms mapped back through their sources | live, value | holds |
 | liveness | `live.round` | allocation round | that round's form | scan, value | holds |
@@ -69,7 +69,7 @@ Each analysis is linear in the function's instructions, blocks and edges, plus t
 
 - **Linear order.** Each loop's blocks stand together from its header on, every other edge running forward. It is one walk of the loop forest, each loop's blocks placed in reverse postorder within it, linear in the blocks. The sort by depth-long keys it replaced measured 0.01% of mach's self-build.
 - **Liveness.** A round's liveness is the sparse backward solve of `mirl.ir.cfg.flow` over per-block summaries, then one walk that builds intervals. Every round computes it whole, so a function that needs several rounds pays its whole size in each. A round that costs only what its new decisions changed is #1105's.
-- **Rounds.** The plan only grows, and each round adds at least one decision. The rounds a function took are counted (`Allocation.rounds`), and a member that changes how decisions are added states its effect on that count. A round decides all it can on its own form. It walks even when it gives halves values of their own, leaving to the next round only the bundles those halves change. It tries each loop split of a value it spills as a trial bundle over the loop's positions, so a split no location takes is dropped with the spill.
+- **Rounds.** The plan only grows, and each round adds at least one decision. The rounds a function took are counted (`Allocation.rounds`), and a member that changes how decisions are added states its effect on that count. A round decides all it can on its own form. It walks even when it gives halves values of their own, leaving to the next round only the bundles those halves change. It tries each loop range of a value it spills as a trial bundle over the loop's positions, so a range no location takes is refused with the spill. A trial takes only a free location and never evicts, since it stands for a value the next round may not make. A range's trial is placed only once the trial around it has failed, so a nest of loops is decided inward in one round, not one round per level.
 
 ## The allocation model
 
@@ -84,13 +84,13 @@ A range is a connected part of a value's live points that the scan places as one
 | whole | none, one range over the whole life | `spill.ORIGINAL` | holds |
 | run | each run of reads in a block, the value at home between | `spill.PIECE` | holds |
 | half | just before or after one operand's instruction | `spill.OWN`, a pinned or tied operand | holds |
-| loop | the entry and exit edges of a loop, the value in a register inside | `spill.SPLIT`, at the outermost loop only | holds, any loop level with #1238 |
-| call | just before and just after a call, the value at home across it | the cold call reloads | with #1238 |
+| loop | the entry and exit edges of a loop, the value in a register inside | `spill.SPLIT`, at any loop level | holds |
+| call | just after a call, the value at home across it and stored at each write | `plan.CUT`, at a cold call | holds |
 | join | the edges into a block, a parameter's range starting at the join, its transitions in each edge's parallel copy | identical exit copy blocks | with #1077 |
 
-Moving between a register range and home is a **transition**. Entering a register range from home is a reload, or a remade value (below). Leaving one needs nothing when the home is current, and the home is kept current by a store at each write of the value. So a range that only reads the value, as a loop that never writes it, enters by a reload and leaves by nothing. That is what today's loop split relies on, and it is the general rule.
+Moving between a register range and home is a **transition**. Entering a register range from home is a reload, or a remade value (below). Leaving one needs nothing when the home is current, and the home is kept current by a store at each write of the value. So a range that only reads the value, as a loop that never writes it, enters by a reload and leaves by nothing. That is what the loop range relies on, and it is the general rule.
 
-When a round does not settle, the bundles it could not place are cut, not spilled whole. The cut is the cheapest boundary set that frees the points in conflict, costed by block frequency: a call boundary around a conflicting clobber mark, a loop boundary around the innermost loop holding the conflict, and runs as the last resort. A loop cut that the scan cannot place is tried again at the next loop inward, not dropped for good as `plan.unsplit` does today (with #1238).
+When a round does not settle, the bundles it could not place are cut, not spilled whole. The cut is the cheapest boundary set that frees the points in conflict, costed by block frequency: a call boundary around a conflicting clobber mark, a loop boundary around the innermost loop holding the conflict, and runs as the last resort. A whole value is cut at its calls (`plan.cut`) when every call it is live across is in a block of frequency none, a stated cold one: it stays in its one location, is stored at each write and reloaded into that location after each cut call. Where any of its calls is not cold it goes to pieces, since a static frequency cannot tell a rare call from a frequent one and a cut there trades reloads it cannot weigh for the copies a caller-saved location costs around the call. A value made again (a frame address or a constant formula) is never cut, its pieces make it as cheaply. A value's candidate loop ranges are every loop with a preheader that reads it and never writes it or names it tied, found once (`plan.find_ranges`). It holds the outermost not refused. A range the scan cannot place is refused, and the loops inside it are then tried, in the same round where their trials can tell. A range taken only once the range around it was refused has that one round: when it fails as well, the ranges inside it are refused with it (`plan.refuse_nest`), since the trials of the round before already gave them their chance, and trying them one level a round only added rounds (holds).
 
 What may not be cut is stated by the class, never special-cased in the scan:
 
@@ -122,8 +122,8 @@ Two invariants every home and transition keeps, for constant-time code:
 | issue | instance of | status |
 |---|---|---|
 | #1054 | `Shape` owned once, linear order and liveness linear | holds. A round costing only what it changed is #1105 |
-| #1238 HuffEncode | a call boundary around the rarely taken `vector.reserve` | open |
-| #1238 regex DFA, json scan | a loop boundary at the inner, call-free loop. Two causes are live by reading and neither is measured yet: the outer loop's dropped split is never tried inward, and a split needs a strict preheader and every naming in the loop a plain read | open |
+| #1238 HuffEncode | a call boundary around the rarely taken `vector.reserve`. The boundary holds at cold calls. `vector.reserve` is not stated cold, and costing the cut by static frequency there made HuffEncode 3.7% slower, so it waits on a stated source marking the growth path | open, on a stated source |
+| #1238 regex DFA, json scan | a loop boundary at the inner, call-free loop. Measured on the regex DFA: the inner loop has a preheader, and the outer loop's failed ranges were never tried inward | holds |
 | #820 | a stored slot home | open |
 | #1077 item 2 | slot naming before the value map | open |
 | #1077 item 3 | a join boundary, and a call boundary letting a parameter keep its arguments' caller-saved register up to the call | open |
@@ -177,11 +177,11 @@ The hardest members are Windows x64, whose unwinder takes code only of a fixed p
 
 Block frequency is an estimate per block that `Shape` holds, relative to the entry. It is made from sources, each stating what it knows, so a new source is added without a change to the readers:
 
-- **Static**, the one source today: a block's frequency is its predecessors' shares, each branch splitting its block's frequency evenly among its successors, a loop's header taking its entering frequency times the loop's weight (`live.weight` of one more level), and a block that ends in a fault or a call that does not return cold.
-- **Stated**, later: a block or branch the front end marks, as a `#[cold]` attribute (mach#5391) would, overrides the static share where it states one.
+- **Static**: a block's frequency is its predecessors' shares, each branch splitting its block's frequency evenly among its successors, and a loop's header taking its entering frequency times the loop's weight (`shape.weight` of one more level). The entry is `shape.ONCE`. holds.
+- **Stated**: a block `mirl.machine.cold` finds cold, from a fault or a call of a function declared cold, has frequency none, and its share goes to its other successors. A `#[cold]` attribute on a branch (mach#5391) adds to it without a change here. holds.
 - **Measured**, later: a profile's counts override both where it has them.
 
-Readers ask only a block's frequency and never which source gave it. with #1238.
+Readers ask only a block's frequency (`shape.often`) and never which source gave it. holds.
 
 ## Outside this layer
 
