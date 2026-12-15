@@ -2,7 +2,7 @@
 # loop as the value it holds, carried around the back edge, instead of loaded on every trip
 #
 # a place is one sized scalar (an integer, a float, a pointer or a vector) at an address the loop does not define, so
-# every trip reaches the same bytes. its accesses in the loop are the plain loads and stores (not volatile, kept or
+# every trip reaches the same bytes, or at an address that moves by the same bytes on every trip (below). its accesses in the loop are the plain loads and stores (not volatile, kept or
 # ordered) whose place is exactly that one (`memory.Alias.must`), all of one type and one secrecy, at least one of them
 # a store. every other instruction of the loop that writes or orders an access must touch none of its bytes: one that
 # may, a call, a fence, a store of another place that overlaps it, a slot marker of its slot, keeps it in memory. a
@@ -24,12 +24,36 @@
 # carried before it in the same order passed over, or the place lies inside a global (`memory.contained`). a place
 # whose first access in the header is a store needs no load, since every trip stores it before reading it.
 #
+# a moving place is at an address the loop defines that is a stepping parameter of its header
+# (`mirl.pass.analysis.induction`) plus an offset the loop does not define, or a base the loop does not define plus a
+# multiple of such a parameter at the pointer's width, so the place a trip reaches lies the parameter's step, in bytes,
+# past the one the trip before reached. a place a load reads one such step behind a place the loop stores is the
+# bytes that store wrote on the trip before: its value on entry to the header is fed, on each edge back into it, by
+# what the place ahead holds at the end of the edge's source, and on the first trip by a load of the place where the
+# parameter holds what the loop is entered with. a chain of such places, each a step behind the next, feeds down the
+# chain, and the place at the head of one, which no place a step ahead feeds, is new bytes on every trip, so it is
+# carried only where no load reads what it holds on entry to the header. the conditions above hold of each place of a
+# chain within one trip, every writer of the loop compared with it at one value of the parameter: a writer that
+# touches the bytes a place feeds the next trip touches them either on the trip that stored them, where it overlaps
+# the place ahead, or on the trip that reads them, where it overlaps the place behind. two moving places of one type
+# and one secrecy a step apart are of one chain, and a step smaller than the place leaves it overlapping its neighbour
+# in the trip, a writer of it, so it is not carried.
+#
+# the load of a moving place's entry value is made at the end of the preheader at an address formed as the loop forms
+# it, each header parameter it reads taking what the loop is entered with, so every instruction that forms it is one
+# that may run anywhere. it is made where the header rule above holds, where the place it reaches on every entry lies
+# inside a global, or where every block that enters the header from outside reached all of its bytes, at an alignment
+# the load's holds, with an access followed up to the block's branch by nothing that may end that memory's life: a
+# call, an access of no stated size or reaching anywhere, or one ordered against others (`memory.covers`).
+#
 # loops are taken innermost first, so a place an inner loop carries is carried by the loop around it too, its inner
 # preheader's load becoming the value the outer loop carries. a loop whose header is the function's entry has no
 # preheader and is left alone.
 #
 # it costs, per loop, one memory query per access and one comparison of each writer with each place, then per place
-# carried one walk of the loop's blocks per round of the fixed point. it reads the loops and the memory analysis. it
+# carried one walk of the loop's blocks per round of the fixed point. a moving place adds a comparison with each other
+# place for its chain, and for its entry a walk back over each block that enters the loop and a copy of what forms its
+# address. it reads the loops, their inductions and the memory analysis. it
 # removes loads, which changes when a function's memory traffic happens, so it breaks constant time and every
 # function that requires it is skipped.
 #
@@ -65,24 +89,31 @@ use mirl.ir.id.Value;
 use mirl.ir.instruction.Branch;
 use mirl.ir.instruction.InstructionData;
 use mirl.ir.instruction.Request;
+use mirl.ir.instruction.alignment;
 use mirl.ir.metadata.Metadata;
 use mirl.ir.module;
 use mirl.ir.module.Module;
+use mirl.ir.opcode.row.Effects;
 use mirl.ir.opcode.row.Immediate;
 use mirl.ir.opcode.row.Row;
 use mirl.ir.opcode.table;
 use type_table: mirl.ir.type.table;
 use mirl.ir.type.table.Type;
 use mirl.ir.value.Declaration;
+use mirl.ir.value.Def;
 use mirl.ir.value.ValueData;
 use mirl.opt.preheader;
 use mirl.pass.analysis;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Inductions;
 use mirl.pass.analysis.memory;
 use mirl.pass.analysis.memory.Alias;
+use mirl.pass.analysis.memory.Base;
 use mirl.pass.analysis.memory.Effect;
 use mirl.pass.analysis.memory.Memory;
 use mirl.pass.analysis.memory.Place;
 use mirl.pass.analysis.memory.Span;
+use mirl.pass.analysis.read;
 use mirl.pass.cache;
 use mirl.pass.record.Context;
 use mirl.pass.record.Kind;
@@ -98,12 +129,16 @@ use mirl.pass.refusal.edit;
 use mirl.pass.refusal.lost;
 use mirl.target.remark;
 
-# the pass: it adds loads to preheaders, parameters to blocks and arguments to edges, removes loads, and adds a block
-# only where a loop has no preheader, dropping what that does not keep as it makes it
-pub val CARRY: Pass = Pass{name: "carry", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_MEMORY, preserves: analysis.FLOW | analysis.OF_RANGES, time: Time.breaks{}, counts: "loads carried"};
+# the pass: it adds loads, and the arithmetic of a moving place's first address, to preheaders, parameters to blocks
+# and arguments to edges, removes loads, and adds a block only where a loop has no preheader, dropping what that does
+# not keep as it makes it
+pub val CARRY: Pass = Pass{name: "carry", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_MEMORY, preserves: analysis.FLOW | analysis.OF_RANGES, time: Time.breaks{}, counts: "loads carried"};
 
 # no position: a block outside the loop, or no group
 val NONE: u32 = 0xffffffff;
+
+# the most instructions deep the address of a moving place's entry load is copied through
+val DEPTH: u32 = 16;
 
 # a value at a point of the loop: none known yet, a value of the body, or the parameter of the block at a position
 val UNKNOWN: u64 = 0;
@@ -145,7 +180,12 @@ rec Access {
 # loads:  how many loads of the loop read it
 # stores: how many stores of the loop write it
 # entry:  whether a load reads the value it holds on entry to the header
-# proof:  the load of the header whose copy in the preheader gives that value, NO_INSTRUCTION for none yet
+# proof:  the load whose copy in the preheader gives that value, NO_INSTRUCTION for none yet
+# step:   the bytes a moving place moves by on each trip, zero for a place that does not move
+# iv:     the stepping parameter a moving place moves with
+# feed:   the group whose value at the end of a trip the place holds on entry to the next: its own for a place that
+#         does not move, the one a step ahead for one that does, NONE where none is
+# feeds:  another group carried takes this one's value at the end of a trip
 rec Group {
     place:  Place;
     ty:     Type;
@@ -155,6 +195,30 @@ rec Group {
     stores: u32;
     entry:  bool;
     proof:  Instruction;
+    step:   i64;
+    iv:     Value;
+    feed:   u32;
+    feeds:  bool;
+}
+
+# how a place at an address the loop defines moves: by `step` bytes on each trip, with stepping parameter `iv`
+rec Moving {
+    iv:   Value;
+    step: i64;
+}
+
+# what a group holds at the end of the source of an edge back into the header, once carried
+rec End {
+    group:  u32;
+    branch: Instruction;
+    edge:   u32;
+    value:  Value;
+}
+
+# a value the loop defines and the copy of it made in the preheader
+rec Copy {
+    from: Value;
+    to:   Value;
 }
 
 # an instruction of the loop that writes or orders an access, and its effect
@@ -167,6 +231,9 @@ rec Writer {
 # ---
 # m, f, b:  the module, the function and its body
 # c:        the context
+# lp:       the loop worked on, by its index in the loops analysis
+# header:   its header
+# ind:      the inductions of the function, valid until the loop's first edit
 # mem:      the memory analysis of the loop worked on
 # blocks:   the loop's blocks, the header first, in the order the loops analysis gives them
 # pos:      per block of the body, its position in `blocks`, NONE outside the loop, reset by `blocks` alone
@@ -178,12 +245,16 @@ rec Writer {
 # at_out:   per position, what the last store of the block stores, UNKNOWN for none
 # need:     per position, whether a load reads its parameter
 # made:     per position, the parameter made for it
+# ends:     what each group that feeds another holds at the end of each edge back into the header
 # carried:  the loads taken out
 rec Run {
     m:        *Module;
     f:        Function;
     b:        *Body;
     c:        *Context;
+    lp:       u32;
+    header:   Block;
+    ind:      *Inductions;
     mem:      *Memory;
     blocks:   vector.Vector[u32];
     pos:      vector.Vector[u32];
@@ -195,6 +266,7 @@ rec Run {
     at_out:   vector.Vector[u64];
     need:     vector.Vector[bool];
     made:     vector.Vector[Value];
+    ends:     vector.Vector[End];
     carried:  u64;
 }
 
@@ -219,6 +291,7 @@ fun run_dnit(s: *Run) {
     vector.dnit[u64](?s.at_out);
     vector.dnit[bool](?s.need);
     vector.dnit[Value](?s.made);
+    vector.dnit[End](?s.ends);
 }
 
 # grow or cut a vector to `n` entries, each `x`
@@ -257,8 +330,65 @@ fun position(s: *Run, k: Block) u32 {
     ret s.pos.data[k];
 }
 
-# the group of an access of place `p` of a value `v`, a new one where no group's place is exactly `p`
-fun group_of(s: *Run, p: Place, v: Value) res[u32, refusal.Error] {
+# the stepping parameter of the loop's header a value is and the step it takes on each trip, none for any other value
+fun stepping(s: *Run, v: Value) opt[induction.Step] {
+    val d: *ValueData = ?s.b.values.data[v];
+    if (!(sel d.def.parameter))            { ret opt[induction.Step].none{}; }
+    if (d.def.parameter.block != s.header) { ret opt[induction.Step].none{}; }
+    val steps: Slice[induction.Step] = induction.steps(s.ind, s.lp);
+    var n:     usize                 = 0;
+    for (n < steps.size) {
+        if (steps.data[n].value == v) { ret opt[induction.Step].some{steps.data[n]}; }
+        n = n + 1;
+    }
+    ret opt[induction.Step].none{};
+}
+
+# whether a base is one allocation on every trip of the loop
+fun invariant(s: *Run, base: Base) bool {
+    if (sel base.symbol) { ret true; }
+    if (sel base.value)  { ret outside(s, base.value); }
+    if (sel base.fresh)  { ret outside(s, base.fresh.value); }
+    if (sel base.slot) {
+        val at: *InstructionData = ?s.b.instructions.data[base.slot];
+        if (sel at.place.placed) { ret position(s, at.place.placed) == NONE; }
+    }
+    ret false;
+}
+
+# how a place at an address the loop defines moves from trip to trip, none where it is not a moving place: a stepping
+# parameter plus an offset the loop does not define, or a base the loop does not define plus a multiple of a stepping
+# integer parameter as wide as the pointer, which steps the address by the same bytes whatever it wraps to
+fun moving(s: *Run, p: Place) opt[Moving] {
+    if (!p.sized || p.offset.bits == 0 || p.offset.bits > 64) { ret opt[Moving].none{}; }
+    var step: i128  = 0;
+    var iv:   Value = 0;
+    if (sel p.base.value) {
+        val opt_step: opt[induction.Step] = stepping(s, p.base.value);
+        if (sel opt_step.some) {
+            if (p.offset.has && !outside(s, p.offset.value)) { ret opt[Moving].none{}; }
+            step = opt_step.some.step::i128;
+            iv   = p.base.value;
+        }
+    }
+    if (step == 0) {
+        if (!p.offset.has || p.offset.unsigned || !invariant(s, p.base)) { ret opt[Moving].none{}; }
+        val opt_step: opt[induction.Step] = stepping(s, p.offset.value);
+        if (sel opt_step.none) { ret opt[Moving].none{}; }
+        val res_width: res[u32, type_table.Error] = type_table.width(?s.m.types, s.b.values.data[p.offset.value].type);
+        if (sel res_width.err)             { ret opt[Moving].none{}; }
+        if (res_width.ok != p.offset.bits) { ret opt[Moving].none{}; }
+        step = p.offset.scale::i128 * opt_step.some.step::i128;
+        iv   = p.offset.value;
+    }
+    val bound: i128 = 1::i128 << 62;
+    if (step == 0 || step >= bound || step <= -bound) { ret opt[Moving].none{}; }
+    ret opt[Moving].some{Moving{iv: iv, step: step::i64}};
+}
+
+# the group of an access of place `p` of a value `v`, moving as `mv` says, a new one where no group's place is exactly
+# `p`
+fun group_of(s: *Run, p: Place, v: Value, mv: Moving) res[u32, refusal.Error] {
     val ty:     Type = s.b.values.data[v].type;
     val secret: bool = s.b.values.data[v].secret;
     var g:      u32  = 0;
@@ -275,7 +405,7 @@ fun group_of(s: *Run, p: Place, v: Value) res[u32, refusal.Error] {
     # loop
     var whole: Place = p;
     whole.starts = opt[Span].none{};
-    val res_pushed: res[usize, allocator.Error] = vector.push[Group](?s.groups, Group{place: whole, ty: ty, secret: secret, fine: true, loads: 0, stores: 0, entry: false, proof: NO_INSTRUCTION});
+    val res_pushed: res[usize, allocator.Error] = vector.push[Group](?s.groups, Group{place: whole, ty: ty, secret: secret, fine: true, loads: 0, stores: 0, entry: false, proof: NO_INSTRUCTION, step: mv.step, iv: mv.iv, feed: g, feeds: false});
     if (sel res_pushed.err) { ret res[u32, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
     ret res[u32, refusal.Error].ok{g};
 }
@@ -306,9 +436,15 @@ fun gather(s: *Run) err[refusal.Error] {
                     store = true;
                     taken = true;
                 }
-                if (taken) { taken = scalar(s.m, s.b.values.data[v].type) && outside(s, d.operands.data[0]); }
+                var mv: Moving = Moving{iv: 0, step: 0};
+                if (taken) { taken = scalar(s.m, s.b.values.data[v].type); }
+                if (taken && !outside(s, d.operands.data[0])) {
+                    val opt_moving: opt[Moving] = moving(s, e.places.data[0]);
+                    if (sel opt_moving.some) { mv = opt_moving.some; }
+                    or                       { taken = false; }
+                }
                 if (taken) {
-                    val res_group: res[u32, refusal.Error] = group_of(s, e.places.data[0], v);
+                    val res_group: res[u32, refusal.Error] = group_of(s, e.places.data[0], v, mv);
                     if (sel res_group.err) {
                         memory.dnit(?e);
                         ret err[refusal.Error].err{res_group.err};
@@ -358,8 +494,8 @@ fun access_at(s: *Run, i: Instruction) u32 {
     ret NONE;
 }
 
-# keep in memory each place a writer of the loop other than its own stores may touch, and each no store writes or
-# no load reads
+# keep in memory each place a writer of the loop other than its own stores may touch, and each place that does not
+# move that no store writes or no load reads
 fun judge(s: *Run) err[refusal.Error] {
     var places: vector.Vector[Place] = vector.init[Place](s.m.a);
     fin { vector.dnit[Place](?places); }
@@ -368,7 +504,7 @@ fun judge(s: *Run) err[refusal.Error] {
     var g: u32 = 0;
     for (g::usize < s.groups.len) {
         val gr: *Group = ?s.groups.data[g];
-        if (gr.stores == 0 || gr.loads == 0) { gr.fine = false; }
+        if (gr.step == 0 && (gr.stores == 0 || gr.loads == 0)) { gr.fine = false; }
         if (gr.fine) {
             places.data[0] = gr.place;
             val whole: Effect = Effect{reads: true, writes: true, anywhere: false, ordered: false, kept: false, places: places};
@@ -414,6 +550,68 @@ fun remark_kept(s: *Run, g: u32, whole: Effect) err[refusal.Error] {
         a = a + 1;
     }
     ret err[refusal.Error].ok{};
+}
+
+# find the group that feeds each moving place: the one a step ahead of it, of its type and secrecy
+fun link(s: *Run) {
+    var g: u32 = 0;
+    for (g::usize < s.groups.len) {
+        val gr: *Group = ?s.groups.data[g];
+        if (gr.step != 0) {
+            gr.feed = NONE;
+            var h: u32 = 0;
+            for (h::usize < s.groups.len) {
+                val hr: *Group = ?s.groups.data[h];
+                if (h != g && hr.step == gr.step && hr.iv == gr.iv && hr.secret == gr.secret && type_table.same(hr.ty, gr.ty)) {
+                    val opt_apart: opt[i64] = memory.distance(gr.place, hr.place);
+                    if (sel opt_apart.some && opt_apart.some == gr.step) { gr.feed = h; }
+                }
+                h = h + 1;
+            }
+        }
+        g = g + 1;
+    }
+}
+
+# note which groups feed a group still carried
+fun note_feeds(s: *Run) {
+    var g: usize = 0;
+    for (g < s.groups.len) {
+        s.groups.data[g].feeds = false;
+        g                      = g + 1;
+    }
+    g = 0;
+    for (g < s.groups.len) {
+        val gr: *Group = ?s.groups.data[g];
+        if (gr.fine && gr.feed != NONE && gr.feed::usize != g) { s.groups.data[gr.feed].feeds = true; }
+        g = g + 1;
+    }
+}
+
+# keep in memory each moving place whose value on entry to the header a load reads where no place feeds it, and each
+# one fed by a place kept in memory, answering whether any place is still carried
+fun propagate(s: *Run) bool {
+    var changed: bool = true;
+    for (changed) {
+        changed = false;
+        var g: usize = 0;
+        for (g < s.groups.len) {
+            val gr: *Group = ?s.groups.data[g];
+            if (gr.fine && gr.step != 0) {
+                if ((gr.feed == NONE && gr.entry) || (gr.feed != NONE && !s.groups.data[gr.feed].fine)) {
+                    gr.fine = false;
+                    changed = true;
+                }
+            }
+            g = g + 1;
+        }
+    }
+    var g: usize = 0;
+    for (g < s.groups.len) {
+        if (s.groups.data[g].fine) { ret true; }
+        g = g + 1;
+    }
+    ret false;
 }
 
 # what the place of group `g` holds at the end of the block at position `k`
@@ -479,8 +677,9 @@ fun settle(s: *Run, g: u32) res[bool, refusal.Error] {
     ret res[bool, refusal.Error].ok{true};
 }
 
-# mark the parameter a value reads, and through the edges into its block every parameter it reads in turn
-fun require(s: *Run, sym: u64) err[refusal.Error] {
+# mark the parameter a value of group `g` reads, and through the edges into its block every parameter it reads in
+# turn, but for the header's of a moving place, which the edges back into it pass the feeding group's values
+fun require(s: *Run, g: u32, sym: u64) err[refusal.Error] {
     if (!is_param(sym)) { ret err[refusal.Error].ok{}; }
     var work: vector.Vector[u32] = vector.init[u32](s.m.a);
     fin { vector.dnit[u32](?work); }
@@ -491,9 +690,11 @@ fun require(s: *Run, sym: u64) err[refusal.Error] {
         vector.truncate[u32](?work, work.len - 1);
         if (!s.need.data[k]) {
             s.need.data[k] = true;
+            var preds_len: usize = s.b.blocks.data[s.blocks.data[k]].predecessors.len;
+            if (k == 0 && s.groups.data[g].step != 0) { preds_len = 0; }
             val preds: *vector.Vector[Predecessor] = ?s.b.blocks.data[s.blocks.data[k]].predecessors;
             var p:     usize                       = 0;
-            for (p < preds.len) {
+            for (p < preds_len) {
                 val from: u32 = source_position(s, preds.data[p]);
                 if (from != NONE) {
                     val o: u64 = end_of(s, from);
@@ -526,11 +727,24 @@ fun read_values(s: *Run, g: u32) err[refusal.Error] {
             if (x.store) { cur = valued(s.b.instructions.data[x.at].operands.data[1]); }
             or {
                 x.value = cur;
-                val err_required: err[refusal.Error] = require(s, cur);
+                val err_required: err[refusal.Error] = require(s, g, cur);
                 if (sel err_required.err) { ret err_required; }
             }
         }
         a = a + 1;
+    }
+    # a group that feeds another holds a value at the end of each edge back into the header
+    if (s.groups.data[g].feeds) {
+        val preds: *vector.Vector[Predecessor] = ?s.b.blocks.data[s.header].predecessors;
+        var p:     usize                       = 0;
+        for (p < preds.len) {
+            val from: u32 = source_position(s, preds.data[p]);
+            if (from != NONE) {
+                val err_required: err[refusal.Error] = require(s, g, end_of(s, from));
+                if (sel err_required.err) { ret err_required; }
+            }
+            p = p + 1;
+        }
     }
     s.groups.data[g].entry = s.need.data[0];
     ret err[refusal.Error].ok{};
@@ -551,16 +765,102 @@ fun load_at(s: *Run, i: Instruction) u32 {
     ret n;
 }
 
+# whether a value of the loop may be copied into the preheader as it stands on the first trip: a value the loop does not
+# define, a parameter of the header, or the one result of an instruction that may run anywhere over such values
+fun copyable(s: *Run, v: Value, depth: u32) bool {
+    if (outside(s, v)) { ret true; }
+    val def: Def = s.b.values.data[v].def;
+    if (sel def.parameter) { ret def.parameter.block == s.header; }
+    if (!(sel def.result)) { ret false; }
+    if (depth >= DEPTH)    { ret false; }
+    val d:       *InstructionData = ?s.b.instructions.data[def.result.instruction];
+    val opt_row: opt[*Row]        = table.at(d.opcode);
+    if (sel opt_row.none) { ret false; }
+    val fx: *Effects = ?opt_row.some.effects;
+    if (!fx.speculatable || fx.reads || fx.writes || d.results.len != 1 || d.edges.len != 0) { ret false; }
+    if (d.metadata.flags.volatile || d.metadata.flags.kept)                                  { ret false; }
+    var n: usize = 0;
+    for (n < d.operands.len) {
+        if (!copyable(s, d.operands.data[n], depth + 1)) { ret false; }
+        n = n + 1;
+    }
+    ret true;
+}
+
+# whether the instructions of a block ahead of its last reached every byte of place `p` at alignment `align`, with
+# nothing between that access and the branch that may end that memory's life
+fun reached(s: *Run, k: Block, p: Place, align: u64) res[bool, refusal.Error] {
+    var j: Instruction = s.b.blocks.data[k].last;
+    if (j != NO_INSTRUCTION) { j = s.b.instructions.data[j].prev; }
+    for (j != NO_INSTRUCTION) {
+        val d:       *InstructionData = ?s.b.instructions.data[j];
+        val opt_row: opt[*Row]        = table.at(d.opcode);
+        if (sel opt_row.none) { ret res[bool, refusal.Error].err{refusal.Error.reason{"an instruction whose opcode has no row"}}; }
+        if (read.calls(d))    { ret res[bool, refusal.Error].ok{false}; }
+        if (opt_row.some.effects.reads || opt_row.some.effects.writes) {
+            var res_effect: res[Effect, refusal.Error] = memory.effect_of(s.mem, j);
+            if (sel res_effect.err) { ret res[bool, refusal.Error].err{res_effect.err}; }
+            val e:     Effect = res_effect.ok;
+            var plain: bool   = !e.anywhere && !e.ordered && e.places.len != 0;
+            var n:     usize  = 0;
+            for (n < e.places.len) {
+                if (!e.places.data[n].sized) { plain = false; }
+                n = n + 1;
+            }
+            memory.dnit(?res_effect.ok);
+            if (!plain) { ret res[bool, refusal.Error].ok{false}; }
+            val res_covers: res[bool, refusal.Error] = memory.covers(s.mem, j, p, align);
+            if (sel res_covers.err) { ret res_covers; }
+            if (res_covers.ok)      { ret res_covers; }
+        }
+        j = d.prev;
+    }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# whether a load of moving group `g` like `load`, at the place it reaches where the stepping parameter holds what each
+# edge into the header from outside the loop passes it, cannot fault: on every such edge that place lies inside a
+# global or the edge's block reached it (`reached`)
+fun entered_safely(s: *Run, g: u32, load: Instruction, sources: Slice[Source]) res[bool, refusal.Error] {
+    val gr:    *Group = ?s.groups.data[g];
+    val def:   Def    = s.b.values.data[gr.iv].def;
+    val align: u64    = alignment(?s.b.instructions.data[load]);
+    if (sources.size == 0)    { ret res[bool, refusal.Error].ok{false}; }
+    if (!(sel def.parameter)) { ret res[bool, refusal.Error].ok{false}; }
+    val index: usize = def.parameter.index::usize;
+    var n:     usize = 0;
+    for (n < sources.size) {
+        val d:    *InstructionData = ?s.b.instructions.data[sources.data[n].branch];
+        val edge: usize            = sources.data[n].edge::usize;
+        if (!(sel d.place.placed))                     { ret res[bool, refusal.Error].ok{false}; }
+        if (index >= d.edges.data[edge].arguments.len) { ret res[bool, refusal.Error].ok{false}; }
+        var p: Place = s.groups.data[g].place;
+        p.sized = true;
+        val res_moved: res[opt[Place], refusal.Error] = memory.moved(s.mem, p, gr.iv, d.edges.data[edge].arguments.data[index]);
+        if (sel res_moved.err)     { ret res[bool, refusal.Error].err{res_moved.err}; }
+        if (sel res_moved.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+        if (!memory.contains(s.mem, res_moved.ok.some)) {
+            val res_reached: res[bool, refusal.Error] = reached(s, d.place.placed, res_moved.ok.some, align);
+            if (sel res_reached.err) { ret res_reached; }
+            if (!res_reached.ok)     { ret res_reached; }
+        }
+        n = n + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
 # find for each place whose entry value a load reads a load of the header that runs on every entry ahead of anything
-# that traps or writes, or a load of it inside a global, and keep in memory each place with neither
-fun prove(s: *Run, order: *vector.Vector[u32]) err[refusal.Error] {
+# that traps or writes, or for a place that does not move a load of it inside a global, or for a moving place a load
+# of it that cannot fault where the loop is entered (`entered_safely`), and keep in memory each place with none. a
+# moving place's load is taken only where its address may be copied into the preheader (`copyable`)
+fun prove(s: *Run, order: *vector.Vector[u32], sources: Slice[Source]) err[refusal.Error] {
     var j: Instruction = s.b.blocks.data[s.blocks.data[0]].first;
     for (j != NO_INSTRUCTION) {
         val at:     u32  = load_at(s, j);
         var passed: bool = false;
         if (at != NONE) {
             val gr: *Group = ?s.groups.data[s.accesses.data[at].group];
-            if (gr.fine && gr.entry) {
+            if (gr.fine && gr.entry && (gr.step == 0 || copyable(s, s.b.instructions.data[j].operands.data[0], 0))) {
                 if (gr.proof == NO_INSTRUCTION) {
                     gr.proof = j;
                     val res_pushed: res[usize, allocator.Error] = vector.push[u32](order, s.accesses.data[at].group);
@@ -583,10 +883,15 @@ fun prove(s: *Run, order: *vector.Vector[u32]) err[refusal.Error] {
             var n: usize = 0;
             for (n < s.accesses.len && gr.proof == NO_INSTRUCTION) {
                 val a: Access = s.accesses.data[n];
-                if (a.group == g && !a.store) {
+                if (a.group == g && !a.store && gr.step == 0) {
                     val res_contained: res[bool, refusal.Error] = memory.contained(s.mem, a.at);
                     if (sel res_contained.err) { ret err[refusal.Error].err{res_contained.err}; }
                     if (res_contained.ok)      { gr.proof = a.at; }
+                }
+                or (a.group == g && !a.store && copyable(s, s.b.instructions.data[a.at].operands.data[0], 0)) {
+                    val res_safe: res[bool, refusal.Error] = entered_safely(s, g, a.at, sources);
+                    if (sel res_safe.err) { ret err[refusal.Error].err{res_safe.err}; }
+                    if (res_safe.ok)      { gr.proof = a.at; }
                 }
                 n = n + 1;
             }
@@ -601,17 +906,75 @@ fun prove(s: *Run, order: *vector.Vector[u32]) err[refusal.Error] {
     ret err[refusal.Error].ok{};
 }
 
-# a copy of load `load` made just before instruction `before`, its result
-fun copy_load(s: *Run, load: Instruction, before: Instruction) res[Value, refusal.Error] {
-    val d:  *InstructionData = ?s.b.instructions.data[load];
+# the metadata a copy of an instruction carries: its own record of where it came from and what it holds
+fun copied_metadata(d: *InstructionData) Metadata {
     var md: Metadata;
     md.location = d.metadata.location;
     md.site     = d.metadata.site;
     md.flags    = d.metadata.flags;
     md.secret   = d.metadata.secret;
     md.publics  = d.metadata.publics;
-    val opcode:  u32       = d.opcode;
-    val opt_row: opt[*Row] = table.at(opcode);
+    ret md;
+}
+
+# what value `v` of the loop holds on the first trip, made just before instruction `before` at the end of the
+# preheader: each header parameter what the preheader passes it, and each instruction of the loop copied over those
+# (`copyable`), each copy made once in `made`
+fun copy_value(s: *Run, v: Value, before: Instruction, made: *vector.Vector[Copy]) res[Value, refusal.Error] {
+    if (outside(s, v)) { ret res[Value, refusal.Error].ok{v}; }
+    var n: usize = 0;
+    for (n < made.len) {
+        if (made.data[n].from == v) { ret res[Value, refusal.Error].ok{made.data[n].to}; }
+        n = n + 1;
+    }
+    val def: Def = s.b.values.data[v].def;
+    if (sel def.parameter) {
+        val br: *InstructionData = ?s.b.instructions.data[before];
+        val k:  usize            = def.parameter.index::usize;
+        if (def.parameter.block != s.header || br.edges.len != 1 || br.edges.data[0].block != s.header || k >= br.edges.data[0].arguments.len) { ret res[Value, refusal.Error].err{refusal.Error.reason{"a carried address reads a parameter the preheader does not pass"}}; }
+        ret res[Value, refusal.Error].ok{br.edges.data[0].arguments.data[k]};
+    }
+    if (!(sel def.result)) { ret res[Value, refusal.Error].err{refusal.Error.reason{"a carried address reads a value no instruction makes"}}; }
+    val d:       *InstructionData = ?s.b.instructions.data[def.result.instruction];
+    val opt_row: opt[*Row]        = table.at(d.opcode);
+    if (sel opt_row.none) { ret res[Value, refusal.Error].err{refusal.Error.reason{"a copied instruction has no opcode row"}}; }
+    var ops:  vector.Vector[Value]     = vector.init[Value](s.m.a);
+    var imms: vector.Vector[Immediate] = vector.init[Immediate](s.m.a);
+    fin {
+        vector.dnit[Value](?ops);
+        vector.dnit[Immediate](?imms);
+    }
+    n = 0;
+    for (n < s.b.instructions.data[def.result.instruction].operands.len) {
+        val res_op: res[Value, refusal.Error] = copy_value(s, s.b.instructions.data[def.result.instruction].operands.data[n], before, made);
+        if (sel res_op.err) { ret res_op; }
+        val res_pushed: res[usize, allocator.Error] = vector.push[Value](?ops, res_op.ok);
+        if (sel res_pushed.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        n = n + 1;
+    }
+    val at: *InstructionData = ?s.b.instructions.data[def.result.instruction];
+    n = 0;
+    for (n < at.immediates.len) {
+        val res_imm: res[usize, allocator.Error] = vector.push[Immediate](?imms, at.immediates.data[n]);
+        if (sel res_imm.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_imm.err}}; }
+        n = n + 1;
+    }
+    val res_made: res[Instruction, module.Error] = body.builder_make(s.m, s.f, opt_row.some, Request{opcode: at.opcode, operands: Slice[Value]{data: ops.data, size: ops.len}, immediates: Slice[Immediate]{data: imms.data, size: imms.len}, targets: Slice[Branch]{data: nil, size: 0}}, copied_metadata(at));
+    if (sel res_made.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{res_made.err}}; }
+    val err_placed: err[refusal.Error] = edit(body.insert(s.m, s.f, before, res_made.ok));
+    if (sel err_placed.err) { ret res[Value, refusal.Error].err{err_placed.err}; }
+    val to:         Value                       = s.b.instructions.data[res_made.ok].results.data[0];
+    val res_pushed: res[usize, allocator.Error] = vector.push[Copy](made, Copy{from: v, to: to});
+    if (sel res_pushed.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret res[Value, refusal.Error].ok{to};
+}
+
+# a copy of load `load` from address `address` made just before instruction `before`, its result
+fun copy_load(s: *Run, load: Instruction, address: Value, before: Instruction) res[Value, refusal.Error] {
+    val d:       *InstructionData = ?s.b.instructions.data[load];
+    val md:      Metadata         = copied_metadata(d);
+    val opcode:  u32              = d.opcode;
+    val opt_row: opt[*Row]        = table.at(opcode);
     if (sel opt_row.none) { ret res[Value, refusal.Error].err{refusal.Error.reason{"a copied load has no opcode row"}}; }
     var imms: vector.Vector[Immediate] = vector.init[Immediate](s.m.a);
     fin { vector.dnit[Immediate](?imms); }
@@ -621,8 +984,8 @@ fun copy_load(s: *Run, load: Instruction, before: Instruction) res[Value, refusa
         if (sel res_imm.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_imm.err}}; }
         n = n + 1;
     }
-    var address:  [1]Value                       = [1]Value{d.operands.data[0]};
-    val res_made: res[Instruction, module.Error] = body.builder_make(s.m, s.f, opt_row.some, Request{opcode: opcode, operands: Slice[Value]{data: ?address[0], size: 1}, immediates: Slice[Immediate]{data: imms.data, size: imms.len}, targets: Slice[Branch]{data: nil, size: 0}}, md);
+    var at:       [1]Value                       = [1]Value{address};
+    val res_made: res[Instruction, module.Error] = body.builder_make(s.m, s.f, opt_row.some, Request{opcode: opcode, operands: Slice[Value]{data: ?at[0], size: 1}, immediates: Slice[Immediate]{data: imms.data, size: imms.len}, targets: Slice[Branch]{data: nil, size: 0}}, md);
     if (sel res_made.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{res_made.err}}; }
     val err_placed: err[refusal.Error] = edit(body.insert(s.m, s.f, before, res_made.ok));
     if (sel err_placed.err) { ret res[Value, refusal.Error].err{err_placed.err}; }
@@ -649,6 +1012,34 @@ fun resolve(s: *Run, g: u32, sym: u64) Value {
     ret (at - 1)::Value;
 }
 
+# what group `h` holds at the end of the source of edge `src` back into the header, once carried, none where it was
+# not noted
+fun fed(s: *Run, h: u32, src: Source) opt[Value] {
+    var n: usize = 0;
+    for (n < s.ends.len) {
+        val e: End = s.ends.data[n];
+        if (e.group == h && e.branch == src.branch && e.edge == src.edge) { ret opt[Value].some{e.value}; }
+        n = n + 1;
+    }
+    ret opt[Value].none{};
+}
+
+# note what group `g`, just carried, holds at the end of the source of each edge back into the header
+fun note_ends(s: *Run, g: u32) err[refusal.Error] {
+    val preds: *vector.Vector[Predecessor] = ?s.b.blocks.data[s.header].predecessors;
+    var p:     usize                       = 0;
+    for (p < preds.len) {
+        val from: u32 = source_position(s, preds.data[p]);
+        if (from != NONE) {
+            val end:        End                         = End{group: g, branch: preds.data[p].instruction, edge: preds.data[p].edge, value: resolve(s, g, end_of(s, from))};
+            val res_pushed: res[usize, allocator.Error] = vector.push[End](?s.ends, end);
+            if (sel res_pushed.err) { ret lost(res_pushed.err); }
+        }
+        p = p + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
 # carry group `g`, whose entry value is `entry` where a load reads it
 fun carry(s: *Run, g: u32, entry: opt[Value]) err[refusal.Error] {
     val gr:       Group              = s.groups.data[g];
@@ -665,6 +1056,18 @@ fun carry(s: *Run, g: u32, entry: opt[Value]) err[refusal.Error] {
                 brk;
             }
             n = n + 1;
+        }
+        # a group no load reads, which only feeds another, stands in with a value it stores
+        if (n == s.accesses.len) {
+            n = 0;
+            for (n < s.accesses.len) {
+                val a: Access = s.accesses.data[n];
+                if (a.group == g && a.store) {
+                    holder = s.b.instructions.data[a.at].operands.data[1];
+                    brk;
+                }
+                n = n + 1;
+            }
         }
     }
     var incoming: vector.Vector[Value]  = vector.init[Value](s.m.a);
@@ -716,7 +1119,12 @@ fun carry(s: *Run, g: u32, entry: opt[Value]) err[refusal.Error] {
             j = j + 1;
         }
         if (from == NONE || into == NONE || args.len == 0 || s.made.data[into] != s.b.blocks.data[to].parameters.data[args.len - 1]) { ret err[refusal.Error].err{refusal.Error.reason{"a carried parameter is not its block's last"}}; }
-        args.data[args.len - 1] = resolve(s, g, end_of(s, from));
+        if (into == 0 && gr.step != 0) {
+            val opt_fed: opt[Value] = fed(s, gr.feed, src);
+            if (sel opt_fed.none) { ret err[refusal.Error].err{refusal.Error.reason{"an edge back into a header passes no value of the group feeding a moving place"}}; }
+            args.data[args.len - 1] = opt_fed.some;
+        }
+        or { args.data[args.len - 1] = resolve(s, g, end_of(s, from)); }
         val err_moved: err[refusal.Error] = edit(body.retarget(s.m, s.f, src.branch, src.edge, to, Slice[Value]{data: args.data, size: args.len}));
         if (sel err_moved.err) { ret err_moved; }
         n = n + 1;
@@ -794,16 +1202,22 @@ fun loop(s: *Run, header: Block) res[bool, refusal.Error] {
     if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
     s.mem = res_memory_of.ok;
 
+    val res_inductions_of: res[*Inductions, refusal.Error] = analysis.inductions_of(s.c.cache, s.f);
+    if (sel res_inductions_of.err) { ret res[bool, refusal.Error].err{res_inductions_of.err}; }
+    s.ind    = res_inductions_of.ok;
+    s.lp     = lp;
+    s.header = header;
+    val before: u64 = s.carried;
+
     val err_gathered: err[refusal.Error] = gather(s);
     if (sel err_gathered.err) { ret res[bool, refusal.Error].err{err_gathered.err}; }
     val err_judged: err[refusal.Error] = judge(s);
     if (sel err_judged.err) { ret res[bool, refusal.Error].err{err_judged.err}; }
+    link(s);
+    note_feeds(s);
 
     # settle each place and find the loads it needs, keeping the needs of the place and its values per access
-    var needs: vector.Vector[bool] = vector.init[bool](s.m.a);
-    fin { vector.dnit[bool](?needs); }
-    var any: bool = false;
-    var g:   u32  = 0;
+    var g: u32 = 0;
     for (g::usize < s.groups.len) {
         if (s.groups.data[g].fine) {
             val res_settled: res[bool, refusal.Error] = settle(s, g);
@@ -812,57 +1226,91 @@ fun loop(s: *Run, header: Block) res[bool, refusal.Error] {
             or {
                 val err_read: err[refusal.Error] = read_values(s, g);
                 if (sel err_read.err) { ret res[bool, refusal.Error].err{err_read.err}; }
-                any = true;
             }
         }
         g = g + 1;
     }
-    if (!any) { ret res[bool, refusal.Error].ok{false}; }
+    if (!propagate(s)) { ret res[bool, refusal.Error].ok{false}; }
 
     var order: vector.Vector[u32] = vector.init[u32](s.m.a);
     fin { vector.dnit[u32](?order); }
-    val err_proved: err[refusal.Error] = prove(s, ?order);
+    val err_proved: err[refusal.Error] = prove(s, ?order, Slice[Source]{data: sources.data, size: sources.len});
     if (sel err_proved.err) { ret res[bool, refusal.Error].err{err_proved.err}; }
-    any = false;
-    g   = 0;
-    for (g::usize < s.groups.len) {
-        if (s.groups.data[g].fine) { any = true; }
-        g = g + 1;
-    }
-    if (!any) { ret res[bool, refusal.Error].ok{false}; }
+    if (!propagate(s))      { ret res[bool, refusal.Error].ok{false}; }
 
-    # the loads of the entry values, at the end of the preheader in the order their proofs run
+    # the loads of the entry values, at the end of the preheader in the order their proofs run, a moving place's from
+    # its address on the first trip
     var entries: vector.Vector[Value] = vector.init[Value](s.m.a);
-    fin { vector.dnit[Value](?entries); }
+    var copies:  vector.Vector[Copy]  = vector.init[Copy](s.m.a);
+    fin {
+        vector.dnit[Value](?entries);
+        vector.dnit[Copy](?copies);
+    }
     val err_entries: err[refusal.Error] = filled[Value](?entries, s.groups.len, 0);
     if (sel err_entries.err) { ret res[bool, refusal.Error].err{err_entries.err}; }
-    if (order.len != 0) {
-        val res_into: res[Block, refusal.Error] = preheader.make(s.m, s.f, s.b, s.c.cache, header, Slice[Source]{data: sources.data, size: sources.len}, Slice[Block]{data: outside.data, size: outside.len});
-        if (sel res_into.err) { ret res[bool, refusal.Error].err{res_into.err}; }
-        val end: Instruction = s.b.blocks.data[res_into.ok].last;
-        var n:   usize       = 0;
-        for (n < order.len) {
-            val res_copy: res[Value, refusal.Error] = copy_load(s, s.groups.data[order.data[n]].proof, end);
+    var made: bool        = false;
+    var end:  Instruction = NO_INSTRUCTION;
+    var n:    usize       = 0;
+    for (n < order.len) {
+        val h: u32 = order.data[n];
+        if (s.groups.data[h].fine) {
+            if (!made) {
+                val res_into: res[Block, refusal.Error] = preheader.make(s.m, s.f, s.b, s.c.cache, header, Slice[Source]{data: sources.data, size: sources.len}, Slice[Block]{data: outside.data, size: outside.len});
+                if (sel res_into.err) { ret res[bool, refusal.Error].err{res_into.err}; }
+                made = true;
+                end  = s.b.blocks.data[res_into.ok].last;
+            }
+            val proof:   Instruction = s.groups.data[h].proof;
+            var address: Value       = s.b.instructions.data[proof].operands.data[0];
+            if (s.groups.data[h].step != 0) {
+                val res_address: res[Value, refusal.Error] = copy_value(s, address, end, ?copies);
+                if (sel res_address.err) { ret res[bool, refusal.Error].err{res_address.err}; }
+                address = res_address.ok;
+            }
+            val res_copy: res[Value, refusal.Error] = copy_load(s, proof, address, end);
             if (sel res_copy.err) { ret res[bool, refusal.Error].err{res_copy.err}; }
-            entries.data[order.data[n]] = res_copy.ok;
-            n                           = n + 1;
+            entries.data[h] = res_copy.ok;
+        }
+        n = n + 1;
+    }
+
+    # carry each place, a place that feeds another ahead of it, noting what it holds at the end of each trip
+    note_feeds(s);
+    vector.truncate[End](?s.ends, 0);
+    var done: vector.Vector[bool] = vector.init[bool](s.m.a);
+    fin { vector.dnit[bool](?done); }
+    val err_done: err[refusal.Error] = filled[bool](?done, s.groups.len, false);
+    if (sel err_done.err) { ret res[bool, refusal.Error].err{err_done.err}; }
+    var progress: bool = true;
+    for (progress) {
+        progress = false;
+        g        = 0;
+        for (g::usize < s.groups.len) {
+            val gr: Group = s.groups.data[g];
+            if (gr.fine && !done.data[g] && (gr.feed == NONE || gr.feed == g || done.data[gr.feed])) {
+                done.data[g] = true;
+                progress     = true;
+                val res_settled: res[bool, refusal.Error] = settle(s, g);
+                if (sel res_settled.err) { ret res[bool, refusal.Error].err{res_settled.err}; }
+                if (!res_settled.ok)     { ret res[bool, refusal.Error].err{refusal.Error.reason{"a carried place settled once and not again"}}; }
+                val err_read: err[refusal.Error] = read_values(s, g);
+                if (sel err_read.err) { ret res[bool, refusal.Error].err{err_read.err}; }
+                var entry: opt[Value] = opt[Value].none{};
+                if (s.groups.data[g].entry) {
+                    if (entries.data[g] == 0) { ret res[bool, refusal.Error].err{refusal.Error.reason{"a carried place reads an entry value no load was made for"}}; }
+                    entry = opt[Value].some{entries.data[g]};
+                }
+                val err_carried: err[refusal.Error] = carry(s, g, entry);
+                if (sel err_carried.err) { ret res[bool, refusal.Error].err{err_carried.err}; }
+                if (s.groups.data[g].feeds) {
+                    val err_noted: err[refusal.Error] = note_ends(s, g);
+                    if (sel err_noted.err) { ret res[bool, refusal.Error].err{err_noted.err}; }
+                }
+            }
+            g = g + 1;
         }
     }
-    g = 0;
-    for (g::usize < s.groups.len) {
-        if (s.groups.data[g].fine) {
-            val res_settled: res[bool, refusal.Error] = settle(s, g);
-            if (sel res_settled.err) { ret res[bool, refusal.Error].err{res_settled.err}; }
-            if (!res_settled.ok)     { ret res[bool, refusal.Error].err{refusal.Error.reason{"a carried place settled once and not again"}}; }
-            val err_read: err[refusal.Error] = read_values(s, g);
-            if (sel err_read.err) { ret res[bool, refusal.Error].err{err_read.err}; }
-            var entry: opt[Value] = opt[Value].none{};
-            if (s.groups.data[g].entry) { entry = opt[Value].some{entries.data[g]}; }
-            val err_carried: err[refusal.Error] = carry(s, g, entry);
-            if (sel err_carried.err) { ret res[bool, refusal.Error].err{err_carried.err}; }
-        }
-        g = g + 1;
-    }
+    if (!made && s.carried == before) { ret res[bool, refusal.Error].ok{false}; }
     val err_dropped: err[allocator.Error] = cache.drop(s.c.cache, s.f, analysis.FLOW | analysis.OF_RANGES);
     if (sel err_dropped.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_dropped.err}}; }
     ret res[bool, refusal.Error].ok{true};
@@ -879,6 +1327,9 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     s.b        = res_body.ok;
     s.c        = c;
     s.mem      = nil;
+    s.lp       = 0;
+    s.header   = 0;
+    s.ind      = nil;
     s.blocks   = vector.init[u32](c.m.a);
     s.pos      = vector.init[u32](c.m.a);
     s.writers  = vector.init[Writer](c.m.a);
@@ -889,6 +1340,7 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     s.at_out   = vector.init[u64](c.m.a);
     s.need     = vector.init[bool](c.m.a);
     s.made     = vector.init[Value](c.m.a);
+    s.ends     = vector.init[End](c.m.a);
     s.carried  = 0;
     fin { run_dnit(?s); }
     var headers: vector.Vector[Block] = vector.init[Block](c.m.a);
