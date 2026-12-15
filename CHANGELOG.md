@@ -9,6 +9,33 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-15
+
+### Added
+
+- A parameter promise. `#[param(0, apart)]` on a function states that the bytes reached through that pointer parameter are written by no other pointer, and none another pointer reaches are written through it, for each call. Loads and stores rooted at it are apart from everything else, the inliner carries the promise onto a call no loop holds when the callee states `always`, and `--checks` builds a run-time check that traps on a broken promise (mach#5390).
+- The `fields` pass versions a loop that rereads a record's fields every trip on one guard that none of the loop's stores reach those fields, so the fast copy keeps them in registers. `Vector` fill and clear loops take a third fewer cycles (#1272).
+- One record of what a versioning guard proved, read by forward, dead store elimination and loop invariant motion, with its writer rules in `doc/analysis/proofs.md`. Jam keeps its result through it (#1169).
+- Remarks. A compilation that asks for them (`Options.remarks`, `--remarks`) returns each load that loop invariant motion or carry would have moved but for a store of the loop, naming the store, their locations and the parameter each address is reached from. Debug information is now decided by `Options.debug` (`--no-debug`), not by whether a module carries locations (#1280).
+- The `retype` pass types a plain load whose one reader is a bit cast as that cast's type, so a float table read as integers loads straight into its register (#1276).
+
+### Changed
+
+- A load may move out of a loop past a plain load of the header that stays, since which memory fault fires first is not promised (#1291).
+- x86-64 selects fused multiply-add in its 231, 213 and 132 forms, ties a result over a dying operand where an equal-cost form allows, and reads a loaded factor or addend from memory. mach-math's `exp` fast path is 36 instructions, from 44 (#1276).
+- A stored value is forwarded to a load in the block a single `br` enters (#1277).
+- Carry takes a store at a stepping address into the next trip's load of the element before it, and a select of 0 and 1 on a compare becomes the opposite compare. LangArena Levenshtein takes about a fifth fewer instructions (#1289, #1290).
+- The allocator holds a value in a register across each loop it is only read in, deciding a nest inward in one round, and cuts a value around calls in stated cold blocks, weighed by block frequency (#1238).
+- An allocation round decides more values, so the mach self-build takes 2.2% fewer instructions (#1054).
+- The allocator ranks a call-preserved register the whole linked group can share above a free one a call clobbers for one of its members, so a value cut at a cold call stays in one register (#1238). Values every write gives the same constant, and a float zero, are made again after a call in place of a spill (#1278).
+- x86-64 reads float sign masks for `fneg`, `fabs` and `fcopysign` from read-only data, scalar and packed at every width, through a datum a selection rule names (#1286).
+- Jam fuses a nest whose stores sit at an offset the outer index forms, as `s[k*n+j]`, and one indexed by a narrow parameter (#1169).
+- An offered body that names a merged definition, such as a generic instance, is offered, so `inline("always")` holds across modules (#1287). An indirect sibling tail call is a jump (#1288).
+
+### Fixed
+
+- The `fields` guard covers every reload the stored run is formed from, the count and the stores' bases among them, so a loop whose store grows its own bound no longer keeps a stale field (#1306).
+
 ## [0.24.2] - 2026-12-14
 
 ### Added
