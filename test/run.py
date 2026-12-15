@@ -30,6 +30,9 @@
 # directives and labels included, as a symbol a case must not define, such as a pooled constant.
 # a `# bytes:` line names runs of bytes, in hex and separated by `;`, that the object of every
 # compile holds, for a target that writes no listing, as wasm's encoding of a memarg's offset.
+# a `# remarks:` line names fragments, separated by `;`, each held by exactly one remark an optimised compile of the
+# file with `--remarks` gives, its block's lines joined by spaces, and no other remark given, as the loads a store of
+# their loop keeps there. an unoptimised compile gives none, and either writes the object it writes without them.
 # every SPIR-V module a compile writes passes spirv-val. an object declares Linkage, which no
 # consumer takes, so it is held to the universal rules of the version it declares, and a finished
 # module to its target's environment with the facts that environment holds and the file's
@@ -180,6 +183,22 @@ def said_of(stderr):
     return out
 
 
+def remarks_of(stderr):
+    # the remark blocks on stderr, each its lines stripped and joined by spaces
+    out, block = [], None
+    for line in stderr.splitlines():
+        if not line.strip():
+            block = None
+            continue
+        if not line[0].isspace():
+            block = [line.strip()] if line.startswith('remark') else None
+            if block is not None:
+                out.append(block)
+        elif block is not None:
+            block.append(line.strip())
+    return [' '.join(' '.join(b).split()) for b in out]
+
+
 def instructions(path):
     # the text of every instruction line of a listing, its spaces collapsed
     out = []
@@ -254,6 +273,25 @@ def one(cfg, version, path):
                         told = validate(cfg, path, t, flags, image)
                         if isinstance(told, str):
                             fails.append(f'{rel} [{where}, {state}] image {told}')
+            if 'remarks' in h:
+                marked = os.path.join(out, f'{name}.{where}.{state}.remarked.o')
+                q = subprocess.run(base + ['--remarks', '-o', marked], capture_output=True, text=True)
+                given = remarks_of(q.stderr)
+                if q.returncode != 0:
+                    fails.append(f'{rel} [{where}, {state}] remarks exit {q.returncode}: ' + ' '.join(said_of(q.stderr)[:3]))
+                    continue
+                if open(marked, 'rb').read() != open(obj, 'rb').read():
+                    fails.append(f'{rel} [{where}, {state}] the object differs with remarks asked')
+                if state != 'on':
+                    if given:
+                        fails.append(f'{rel} [{where}, {state}] gave remarks: ' + '; '.join(given))
+                else:
+                    asked = [' '.join(f.split()) for f in h['remarks'].split(';') if f.strip()]
+                    unmet = [f for f in asked if sum(f in g for g in given) != 1]
+                    if unmet:
+                        fails.append(f'{rel} [{where}, {state}] no one remark holds ' + '; '.join(unmet))
+                    if len(given) != len(asked):
+                        fails.append(f'{rel} [{where}, {state}] gave {len(given)} remarks, not {len(asked)}: ' + '; '.join(given))
             if 'bytes' in h:
                 held = open(obj, 'rb').read()
                 lost = [r.strip() for r in h['bytes'].split(';') if r.strip() and bytes.fromhex(r.strip()) not in held]
