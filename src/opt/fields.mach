@@ -1,0 +1,638 @@
+# loop versioning on a record's fields: a loop that stores through a buffer and reloads fields of a record on every
+# trip, since a store might land in the record, is entered on a test that its stores' runs share no byte with the
+# fields, and the guard records what it proved, so the rows after it hold the fields in registers
+#
+# a loop is taken where it is the innermost and its header ends in a branch on an unsigned compare of a parameter
+# stepping by one (`mirl.pass.analysis.induction`) below a bound, into a block of the loop only the header enters and
+# out of the loop, and every edge into the header from outside passes the parameter one start. the bound is a value
+# the loop does not define or the result of a plain load of the header at an address it does not define. every
+# instruction of the loop that writes memory is a plain store outside the header, at that parameter scaled by a
+# positive stride, plus a constant, from a base that is a value the loop does not define or the result of a plain load
+# of the header or the block it enters, at an address it does not define. the fields are its plain loads at an address
+# the loop does not define that a store may touch (`mirl.pass.analysis.memory.alias`), and there is at least one. no
+# value of the loop is read after it, and it holds at most GROWTH instructions.
+#
+# the guard stands ahead of the header, entered from every edge into it from outside the loop, in two blocks. the
+# first loads the bound, at the address the loop loads it, and enters an unchanged copy of the loop where the start
+# is not below it. the second loads the bases, runs each store's run from the base plus the start times the stride
+# plus the constant up to the base plus the bound less one times the stride plus the constant and the store's size,
+# and the fields' run of each root they are read from, from the least to the greatest byte they read. it enters the
+# copy where any store's run shares a byte with a fields' run (`mirl.opt.overlap.test`), and the loop through a block
+# of its own otherwise. the copy is made before any side is written, so it stands on none.
+#
+# why it is right: where the guard enters the loop, the stores of each trip land in their runs as long as the base and
+# bound loads read what the guard read, since the parameter is the start on the first trip, which the guard found
+# below the bound, and below the bound the header read on every trip that reaches a store. those loads read what the
+# guard read as long as no store landed in a field, and no store did, since each landed in its run, which shares no
+# byte with any field. so by induction over the loop's accesses in order, no store of it ever touches a field, and the
+# guard records that as a proof (`mirl.opt.overlap.prove`, doc/analysis/proofs.md): the stores on one side, the
+# fields on the other, under the block the guard enters the loop through, which rotation and unrolling keep ahead of
+# every block they make of the loop. the guard loads only what the loop loads on its first trip, the second block
+# only where that trip enters the body, so it faults only where the loop would have.
+#
+# coverage: the fields' runs read only their roots, which the loop does not define. a field is claimed only where no
+# loop around the loop defines its root either, so its run is the same on every trip of the loops around the guard and
+# the per-trip test covers every pair of trips (`overlap.prove`). a loop with no such field is left alone, since its
+# copy would gain nothing.
+#
+# it runs ahead of vectorisation, unrolling and rotation, so each sees the loop it entered, and loop invariant code
+# motion and common subexpression elimination follow it over the functions it changed, taking the fields the proof
+# holds apart out of the loop. a target whose addresses are not numbers has no test, and the pass does not apply
+# there. the guard runs on every entry, where the loop may run no trip, so it breaks constant time and every function
+# that requires it is skipped.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.build.builder;
+use mirl.build.remap;
+use mirl.build.remap.Remap;
+use mirl.ir.body;
+use mirl.ir.body.Source;
+use mirl.ir.cfg.copy;
+use mirl.ir.cfg.failure.Error;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.function.Body;
+use mirl.ir.function.MOST_PROOFS;
+use mirl.ir.id.Block;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Request;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.ir.value.Def;
+use mirl.legal.emit;
+use mirl.legal.emit.Site;
+use mirl.opt.overlap;
+use mirl.opt.preheader;
+use mirl.pass.analysis;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Effect;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.memory.Place;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+
+# the pass: it adds blocks and moves edges, so it keeps no analysis
+pub val FIELDS: Pass = Pass{name: "fields", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_MEMORY, preserves: cache.NONE, time: Time.breaks{}, applies: physical, counts: "loops versioned on their fields"};
+
+# the most instructions a loop it copies holds
+val GROWTH: usize = 64;
+
+# whether a target's addresses are numbers, which the test compares
+fun physical(g: *Ground) bool {
+    ret sel g.t.caps.addressing.physical;
+}
+
+rec Run {
+    c:       *Context;
+    f:       Function;
+    l:       *Loops;
+    ind:     *Inductions;
+    mem:     *Memory;
+    scratch: *allocator.Allocator;
+}
+
+# a store of the loop
+# ---
+# at:       the store
+# base:     the value its address is built from
+# from:     the load of the loop that defines the base, NO_INSTRUCTION where the loop does not define it
+# scale:    the stride its offset steps the parameter by
+# constant: the constant its offset adds
+# size:     the bytes it writes
+rec Store {
+    at:       Instruction;
+    base:     Value;
+    from:     Instruction;
+    scale:    i64;
+    constant: i64;
+    size:     u64;
+}
+
+# a load of a field, which reads `size` bytes from `base` plus `low`: the root value its address is built from where
+# the address is that value plus a constant, else the address itself
+rec Field {
+    at:   Instruction;
+    base: Value;
+    low:  i64;
+    size: u64;
+}
+
+# the bytes of the fields read from one base, from `base` plus `low` up to `base` plus `high`
+rec Record {
+    base: Value;
+    low:  i64;
+    high: i64;
+}
+
+# a loop it takes
+# ---
+# n:      the loop
+# head:   its header
+# word:   the type of its stepping parameter, as wide as an address
+# start:  the value the edge into the header passes the parameter
+# bound:  the value the parameter is compared below
+# loaded: the load of the loop that defines the bound, NO_INSTRUCTION where the loop does not define it
+# stores: every store of the loop
+# fields: every field
+rec Shape {
+    n:      u32;
+    head:   Block;
+    word:   Type;
+    start:  Value;
+    bound:  Value;
+    loaded: Instruction;
+    stores: vector.Vector[Store];
+    fields: vector.Vector[Field];
+}
+
+fun body_of(x: *Run) *Body {
+    ret ?x.c.m.functions.data[x.f].body;
+}
+
+fun refused[T](e: allocator.Error) res[T, refusal.Error] {
+    ret res[T, refusal.Error].err{refusal.Error.alloc{e}};
+}
+
+fun not_taken() res[opt[Shape], refusal.Error] {
+    ret res[opt[Shape], refusal.Error].ok{opt[Shape].none{}};
+}
+
+# the block an instruction stands in, NONE for one that stands in none
+fun block_of(b: *Body, i: Instruction) Block {
+    val at: InstructionData = b.instructions.data[i];
+    if (sel at.place.placed) { ret at.place.placed; }
+    ret graph.NONE;
+}
+
+# the block a value is defined in, NONE for a constant
+fun home(b: *Body, v: Value) Block {
+    val def: Def = b.values.data[v].def;
+    if (sel def.parameter) { ret def.parameter.block; }
+    if (sel def.result)    { ret block_of(b, def.result.instruction); }
+    ret graph.NONE;
+}
+
+# whether loop `lp` defines value `v`
+fun defines(x: *Run, lp: u32, v: Value) bool {
+    val at: Block = home(body_of(x), v);
+    ret at != graph.NONE && loops.contains(x.l, lp, at);
+}
+
+# the outermost loop around loop `n`, itself where none is
+fun outermost(l: *Loops, n: u32) u32 {
+    var at: u32 = n;
+    for (loops.loop(l, at).parent != graph.NONE) { at = loops.loop(l, at).parent; }
+    ret at;
+}
+
+fun integer_bits(x: *Run, ty: Type) u32 {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?x.c.m.types, ty);
+    if (sel res_shape.err)           { ret 0; }
+    if (!(sel res_shape.ok.integer)) { ret 0; }
+    ret res_shape.ok.integer.width;
+}
+
+# whether every use of a value stands in loop `n`
+fun used_inside(x: *Run, n: u32, v: Value) bool {
+    val b: *Body = body_of(x);
+    var u: usize = 0;
+    for (u < b.values.data[v].uses.len) {
+        val at: Block = block_of(b, b.values.data[v].uses.data[u].instruction);
+        if (at == graph.NONE || !loops.contains(x.l, n, at)) { ret false; }
+        u = u + 1;
+    }
+    ret true;
+}
+
+# whether no value loop `n` defines is read outside it, counting its instructions on the way, none past GROWTH
+fun kept_inside(x: *Run, n: u32) bool {
+    val b:      *Body      = body_of(x);
+    val blocks: Slice[u32] = loops.body(x.l, n);
+    var count:  usize      = 0;
+    var k:      usize      = 0;
+    for (k < blocks.size) {
+        val at: Block = blocks.data[k];
+        var p:  usize = 0;
+        for (p < b.blocks.data[at].parameters.len) {
+            if (!used_inside(x, n, b.blocks.data[at].parameters.data[p])) { ret false; }
+            p = p + 1;
+        }
+        var i: Instruction = b.blocks.data[at].first;
+        for (i != NO_INSTRUCTION) {
+            count = count + 1;
+            if (count > GROWTH) { ret false; }
+            var r: usize = 0;
+            for (r < b.instructions.data[i].results.len) {
+                if (!used_inside(x, n, b.instructions.data[i].results.data[r])) { ret false; }
+                r = r + 1;
+            }
+            i = b.instructions.data[i].next;
+        }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# whether value `v` is one the guard may read: one loop `n` does not define, or the result of a plain load at an
+# address it does not define, of block `at`
+fun readable(x: *Run, n: u32, at: Block, v: Value) bool {
+    if (!defines(x, n, v)) { ret true; }
+    val b:   *Body = body_of(x);
+    val def: Def   = b.values.data[v].def;
+    if (!(sel def.result)) { ret false; }
+    val i: Instruction      = def.result.instruction;
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (d.opcode != table.LOAD || block_of(b, i) != at)                                { ret false; }
+    if (d.metadata.flags.volatile || d.metadata.flags.kept || b.values.data[v].secret) { ret false; }
+    ret !defines(x, n, d.operands.data[0]);
+}
+
+# the one place an access lands, none for an effect with another count of places or one that is ordered or kept
+fun place_of(e: *Effect) opt[Place] {
+    if (e.anywhere || e.ordered || e.kept || e.places.len != 1) { ret opt[Place].none{}; }
+    ret opt[Place].some{e.places.data[0]};
+}
+
+# the load of loop `n` that defines value `v`, which `readable` found it to be, NO_INSTRUCTION where the loop does not
+# define it
+fun load_of(x: *Run, n: u32, v: Value) Instruction {
+    val def: Def = body_of(x).values.data[v].def;
+    if (!defines(x, n, v)) { ret NO_INSTRUCTION; }
+    if (!(sel def.result)) { ret NO_INSTRUCTION; }
+    ret def.result.instruction;
+}
+
+# the shape of loop `n`, none where the pass does not take it
+fun shape(x: *Run, n: u32) res[opt[Shape], refusal.Error] {
+    val b:    *Body = body_of(x);
+    val head: Block = loops.loop(x.l, n).header;
+    if (head == 0 || loops.children(x.l, n).size != 0) { ret not_taken(); }
+
+    # the header ends in a branch on an unsigned compare of a parameter stepping by one below a bound, into a block
+    # of the loop only it enters, and out of the loop
+    val last: *InstructionData = ?b.instructions.data[b.blocks.data[head].last];
+    if (last.opcode != table.CBR || last.operands.len != 1 || last.edges.len != 2) { ret not_taken(); }
+    val tested: Def = b.values.data[last.operands.data[0]].def;
+    if (!(sel tested.result)) { ret not_taken(); }
+    val test: *InstructionData = ?b.instructions.data[tested.result.instruction];
+    if (block_of(b, tested.result.instruction) != head || test.opcode != table.LT_U) { ret not_taken(); }
+    val into: Block = last.edges.data[0].block;
+    if (!loops.contains(x.l, n, into) || loops.contains(x.l, n, last.edges.data[1].block)) { ret not_taken(); }
+    if (into == head || b.blocks.data[into].predecessors.len != 1)                         { ret not_taken(); }
+    val steps: Slice[induction.Step] = induction.steps(x.ind, n);
+    var at:    usize                 = 0;
+    for (at < steps.size && steps.data[at].value != test.operands.data[0]) { at = at + 1; }
+    if (at == steps.size || steps.data[at].step != 1) { ret not_taken(); }
+    val step:  induction.Step = steps.data[at];
+    val bound: Value          = test.operands.data[1];
+    val word:  Type           = b.values.data[step.value].type;
+    val bits:  u32            = integer_bits(x, word);
+    if (bits == 0 || !readable(x, n, head, bound)) { ret not_taken(); }
+
+    # the one value the edges into the header from outside the loop pass the parameter
+    var start: Value = 0;
+    var given: bool  = false;
+    var q:     usize = 0;
+    for (q < b.blocks.data[head].predecessors.len) {
+        val src: Instruction = b.blocks.data[head].predecessors.data[q].instruction;
+        if (!loops.contains(x.l, n, block_of(b, src))) {
+            val passed: Value = b.instructions.data[src].edges.data[b.blocks.data[head].predecessors.data[q].edge].arguments.data[step.index];
+            if (given && passed != start) { ret not_taken(); }
+            start = passed;
+            given = true;
+        }
+        q = q + 1;
+    }
+    if (!given || b.values.data[start].secret) { ret not_taken(); }
+    if (!kept_inside(x, n))                    { ret not_taken(); }
+
+    var s:      Shape                = Shape{n: n, head: head, word: word, start: start, bound: bound, loaded: load_of(x, n, bound), stores: vector.init[Store](x.scratch), fields: vector.init[Field](x.scratch)};
+    var loads:  vector.Vector[Field] = vector.init[Field](x.scratch);
+    var places: vector.Vector[Place] = vector.init[Place](x.scratch);
+    var marks:  vector.Vector[Place] = vector.init[Place](x.scratch);
+    val blocks: Slice[u32]           = loops.body(x.l, n);
+    var k:      usize                = 0;
+    for (k < blocks.size) {
+        var i: Instruction = b.blocks.data[blocks.data[k]].first;
+        for (i != NO_INSTRUCTION) {
+            val res_effect: res[Effect, refusal.Error] = memory.effect_of(x.mem, i);
+            if (sel res_effect.err) { ret res[opt[Shape], refusal.Error].err{res_effect.err}; }
+            var e: Effect = res_effect.ok;
+            fin { memory.dnit(?e); }
+            val d:         *InstructionData = ?b.instructions.data[i];
+            val opt_place: opt[Place]       = place_of(?e);
+            if (e.writes || e.anywhere) {
+                if (d.opcode != table.STORE || blocks.data[k] == head) { ret not_taken(); }
+                if (sel opt_place.none)                                { ret not_taken(); }
+                val p: Place = opt_place.some;
+                if (!(sel p.base.value)) { ret not_taken(); }
+                val base: Value = p.base.value;
+                if (!p.sized || !p.offset.has || p.offset.unsigned)                               { ret not_taken(); }
+                if (p.offset.value != step.value || p.offset.scale <= 0 || p.offset.bits != bits) { ret not_taken(); }
+                if (!readable(x, n, head, base) && !readable(x, n, into, base))                   { ret not_taken(); }
+                val res_store: res[usize, allocator.Error] = vector.push[Store](?s.stores, Store{at: i, base: base, from: load_of(x, n, base), scale: p.offset.scale, constant: p.offset.constant, size: p.size});
+                if (sel res_store.err) { ret refused[opt[Shape]](res_store.err); }
+                val res_mark: res[usize, allocator.Error] = vector.push[Place](?marks, p);
+                if (sel res_mark.err) { ret refused[opt[Shape]](res_mark.err); }
+            }
+            or (d.opcode == table.LOAD && !defines(x, n, d.operands.data[0])) {
+                if (sel opt_place.some) {
+                    val q: Place = opt_place.some;
+                    if (q.sized) {
+                        var f: Field = Field{at: i, base: d.operands.data[0], low: 0, size: q.size};
+                        if (sel q.base.value) {
+                            if (!q.offset.has) {
+                                f.base = q.base.value;
+                                f.low  = q.offset.constant;
+                            }
+                        }
+                        val res_load: res[usize, allocator.Error] = vector.push[Field](?loads, f);
+                        if (sel res_load.err) { ret refused[opt[Shape]](res_load.err); }
+                        val res_place: res[usize, allocator.Error] = vector.push[Place](?places, opt_place.some);
+                        if (sel res_place.err) { ret refused[opt[Shape]](res_place.err); }
+                    }
+                }
+            }
+            i = d.next;
+        }
+        k = k + 1;
+    }
+    if (s.stores.len == 0) { ret not_taken(); }
+
+    # the fields: the loads a store may touch whose address no loop around this one defines either
+    val out: u32 = outermost(x.l, n);
+    k = 0;
+    for (k < loads.len) {
+        var touched: bool  = false;
+        var w:       usize = 0;
+        for (w < marks.len && !touched) {
+            val met: memory.Alias = memory.alias(marks.data[w], places.data[k]);
+            touched = !(sel met.no);
+            w       = w + 1;
+        }
+        if (touched && !defines(x, out, loads.data[k].base)) {
+            val res_field: res[usize, allocator.Error] = vector.push[Field](?s.fields, loads.data[k]);
+            if (sel res_field.err) { ret refused[opt[Shape]](res_field.err); }
+        }
+        k = k + 1;
+    }
+    if (s.fields.len == 0) { ret not_taken(); }
+    ret res[opt[Shape], refusal.Error].ok{opt[Shape].some{s}};
+}
+
+# a signed count as a constant of the word type
+fun count(x: *Run, st: *Site, word: Type, v: i64) res[Value, refusal.Error] {
+    val bits: u32 = integer_bits(x, word);
+    var u:    u64 = v:~u64;
+    if (bits < 64) { u = u & ((1::u64 << bits::u64) - 1); }
+    ret emit.word_constant(st, word, u);
+}
+
+# what value `v` holds where the guard stands: itself where the loop does not define it, else a copy of the load that
+# defines it, made once
+fun entering(x: *Run, st: *Site, r: *Remap, from: Instruction, v: Value) res[Value, refusal.Error] {
+    if (from == NO_INSTRUCTION) { ret res[Value, refusal.Error].ok{v}; }
+    val opt_had: opt[Value] = remap.value(r, v);
+    if (sel opt_had.some) { ret res[Value, refusal.Error].ok{opt_had.some}; }
+    builder.copy(?st.bld, x.f, from, r);
+    val opt_copy: opt[Value] = remap.value(r, v);
+    if (sel opt_copy.none) { ret res[Value, refusal.Error].err{refusal.Error.ir{module.Error.value{v}}}; }
+    ret res[Value, refusal.Error].ok{opt_copy.some};
+}
+
+# the run of store `w` over every trip the guard enters the loop for, from the start up to the bound less one
+fun run_of(x: *Run, st: *Site, s: *Shape, w: *Store, base: Value, bound: Value) res[overlap.Run, refusal.Error] {
+    val n:         Value                     = overlap.number(st, s.word, base);
+    val res_scale: res[Value, refusal.Error] = count(x, st, s.word, w.scale);
+    val res_tail:  res[Value, refusal.Error] = count(x, st, s.word, w.constant + w.size::i64);
+    val res_lead:  res[Value, refusal.Error] = count(x, st, s.word, w.constant);
+    val res_one:   res[Value, refusal.Error] = emit.word_constant(st, s.word, 1);
+    if (sel res_scale.err) { ret res[overlap.Run, refusal.Error].err{res_scale.err}; }
+    if (sel res_tail.err)  { ret res[overlap.Run, refusal.Error].err{res_tail.err}; }
+    if (sel res_lead.err)  { ret res[overlap.Run, refusal.Error].err{res_lead.err}; }
+    if (sel res_one.err)   { ret res[overlap.Run, refusal.Error].err{res_one.err}; }
+    val first: Value = emit.binary(st, table.ADD, emit.binary(st, table.ADD, n, emit.binary(st, table.MUL, s.start, res_scale.ok)), res_lead.ok);
+    val last:  Value = emit.binary(st, table.MUL, emit.binary(st, table.SUB, bound, res_one.ok), res_scale.ok);
+    ret res[overlap.Run, refusal.Error].ok{overlap.Run{start: first, end: emit.binary(st, table.ADD, emit.binary(st, table.ADD, n, last), res_tail.ok)}};
+}
+
+# push an item, or the allocator's refusal
+fun kept[T](v: *vector.Vector[T], item: T) err[refusal.Error] {
+    val res_pushed: res[usize, allocator.Error] = vector.push[T](v, item);
+    if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret err[refusal.Error].ok{};
+}
+
+# version loop `s.n`: copy it unchanged, enter it through a guard testing the runs, and record what the guard proved,
+# answering the copy's header. the guard is two blocks: the first loads the bound and enters the copy where the loop
+# runs no trip of its body, and the second, reached only where the first trip enters the body, loads the bases and
+# tests the runs. the loop is entered through a block of its own, the proof's entry, which every block of the loop,
+# and the blocks rotation and unrolling make of it, stand under
+fun version(x: *Run, s: *Shape, sources: Slice[Source], outside: Slice[Block]) res[Block, refusal.Error] {
+    var rest: Remap = remap.init(x.c.m.a);
+    fin { remap.dnit(?rest); }
+    val blocks:     Slice[u32] = loops.body(x.l, s.n);
+    val err_copied: err[Error] = copy.region(x.c.m, x.f, x.f, blocks, ?rest);
+    if (sel err_copied.err) { ret res[Block, refusal.Error].err{refusal.Error.cfg{err_copied.err}}; }
+    val opt_rest: opt[Block] = remap.block(?rest, s.head);
+    if (sel opt_rest.none) { ret res[Block, refusal.Error].err{refusal.Error.ir{module.Error.block{s.head}}}; }
+
+    val res_into: res[Block, refusal.Error] = preheader.make(x.c.m, x.f, body_of(x), x.c.cache, s.head, sources, outside);
+    if (sel res_into.err) { ret res[Block, refusal.Error].err{res_into.err}; }
+    val enter: Instruction          = body_of(x).blocks.data[res_into.ok].last;
+    var args:  vector.Vector[Value] = vector.init[Value](x.scratch);
+    val given: *InstructionData     = ?body_of(x).instructions.data[enter];
+    var k:     usize                = 0;
+    for (k < given.edges.data[0].arguments.len) {
+        val err_arg: err[refusal.Error] = kept[Value](?args, given.edges.data[0].arguments.data[k]);
+        if (sel err_arg.err) { ret res[Block, refusal.Error].err{err_arg.err}; }
+        k = k + 1;
+    }
+
+    var st: Site = emit.init(x.c.m, x.f, body_of(x), x.scratch);
+    fin { emit.dnit(?st); }
+    val passed: Slice[Value] = Slice[Value]{data: args.data, size: args.len};
+    val g:      Block        = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    val tests:  Block        = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    val entry:  Block        = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    builder.at_end(?st.bld, entry);
+    var into: [1]Branch = [1]Branch{Branch{block: s.head, arguments: passed}};
+    builder.emit(?st.bld, Request{opcode: table.BR, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?into[0], size: 1}});
+    builder.at_end(?st.bld, g);
+    var loaded: Remap = remap.init(x.c.m.a);
+    fin { remap.dnit(?loaded); }
+    val res_bound: res[Value, refusal.Error] = entering(x, ?st, ?loaded, s.loaded, s.bound);
+    if (sel res_bound.err) { ret res[Block, refusal.Error].err{res_bound.err}; }
+    var none:  [1]Value  = [1]Value{emit.binary(?st, table.LE_U, res_bound.ok, s.start)};
+    var ahead: [2]Branch = [2]Branch{Branch{block: opt_rest.some, arguments: passed}, Branch{block: tests, arguments: Slice[Value]{data: nil, size: 0}}};
+    builder.emit(?st.bld, Request{opcode: table.CBR, operands: Slice[Value]{data: ?none[0], size: 1}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?ahead[0], size: 2}});
+    builder.at_end(?st.bld, tests);
+
+    var firsts:  vector.Vector[overlap.Run] = vector.init[overlap.Run](x.scratch);
+    var seconds: vector.Vector[overlap.Run] = vector.init[overlap.Run](x.scratch);
+    var first:   vector.Vector[Instruction] = vector.init[Instruction](x.scratch);
+    var second:  vector.Vector[Instruction] = vector.init[Instruction](x.scratch);
+    var w:       usize                      = 0;
+    for (w < s.stores.len) {
+        val res_base: res[Value, refusal.Error] = entering(x, ?st, ?loaded, s.stores.data[w].from, s.stores.data[w].base);
+        if (sel res_base.err) { ret res[Block, refusal.Error].err{res_base.err}; }
+        val res_run: res[overlap.Run, refusal.Error] = run_of(x, ?st, s, ?s.stores.data[w], res_base.ok, res_bound.ok);
+        if (sel res_run.err) { ret res[Block, refusal.Error].err{res_run.err}; }
+        val err_run: err[refusal.Error] = kept[overlap.Run](?firsts, res_run.ok);
+        if (sel err_run.err) { ret res[Block, refusal.Error].err{err_run.err}; }
+        val err_at: err[refusal.Error] = kept[Instruction](?first, s.stores.data[w].at);
+        if (sel err_at.err) { ret res[Block, refusal.Error].err{err_at.err}; }
+        w = w + 1;
+    }
+    var records: vector.Vector[Record] = vector.init[Record](x.scratch);
+    k = 0;
+    for (k < s.fields.len) {
+        val f: Field = s.fields.data[k];
+        var r: usize = 0;
+        for (r < records.len && records.data[r].base != f.base) { r = r + 1; }
+        if (r == records.len) {
+            val err_record: err[refusal.Error] = kept[Record](?records, Record{base: f.base, low: f.low, high: f.low + f.size::i64});
+            if (sel err_record.err) { ret res[Block, refusal.Error].err{err_record.err}; }
+        }
+        if (f.low < records.data[r].low)                { records.data[r].low = f.low; }
+        if (f.low + f.size::i64 > records.data[r].high) { records.data[r].high = f.low + f.size::i64; }
+        val err_at: err[refusal.Error] = kept[Instruction](?second, f.at);
+        if (sel err_at.err) { ret res[Block, refusal.Error].err{err_at.err}; }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < records.len) {
+        val n:        Value                     = overlap.number(?st, s.word, records.data[k].base);
+        val res_low:  res[Value, refusal.Error] = count(x, ?st, s.word, records.data[k].low);
+        val res_high: res[Value, refusal.Error] = count(x, ?st, s.word, records.data[k].high);
+        if (sel res_low.err)  { ret res[Block, refusal.Error].err{res_low.err}; }
+        if (sel res_high.err) { ret res[Block, refusal.Error].err{res_high.err}; }
+        val err_run: err[refusal.Error] = kept[overlap.Run](?seconds, overlap.Run{start: emit.binary(?st, table.ADD, n, res_low.ok), end: emit.binary(?st, table.ADD, n, res_high.ok)});
+        if (sel err_run.err) { ret res[Block, refusal.Error].err{err_run.err}; }
+        k = k + 1;
+    }
+    var claims: [1]overlap.Claim = [1]overlap.Claim{overlap.Claim{
+        firsts:  Slice[overlap.Run]{data: firsts.data, size: firsts.len},
+        seconds: Slice[overlap.Run]{data: seconds.data, size: seconds.len},
+        first:   Slice[Instruction]{data: first.data, size: first.len},
+        second:  Slice[Instruction]{data: second.data, size: second.len},
+    }};
+    val stated:   Slice[overlap.Claim]      = Slice[overlap.Claim]{data: ?claims[0], size: 1};
+    val res_test: res[Value, refusal.Error] = overlap.test(?st, s.word, stated);
+    if (sel res_test.err) { ret res[Block, refusal.Error].err{res_test.err}; }
+    var ops:     [1]Value  = [1]Value{res_test.ok};
+    var targets: [2]Branch = [2]Branch{Branch{block: opt_rest.some, arguments: passed}, Branch{block: entry, arguments: Slice[Value]{data: nil, size: 0}}};
+    builder.emit(?st.bld, Request{opcode: table.CBR, operands: Slice[Value]{data: ?ops[0], size: 1}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?targets[0], size: 2}});
+    val err_built: err[refusal.Error] = emit.done(?st);
+    if (sel err_built.err) { ret res[Block, refusal.Error].err{err_built.err}; }
+    val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, enter, 0, g, Slice[Value]{data: nil, size: 0}));
+    if (sel err_moved.err) { ret res[Block, refusal.Error].err{err_moved.err}; }
+
+    var res_stand: res[overlap.Stand, refusal.Error] = overlap.stand(x.c.cache, x.f, tests, entry);
+    if (sel res_stand.err) { ret res[Block, refusal.Error].err{res_stand.err}; }
+    val res_proved: res[u32, refusal.Error] = overlap.prove(x.c.m, x.f, ?res_stand.ok, stated);
+    if (sel res_proved.err) { ret res[Block, refusal.Error].err{res_proved.err}; }
+    ret res[Block, refusal.Error].ok{opt_rest.some};
+}
+
+# version loop `n` where it takes it, answering whether it did
+fun take(x: *Run, n: u32, done: *vector.Vector[Block]) res[bool, refusal.Error] {
+    val head: Block = loops.loop(x.l, n).header;
+    var d:    usize = 0;
+    for (d < done.len) {
+        if (done.data[d] == head) { ret res[bool, refusal.Error].ok{false}; }
+        d = d + 1;
+    }
+    if (body_of(x).proofs.len >= MOST_PROOFS) { ret res[bool, refusal.Error].ok{false}; }
+    val res_shape: res[opt[Shape], refusal.Error] = shape(x, n);
+    if (sel res_shape.err)     { ret res[bool, refusal.Error].err{res_shape.err}; }
+    if (sel res_shape.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+    var s:         Shape                 = res_shape.ok.some;
+    var sources:   vector.Vector[Source] = vector.init[Source](x.scratch);
+    var outside:   vector.Vector[Block]  = vector.init[Block](x.scratch);
+    val err_found: err[refusal.Error]    = preheader.sources(x.c.m, body_of(x), x.l, n, head, ?sources, ?outside);
+    if (sel err_found.err) { ret res[bool, refusal.Error].err{err_found.err}; }
+    if (sources.len == 0)  { ret res[bool, refusal.Error].ok{false}; }
+    val res_versioned: res[Block, refusal.Error] = version(x, ?s, Slice[Source]{data: sources.data, size: sources.len}, Slice[Block]{data: outside.data, size: outside.len});
+    if (sel res_versioned.err) { ret res[bool, refusal.Error].err{res_versioned.err}; }
+    val res_head: res[usize, allocator.Error] = vector.push[Block](done, head);
+    if (sel res_head.err) { ret refused[bool](res_head.err); }
+    val res_rest: res[usize, allocator.Error] = vector.push[Block](done, res_versioned.ok);
+    if (sel res_rest.err) { ret refused[bool](res_rest.err); }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# version every loop of one function that takes it, each once
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context             = u.context;
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+    var done: vector.Vector[Block] = vector.init[Block](c.m.a);
+    fin { vector.dnit[Block](?done); }
+    var changed: bool = false;
+    var more:    bool = true;
+    for (more) {
+        more = false;
+        arena.reset(?ar);
+        val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+        if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
+        val res_inductions_of: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
+        if (sel res_inductions_of.err) { ret res[bool, refusal.Error].err{res_inductions_of.err}; }
+        val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(c.cache, u.f);
+        if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
+        var x: Run = Run{c: c, f: u.f, l: res_loops_of.ok, ind: res_inductions_of.ok, mem: res_memory_of.ok, scratch: ?scratch};
+        var n: u32 = 0;
+        for (n < loops.count(x.l) && !more) {
+            val res_taken: res[bool, refusal.Error] = take(?x, n, ?done);
+            if (sel res_taken.err) { ret res_taken; }
+            if (res_taken.ok) {
+                changed = true;
+                more    = true;
+                did(c, u.f, 1);
+            }
+            n = n + 1;
+        }
+        if (more) {
+            val err_forgot: err[allocator.Error] = cache.forget(c.cache, u.f);
+            if (sel err_forgot.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_forgot.err}}; }
+        }
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
