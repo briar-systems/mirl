@@ -1,25 +1,26 @@
 # Proofs
 
-A versioning guard tests at run time that two runs of bytes share none, and enters a copy of a loop where they don't. A proof is the record of what that test established. It is written so the memory analysis (`mirl.pass.analysis.memory`) can answer from it, and every pass that asks `alias`, `conflicts`, `effect_of` or `invariant_load` gains without a change of its own: `forward`, `dse`, `licm`, `cse`, `carry`, `jam` and the vectoriser. This document is the contract between the passes that write proofs, the passes that copy, move or erase accesses, and the analysis that reads them. Where it and the code disagree, one of them is wrong.
+A proof is the record that two sets of accesses touch no byte in common. It has two sources. A versioning guard tests at run time that two runs of bytes share none, and enters a copy of a loop where they don't, and its proof records what that test established. A declaration's promise that a parameter is apart (`#[param(0, apart)]`, mach's `#[param("n", "apart")]`, mach#5390) states it as the author's word, and its proof records the promise for the call. It is written so the memory analysis (`mirl.pass.analysis.memory`) can answer from it, and every pass that asks `alias`, `conflicts`, `effect_of` or `invariant_load` gains without a change of its own: `forward`, `dse`, `licm`, `cse`, `carry`, `jam` and the vectoriser. This document is the contract between the passes that write proofs, the passes that copy, move or erase accesses, and the analysis that reads them. Where it and the code disagree, one of them is wrong.
 
-Each clause carries its status. **holds** is true of the branch that lands #1169. **with #N** is the contract that issue's change lands.
+Each clause carries its status. **holds** is true of main since #1169. **with mach#5390** is the contract that issue's change lands.
 
 ## The record
 
 | part | where | owner | status |
 |---|---|---|---|
-| proof table | `Body.proofs`, one `Proof{entry}` per proof, at most `MOST_PROOFS` (32) | the function's body | holds |
-| sides | `Metadata.proved`, bit `2p` for the first side of proof `p` and `2p + 1` for the second | the access's metadata record | holds |
+| proof table | `Body.proofs`, one `Proof{entry, root}` per proof, at most `MOST_PROOFS` (32) | the function's body | holds, `root` with mach#5390 |
+| tagged sides | `Metadata.proved`, bit `2p` for the first side of proof `p` and `2p + 1` for the second | the access's metadata record | holds |
+| rooted sides | `Proof.root`, the position of the parameter a promise is of: an access through an address formed from it stands on the first side, and one through an address its walk holds apart from it on the second | the memory analysis, from the fresh analysis's walk | with mach#5390 |
 | scope | dominance of `entry` | the memory analysis, which reads the cache's dominance | holds |
 | resolved sides | `Place.proved`, the sides of proofs in scope at the access | the memory analysis, per query | holds |
 
-A proof states one fact: **two accesses on its two sides, each in a block its entry dominates, touch no byte in common.** It has one kind, `apart`. The vectoriser's `past` test states a lag, not apartness, and stays private to it, since no other reader needs a lag.
+A proof states one fact: **two accesses on its two sides, each in a block its entry dominates, touch no byte in common.** It has one kind, `apart`. A promise's proof states it of every pair where one of the two writes, since the promise lets two pointers read one byte. No reader draws anything from `no` for two reads: `conflicts` orders no pair that does not write, and `forward`, `dse` and `carry` ask of a write or ask for `must`. The vectoriser's `past` test states a lag, not apartness, and stays private to it, since no other reader needs a lag.
 
 The sides live in the metadata record because the record is a value that every copy carries whole (`mirl.ir.metadata`). No side table is needed, so no pass that copies an instruction can leave a side table behind.
 
 ## The reader
 
-The memory analysis is the only reader. When it forms the places of an instruction (`effect_of`), it keeps the sides whose proof's entry dominates the instruction's block and puts them on each place (`Place.proved`). `alias` then answers no for two places that stand on opposite sides of one proof (`metadata.opposed`). It reads nothing else from the proof, so `alias` stays constant time and never sees a block.
+The memory analysis is the only reader. When it forms the places of an instruction (`effect_of`), it keeps the tagged sides whose proof's entry dominates the instruction's block and puts them on each place (`Place.proved`). It adds each place's rooted sides by the place's own base, so the two places of a copy may stand on different sides: the first side of a promise's proof where the base is a value formed from the parameter (the fresh analysis's walk from it reached it: `ptr.add`, member and element addresses, and loads of exactly its bytes from a slot one store wrote it to), the second where the base is a value the walk holds apart from it (one defined where no use that lets the parameter out reaches), a slot or a fresh object, which the call made after the parameter was given, or a symbol, which the promise holds apart whatever is let out. A base no rule follows, or a value neither formed from the parameter nor apart from it, stands on neither. A promise's entry is the function's entry block, which dominates every block, so it holds for the whole call. with mach#5390. `alias` then answers no for two places that stand on opposite sides of one proof (`metadata.opposed`). It reads nothing else from the proof, so `alias` stays constant time and never sees a block.
 
 The memory analysis needs dominance (the `memory` row of the cache names it), so it drops whenever the graph changes. A proof whose entry is erased, or unreachable, holds nowhere, because nothing dominates through it.
 
@@ -36,12 +37,21 @@ A pass that guards (jam, the versioning of a loop on its record's fields in `mir
 3. **Entry.** The entry is the block the guard's taken edge enters, and the fast copy is reached only through it. The writer adds the proof only once its blocks are final, after any `body.rewind` that could reuse a block id. An entry at a loop's header covers that loop only until rotation, which leaves the old header as the latch and so dominating none of the body; a writer whose proof must outlive rotation enters the loop through a block of its own, as `mirl.opt.fields` does.
 4. **Room.** A body holds at most 32 proofs. A writer that finds no room emits none and leaves the guard's copy unproven, which is sound.
 
+### A promise's writers
+
+5. **The promise's row.** `mirl.promise.PROMISE` gives each parameter the declaration promises apart its proof, rooted at the parameter and entered at the entry block, ahead of every other row, and leaves a body that holds the proof already as it is. The verifier refuses a rooted proof entered anywhere else, of a parameter the declaration does not promise apart, or of one another proof is of already, and a tag on a side of one. with mach#5390.
+6. **The inliner carries a promise only where it holds.** A promise holds for one call. A callee that promises a parameter apart and does not state `always` is never expanded, as a callee that promises its result fresh is not, so the promise stays with its own body. An `always` callee expanded at a call **no loop of the caller holds** carries each promise as a new proof of the caller, entered at the caller's entry block and named by tags: each copied access whose places all stand on one rooted side in the callee stands on that side of the new proof, and every other copy on none. Only the copies carry its tags, so the code after the call, and before it, stands on no side of it. A call in a loop carries nothing: each trip is another call, and the promise of one call says nothing of an access of another, so a reader asking about the loop would hold apart what the promise does not. The entry block stands in no loop, so rule 1 asks nothing more of it. A caller with no room for the proofs carries none. with mach#5390.
+
+## A promise's check
+
+A build that asks for run-time checks (`Ground.checks`, mach's debug profile) runs `mirl.promise.CHECK` right after the promise's row, so the check reads exactly the sides the reader gives an optimising build. For each rooted proof it keeps the span from the lowest byte to the byte past the highest accessed so far through an address on the first side, in two slots of the frame, widened ahead of each such access, and ahead of each write through an address on the second side it traps where the bytes written meet the span. The trap is a bare `unreachable`, as mach's index and payload checks are. A write ahead of the first access of a byte through the parameter is not caught, nothing a callee writes is checked, and an access of no byte count it can read is not checked. The check reads the addresses as numbers, which lets the parameter out from its first access, so an optimising build that checks gains nothing from the promise. A build that does not check inserts nothing. with mach#5390.
+
 ## What other passes do with sides
 
 | change | what happens to sides | status |
 |---|---|---|
 | copy within the function (`copy.region`, `builder.copy`): unroll copies, vector tails, unswitch versions | the copy keeps the sides. A copy inside the region is covered, since the proof covers every trip. A copy outside it is out of scope by dominance | holds |
-| copy into another function (inlining) | the copy stands on no side, because a proof names its own body (`builder.copy`) | holds |
+| copy into another function (inlining) | the copy stands on no side, because a proof names its own body (`builder.copy`), except a promise the inliner carries (rule 6) | holds, the carried promise with mach#5390 |
 | moving an instruction (licm, hoist, sink) | the sides stay on it. Moved above the entry, it is out of scope by dominance. Moved within the region, it stays covered | holds |
 | changing an access's address operand to an equal value (cse, strength reduction, `replace`) | the sides stay, since the access touches the same bytes | holds |
 | merging two equal accesses (cse) | the kept one keeps its own sides. If it carries one the dropped one did not, the dropped one was dominated by it and so lies in scope too | holds |
@@ -52,18 +62,13 @@ A pass that guards (jam, the versioning of a loop on its record's fields in `mir
 
 ## The verifier
 
-A side must sit on an instruction whose row states a memory access, and must name a proof the body holds (`verify.secret.misproved`). holds.
+A side must sit on an instruction whose row states a memory access, and must name a proof the body holds that is no promise's (`verify.secret.misproved`). A rooted proof is entered at the entry block and is of a parameter the declaration promises apart, one proof to a parameter (`verify.secret.misentered`). holds, the rooted rules with mach#5390.
 
 ## Text form
 
 Proofs print in the IR text, so tests can state them. holds.
 
-- `#[proofs(fast, _, ...)]` on a function names each proof's entry block, in the table's order. `_` stands for a proof that holds nowhere, its entry erased or taken back. The list is read once the body's blocks are made, since it names blocks the body defines after it.
+- `#[proofs(fast, _, param(0), carried(), ...)]` on a function names each proof in the table's order: a guard's by its entry block, `_` for a proof that holds nowhere, its entry erased or taken back, `param(k)` for the proof of the promise of parameter `k`, and `carried()` for a promise an expansion carried, entered at the entry block. The list is read once the body's blocks are made, since it names blocks the body defines after it.
+- `#[param(0, apart)]` on a function is the declaration's promise, which the proof of `param(0)` stands for.
 - `#[sides(a0, b2)]` on an access lists its sides: `a` for a proof's first side and `b` for its second, then the proof's place in the table.
-- The verifier refuses a proof entered at the function's entry block, which no guard's edge enters, or at a block the body does not hold, and a side of a proof the table does not hold. The text comparison reads both, so a round trip through `mirl fmt` keeps them.
-
-## A second way to name a side
-
-mach#5390's trusted alias promises would state apartness the author answers for, not a guard: a parameter, or a pointer held in a field, that no other access reaches for the call or the pointer's lifetime. Such a promise names its side by a root value, not by tags on accesses. Every access whose place has that root stands on the side, with the function's entry block as the proof's entry. The record grows by one field per proof, the root value of each side where a side is named that way, and the reader adds one clause: a place whose base is that root stands on the side. `alias` and the scope rule are unchanged.
-
-This is documented and not built. The promises are parked (mach#5390), and the field promise is likely dropped, since the loop check covers its case soundly.
+- The verifier refuses a proof entered at a block the body does not hold, a side of a proof the table does not hold or of a promise's, and a promise's proof its declaration does not make. The text comparison reads both, so a round trip through `mirl fmt` keeps them.
