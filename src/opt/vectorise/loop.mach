@@ -1,0 +1,408 @@
+# choose a vector plan and apply it to the loop
+
+use mirl.build.builder;
+use mirl.ir.function.Body;
+use mirl.ir.function.in_constant_time;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction;
+use mirl.ir.opcode.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.opt.packs;
+use mirl.opt.vectorise.access.adjust;
+use mirl.opt.vectorise.access.entry;
+use mirl.opt.vectorise.access.fork;
+use mirl.opt.vectorise.access.jump;
+use mirl.opt.vectorise.access.shared;
+use mirl.opt.vectorise.access.tested;
+use mirl.opt.vectorise.access.trips;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.integer_bits;
+use mirl.opt.vectorise.base.no_values;
+use mirl.opt.vectorise.bulk.bulk;
+use mirl.opt.vectorise.levels.accs_copy;
+use mirl.opt.vectorise.levels.level_ok;
+use mirl.opt.vectorise.levels.loads_faultless;
+use mirl.opt.vectorise.levels.narrower;
+use mirl.opt.vectorise.levels.narrowest;
+use mirl.opt.vectorise.levels.rounding_mask;
+use mirl.opt.vectorise.model.Access;
+use mirl.opt.vectorise.model.Accesses;
+use mirl.opt.vectorise.model.Accumulator;
+use mirl.opt.vectorise.model.Constant;
+use mirl.opt.vectorise.model.Counter;
+use mirl.opt.vectorise.model.Hit;
+use mirl.opt.vectorise.model.Level;
+use mirl.opt.vectorise.model.Made;
+use mirl.opt.vectorise.model.Plan;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Shape;
+use mirl.opt.vectorise.model.Span;
+use mirl.opt.vectorise.model.Step;
+use mirl.opt.vectorise.model.Stream;
+use mirl.opt.vectorise.plan.plan;
+use mirl.opt.vectorise.reduce.accumulators;
+use mirl.opt.vectorise.shape.accesses;
+use mirl.opt.vectorise.shape.fixed_of;
+use mirl.opt.vectorise.shape.placement;
+use mirl.opt.vectorise.shape.pointer_wide;
+use mirl.opt.vectorise.shape.public_tests;
+use mirl.opt.vectorise.shape.shape_of;
+use mirl.opt.vectorise.tail.as_left;
+use mirl.opt.vectorise.tail.leaving;
+use mirl.opt.vectorise.tail.level;
+use mirl.opt.vectorise.tail.level_body;
+use mirl.opt.vectorise.tail.passable;
+use mirl.opt.vectorise.tail.passed_by;
+use mirl.pass.analysis.dependence;
+use mirl.pass.analysis.dependence.Relation;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.refusal;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.view.View;
+
+# the most lanes the pass asks a unit for
+val MOST: u32 = 64;
+
+# how a lanewise loop runs the trips its narrowest level leaves
+# ---
+# scalar:      the loop itself, entered at the index the levels reached
+# overlapping: one more vector of the narrowest level ending at the bound, whose lanes redo trips a level ran, then the
+#              loop entered at the bound, so it runs none. only where redoing a trip changes nothing: no accumulator,
+#              and every stream it loads apart from the one it stores
+tag Tail: u8 {
+    scalar;
+    overlapping;
+}
+
+# take a lanewise loop: where a trip runs, the trips the narrowest level's count rounds down to are at least one
+# vector, and no stream it loads lies just below the one it stores (by one byte up to the widest level's vector bytes
+# less one, where a lane would read what an earlier element of its own vector wrote), the levels run those trips, each
+# a vector loop up to the trips its count rounds down to, and then the tail runs the rest. each accumulator is a vector
+# of partial values in each level, every lane starting at the operation's identity, and its lanes are reduced and
+# combined with what the accumulator held before the level, which the header then takes in its place. answers
+# whether it took the loop
+fun lanes(x: *Run, n: u32, s: *Shape, acc: *Accesses) res[bool, refusal.Error] {
+    val b: *Body = body_of(x);
+    if (acc.stores.len > 1)                      { ret res[bool, refusal.Error].ok{false}; }
+    if (!x.c.t.misaligned || sel x.c.basis.none) { ret res[bool, refusal.Error].ok{false}; }
+    var accs:     vector.Vector[Accumulator] = vector.init[Accumulator](x.a);
+    val res_accs: res[bool, refusal.Error]   = accumulators(x, s, acc, ?accs);
+    if (sel res_accs.err)                                           { ret res_accs; }
+    if (!res_accs.ok)                                               { ret res[bool, refusal.Error].ok{false}; }
+    if (acc.stores.len == 0 && accs.len == 0 && acc.exits.len == 0) { ret res[bool, refusal.Error].ok{false}; }
+    if (acc.exits.len != 0) {
+        val res_safe: res[bool, refusal.Error] = loads_faultless(x, acc);
+        if (sel res_safe.err) { ret res_safe; }
+        if (!res_safe.ok)     { ret res_safe; }
+    }
+    val params: usize = b.blocks.data[s.head].parameters.len;
+    var k:      usize = 0;
+    for (k < acc.loads.len + acc.stores.len) {
+        var base: Value = 0;
+        if (k < acc.loads.len)         { base = acc.loads.data[k].stream.series.base; }
+        or                             { base = acc.stores.data[k - acc.loads.len].stream.series.base; }
+        if (!pointer_wide(x, s, base)) { ret res[bool, refusal.Error].ok{false}; }
+        k = k + 1;
+    }
+
+    # how each loaded stream lies against the stored one: apart, or at a distance that settles the test, needs none,
+    # and a distance that fails it leaves that level out, since every run would take the element loop. streams of
+    # elements of two sizes walk apart at different paces, so only two apart are taken
+    var size:      u64                     = 0;
+    var relations: vector.Vector[Relation] = vector.init[Relation](x.a);
+    var pairs:     vector.Vector[usize]    = vector.init[usize](x.a);
+    var tail:      Tail                    = Tail.scalar{};
+    if (acc.stores.len == 1) {
+        size = acc.stores.data[0].stream.series.size;
+        var apart: bool = accs.len == 0;
+        k = 0;
+        for (k < acc.loads.len) {
+            val relation: Relation = dependence.relation(x.mem, ?acc.stores.data[0].stream.series, ?acc.loads.data[k].stream.series, integer_bits(x, s.word));
+            if (acc.loads.data[k].stream.series.size != size && !(sel relation.apart)) { ret res[bool, refusal.Error].ok{false}; }
+            if (!(sel relation.apart))                                                 { apart = false; }
+            val res_relation: res[usize, allocator.Error] = vector.push[Relation](?relations, relation);
+            if (sel res_relation.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_relation.err}}; }
+            if (sel relation.unknown) {
+                val res_pushed: res[usize, allocator.Error] = vector.push[usize](?pairs, k);
+                if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+            }
+            k = k + 1;
+        }
+        if (apart && acc.exits.len == 0) { tail = Tail.overlapping{}; }
+    }
+
+    # the levels: the most lanes of the narrowest lane type the widest unit holds, halved until every step is computed
+    # packed, at least two, then each narrower link of the chain of units below it (`narrower`) whose steps are
+    # computed packed. a level a check of its count refuses is left out
+    val opt_narrow: opt[Type] = narrowest(x, acc, ?accs);
+    if (sel opt_narrow.none) { ret res[bool, refusal.Error].ok{false}; }
+    val res_top: res[u32, refusal.Error] = packs.piece_of(x.c, x.f, opt_narrow.some, MOST);
+    if (sel res_top.err) { ret res[bool, refusal.Error].err{res_top.err}; }
+    var count: u32 = res_top.ok;
+    if (count < 2 || (count & (count - 1)) != 0) { ret res[bool, refusal.Error].ok{false}; }
+    var levels:  vector.Vector[Level] = vector.init[Level](x.a);
+    var halving: bool                 = true;
+    for (count >= 2) {
+        val res_copied: res[vector.Vector[Accumulator], refusal.Error] = accs_copy(x, ?accs);
+        if (sel res_copied.err) { ret res[bool, refusal.Error].err{res_copied.err}; }
+        var lv:       Level                    = Level{count: count, steps: Plan{steps: vector.init[Step](x.a), from: vector.init[Value](x.a), to: vector.init[u32](x.a), constants: vector.init[Constant](x.a)}, accs: res_copied.ok, once: false};
+        val res_plan: res[bool, refusal.Error] = plan(x, n, acc, ?lv.accs, count, ?lv.steps);
+        if (sel res_plan.err) { ret res_plan; }
+        if (res_plan.ok) {
+            halving = false;
+            val res_ok: res[bool, refusal.Error] = level_ok(x, s, acc, ?relations, opt_narrow.some, res_top.ok, ?lv);
+            if (sel res_ok.err) { ret res_ok; }
+            if (res_ok.ok) {
+                lv.once = levels.len > 0 && levels.data[levels.len - 1].count == count * 2;
+                val res_pushed: res[usize, allocator.Error] = vector.push[Level](?levels, lv);
+                if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+            }
+        }
+        if (halving) { count = count / 2; }
+        or {
+            val res_next: res[u32, refusal.Error] = narrower(x, opt_narrow.some, count);
+            if (sel res_next.err) { ret res[bool, refusal.Error].err{res_next.err}; }
+            count = res_next.ok;
+        }
+    }
+    if (levels.len == 0) { ret res[bool, refusal.Error].ok{false}; }
+    val last: *Level = ?levels.data[levels.len - 1];
+
+    # a run whose start and bound are constants decides each piece by its trips: a run shorter than the narrowest
+    # level's vector never enters one, so the loop is left as it is
+    val opt_fixed: opt[Span] = fixed_of(x, s);
+    if (sel opt_fixed.some) {
+        if (opt_fixed.some.high - opt_fixed.some.low < last.count::u64) { ret res[bool, refusal.Error].ok{false}; }
+    }
+
+    # what the edge from outside passes the header, read before it moves
+    val res_starts: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, params + 1);
+    if (sel res_starts.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_starts.err}}; }
+    k = 0;
+    for (k < params) {
+        res_starts.ok[k] = b.instructions.data[s.entering].edges.data[s.edge].arguments.data[k];
+        k                = k + 1;
+    }
+    val starts: Slice[Value] = Slice[Value]{data: res_starts.ok, size: params};
+
+    var st: Site = emit.init(x.c.m, x.f, b, x.a);
+    fin { emit.dnit(?st); }
+    val res_bytes: res[Value, refusal.Error] = emit.word_constant(?st, s.word, levels.data[0].count::u64 * size);
+    if (sel res_bytes.err) { ret res[bool, refusal.Error].err{res_bytes.err}; }
+
+    # the origins, and the tests the streams' places do not settle, ahead of the loops whose entries fix them. a test
+    # at the widest level's bytes settles every narrower one
+    val res_streams: res[**Stream, allocator.Error] = allocator.zallocate[*Stream](x.a, acc.loads.len + acc.stores.len + 1);
+    if (sel res_streams.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_streams.err}}; }
+    k = 0;
+    for (k < acc.loads.len + acc.stores.len) {
+        var a: *Stream = nil;
+        if (k < acc.loads.len) { a = ?acc.loads.data[k].stream; }
+        or                     { a = ?acc.stores.data[k - acc.loads.len].stream; }
+        res_streams.ok[k] = a;
+        val res_shared: res[bool, refusal.Error] = shared(x, ?st, s, Slice[*Stream]{data: res_streams.ok, size: k}, a);
+        if (sel res_shared.err) { ret res[bool, refusal.Error].err{res_shared.err}; }
+        if (!res_shared.ok) {
+            val err_adjusted: err[refusal.Error] = adjust(x, ?st, s, n, a);
+            if (sel err_adjusted.err) { ret res[bool, refusal.Error].err{err_adjusted.err}; }
+        }
+        k = k + 1;
+    }
+    var tests: vector.Vector[Value] = vector.init[Value](x.a);
+    k = 0;
+    for (k < pairs.len) {
+        val res_over: res[Value, refusal.Error] = tested(x, ?st, s, n, ?acc.stores.data[0].stream, ?acc.loads.data[pairs.data[k]].stream, placement(x, n, no_values()), opt[Value].some{res_bytes.ok});
+        if (sel res_over.err) { ret res[bool, refusal.Error].err{res_over.err}; }
+        val res_pushed: res[usize, allocator.Error] = vector.push[Value](?tests, res_over.ok);
+        if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        k = k + 1;
+    }
+
+    val taken:     Block              = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    val err_entry: err[refusal.Error] = entry(x, ?st, s, taken, starts, sel opt_fixed.some);
+    if (sel err_entry.err) { ret res[bool, refusal.Error].err{err_entry.err}; }
+    var tr:   Value = 0;
+    var next: Block = 0;
+    if (sel opt_fixed.none) {
+        val res_mask: res[Value, refusal.Error] = emit.word_constant(?st, s.word, rounding_mask(integer_bits(x, s.word), last.count));
+        val res_zero: res[Value, refusal.Error] = emit.word_constant(?st, s.word, 0);
+        if (sel res_mask.err) { ret res[bool, refusal.Error].err{res_mask.err}; }
+        if (sel res_zero.err) { ret res[bool, refusal.Error].err{res_zero.err}; }
+        tr   = trips(?st, s);
+        next = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+        fork(?st, emit.binary(?st, table.EQ, emit.binary(?st, table.AND, tr, res_mask.ok), res_zero.ok), s.head, starts, next, no_values());
+        builder.at_end(?st.bld, next);
+    }
+    k = 0;
+    for (k < tests.len) {
+        next = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+        fork(?st, tests.data[k], s.head, starts, next, no_values());
+        builder.at_end(?st.bld, next);
+        k = k + 1;
+    }
+
+    # the levels in turn, each accumulator's scalar carried from one to the next
+    val res_held: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, accs.len + 1);
+    if (sel res_held.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_held.err}}; }
+    k = 0;
+    for (k < accs.len) {
+        res_held.ok[k] = accs.data[k].start;
+        k              = k + 1;
+    }
+    # where a lane of a vector takes an exit, the scalar loop runs from that vector's first trip with what the
+    # accumulators held before it, so the exit and everything it leaves are the scalar loop's
+    var bail: Block = 0;
+    if (acc.exits.len != 0) {
+        val res_bailed: res[*Declaration, allocator.Error] = allocator.zallocate[Declaration](x.a, accs.len + 1);
+        if (sel res_bailed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_bailed.err}}; }
+        val iv: Value = b.blocks.data[s.head].parameters.data[s.iv];
+        res_bailed.ok[0] = Declaration{type: s.word, secret: b.values.data[iv].secret, name: opt[View].none{}};
+        k                = 0;
+        for (k < accs.len) {
+            val p: Value = accs.data[k].param;
+            res_bailed.ok[k + 1] = Declaration{type: b.values.data[p].type, secret: b.values.data[p].secret, name: opt[View].none{}};
+            k                    = k + 1;
+        }
+        bail = builder.block(?st.bld, Slice[Declaration]{data: res_bailed.ok, size: accs.len + 1});
+    }
+    var reached: Value = s.start;
+    var at:      u64   = 0;
+    if (sel opt_fixed.some) { at = opt_fixed.some.low; }
+    k = 0;
+    for (k < levels.len) {
+        # the entry's test runs a lone level's vector. at constant trips a level runs where its end lies past what the
+        # levels before it reached, with no test, and is left out otherwise
+        val lv:   *Level = ?levels.data[k];
+        var end:  Value  = 0;
+        var sure: bool   = levels.len == 1;
+        var runs: bool   = true;
+        if (sel opt_fixed.some) {
+            val past: u64 = opt_fixed.some.low + ((opt_fixed.some.high - opt_fixed.some.low) & rounding_mask(64, lv.count));
+            runs = past != at;
+            sure = true;
+            if (runs) {
+                val res_past: res[Value, refusal.Error] = emit.word_constant(?st, s.word, past);
+                if (sel res_past.err) { ret res[bool, refusal.Error].err{res_past.err}; }
+                end = res_past.ok;
+                at  = past;
+            }
+        }
+        or {
+            val res_mask: res[Value, refusal.Error] = emit.word_constant(?st, s.word, rounding_mask(integer_bits(x, s.word), lv.count));
+            if (sel res_mask.err) { ret res[bool, refusal.Error].err{res_mask.err}; }
+            end = emit.binary(?st, table.ADD, s.start, emit.binary(?st, table.AND, tr, res_mask.ok));
+        }
+        if (runs) {
+            val res_end: res[Value, refusal.Error] = level(x, n, ?st, s, acc, lv, end, reached, sure, res_held.ok, bail);
+            if (sel res_end.err) { ret res[bool, refusal.Error].err{res_end.err}; }
+            reached = res_end.ok;
+        }
+        k = k + 1;
+    }
+
+    # the header entered with what the levels left, after the overlapping vector where the tail is one
+    val res_leave: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, params + 1);
+    if (sel res_leave.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_leave.err}}; }
+    res_leave.ok[s.iv] = reached;
+    k                  = 0;
+    for (k < accs.len) {
+        res_leave.ok[accs.data[k].index] = res_held.ok[k];
+        k                                = k + 1;
+    }
+    val leave: Slice[Value] = Slice[Value]{data: res_leave.ok, size: params};
+    # at constant trips the levels end where they end, so the overlapping vector runs exactly where trips are left,
+    # with no test
+    var bounded: bool = false;
+    if (sel opt_fixed.some) { bounded = at == opt_fixed.some.high; }
+    if (sel tail.overlapping && !bounded) {
+        val res_step: res[Value, refusal.Error] = emit.word_constant(?st, s.word, last.count::u64);
+        if (sel res_step.err) { ret res[bool, refusal.Error].err{res_step.err}; }
+        if (sel opt_fixed.none) {
+            val over: Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+            fork(?st, emit.binary(?st, table.NE, reached, s.bound), over, no_values(), s.head, leave);
+            builder.at_end(?st.bld, over);
+        }
+        var made:     Made               = Made{from: vector.init[Value](x.a), to: vector.init[Value](x.a), constants: vector.init[Value](x.a)};
+        val err_body: err[refusal.Error] = level_body(x, n, ?st, s, acc, last, emit.binary(?st, table.SUB, s.bound, res_step.ok), false, res_held.ok, ?made, Hit{block: 0, args: no_values()});
+        if (sel err_body.err) { ret res[bool, refusal.Error].err{err_body.err}; }
+        res_leave.ok[s.iv] = s.bound;
+        bounded            = sel opt_fixed.some;
+    }
+    if (bounded) { res_leave.ok[s.iv] = s.bound; }
+
+    # a header entered only at the bound runs no trip, so where nothing else enters it the code goes straight to where
+    # it leaves, the loop's values read after it read what the header would have been passed, and the loop goes
+    var passed: bool = false;
+    if (bounded && bail == 0 && tests.len == 0) {
+        val opt_out: opt[usize] = leaving(x, s);
+        var out:     usize      = 0;
+        var through: bool       = false;
+        if (sel opt_out.some) {
+            out     = opt_out.some;
+            through = passable(x, s);
+        }
+        if (through) {
+            val e:        *instruction.Edge            = ?b.instructions.data[b.blocks.data[s.head].last].edges.data[out];
+            val res_args: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, e.arguments.len + 1);
+            if (sel res_args.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_args.err}}; }
+            k = 0;
+            for (k < e.arguments.len) {
+                res_args.ok[k] = as_left(b, s, leave, e.arguments.data[k]);
+                k              = k + 1;
+            }
+            jump(?st, e.block, Slice[Value]{data: res_args.ok, size: e.arguments.len});
+            passed = true;
+        }
+    }
+    if (!passed) { jump(?st, s.head, leave); }
+    if (bail != 0) {
+        builder.at_end(?st.bld, bail);
+        res_leave.ok[s.iv] = builder.parameter(?st.bld, bail, 0);
+        k                  = 0;
+        for (k < accs.len) {
+            res_leave.ok[accs.data[k].index] = builder.parameter(?st.bld, bail, (k + 1)::u32);
+            k                                = k + 1;
+        }
+        jump(?st, s.head, leave);
+    }
+    val err_built: err[refusal.Error] = emit.done(?st);
+    if (sel err_built.err) { ret res[bool, refusal.Error].err{err_built.err}; }
+    if (passed) {
+        val err_gone: err[refusal.Error] = passed_by(x, s, leave);
+        if (sel err_gone.err) { ret res[bool, refusal.Error].err{err_gone.err}; }
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# take loop `n` where a form of the pass applies, answering whether it did
+pub fun take(x: *Run, ind: *Inductions, n: u32) res[bool, refusal.Error] {
+    var opt_shape: opt[Shape] = shape_of(x, ind, n);
+    if (sel opt_shape.none) { ret res[bool, refusal.Error].ok{false}; }
+    var s:        Shape                    = opt_shape.some;
+    var acc:      Accesses                 = Accesses{loads: vector.init[Access](x.a), stores: vector.init[Access](x.a), ops: vector.init[Instruction](x.a), counter: Counter{iv: 0, step: 0, span: opt[Span].none{}}, exits: s.exits};
+    val res_read: res[bool, refusal.Error] = accesses(x, n, ?s, ?acc);
+    if (sel res_read.err) { ret res_read; }
+    if (!res_read.ok)     { ret res[bool, refusal.Error].ok{false}; }
+    if (in_constant_time(packs.time_of(x.c, x.f))) {
+        if (!public_tests(x, ?s, ?acc)) { ret res[bool, refusal.Error].ok{false}; }
+        ret lanes(x, n, ?s, ?acc);
+    }
+    val res_bulk: res[bool, refusal.Error] = bulk(x, n, ?s, ?acc);
+    if (sel res_bulk.err) { ret res_bulk; }
+    if (res_bulk.ok)      { ret res_bulk; }
+    ret lanes(x, n, ?s, ?acc);
+}

@@ -1,0 +1,315 @@
+# emit vector operations and exit masks
+
+use mirl.build.builder;
+use mirl.fold.word;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.Request;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.opt.vectorise.access.element;
+use mirl.opt.vectorise.access.fork;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.integer_bits;
+use mirl.opt.vectorise.base.no_immediates;
+use mirl.opt.vectorise.base.no_values;
+use mirl.opt.vectorise.base.outside;
+use mirl.opt.vectorise.model.Access;
+use mirl.opt.vectorise.model.Accesses;
+use mirl.opt.vectorise.model.Constant;
+use mirl.opt.vectorise.model.Exit;
+use mirl.opt.vectorise.model.Hit;
+use mirl.opt.vectorise.model.Made;
+use mirl.opt.vectorise.model.Plan;
+use mirl.opt.vectorise.model.Ramp;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Shape;
+use mirl.opt.vectorise.model.Source;
+use mirl.opt.vectorise.model.Step;
+use mirl.opt.vectorise.model.Stream;
+use mirl.opt.vectorise.model.Tested;
+use mirl.opt.vectorise.reduce.summing;
+use mirl.opt.vectorise.route.conversion;
+use mirl.opt.vectorise.route.exit_tested;
+use mirl.opt.vectorise.steps.made_of;
+use mirl.opt.vectorise.steps.note;
+use mirl.pass.analysis.memory;
+use mirl.pass.refusal;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# the lanes of the stepping parameter a ramp stands for at a vector trip at index `at`: the splat of `at` plus the
+# ramp's offset, wrapped to its lane, plus the constant whose lane k holds k. it rewrites no instruction, so it takes
+# no flags or secrecy of the access made before it
+fun ramped(x: *Run, st: *Site, r: Ramp, c: u32, at: Value) res[Value, refusal.Error] {
+    builder.plain(?st.bld);
+    val b:          *Body                     = body_of(x);
+    val word:       Type                      = b.values.data[at].type;
+    val res_offset: res[Value, refusal.Error] = emit.word_constant(st, word, r.offset);
+    if (sel res_offset.err) { ret res_offset; }
+    var first: Value = emit.binary(st, table.ADD, at, res_offset.ok);
+    if (integer_bits(x, r.lane) < integer_bits(x, word)) { first = emit.convert(st, table.TRUNC, first, r.lane); }
+    val res_vec: res[Type, refusal.Error] = vector_type(x, r.lane, c);
+    if (sel res_vec.err) { ret res_vec; }
+    val splat:     Value                     = builder.splat(?st.bld, first, res_vec.ok);
+    val res_lanes: res[Value, refusal.Error] = emit.numbered(st, res_vec.ok);
+    if (sel res_lanes.err) { ret res_lanes; }
+    ret res[Value, refusal.Error].ok{emit.binary(st, table.ADD, splat, res_lanes.ok)};
+}
+
+# the vector of a lane type and count
+pub fun vector_type(x: *Run, lane: Type, lanes: u32) res[Type, refusal.Error] {
+    val res_made: res[Type, type_table.Error] = type_table.intern(?x.c.m.types, type_table.Shape.vector{type_table.Vector{lanes: lanes, element: lane}});
+    if (sel res_made.err) { ret res[Type, refusal.Error].err{refusal.Error.ir{module.Error.types{res_made.err}}}; }
+    ret res[Type, refusal.Error].ok{res_made.ok};
+}
+
+# the next instructions read as `origin` and carry its flags
+pub fun as_origin(x: *Run, st: *Site, origin: Instruction) {
+    builder.derive(?st.bld, origin);
+    builder.flags(?st.bld, body_of(x).instructions.data[origin].metadata.flags);
+}
+
+# a splat of `v` at `c` lanes where the loop does not define it and none was made, made where the builder is
+fun splat(x: *Run, n: u32, st: *Site, v: Value, c: u32, into: *Made) err[refusal.Error] {
+    val opt_made: opt[Value] = made_of(into, v);
+    if (!outside(x, n, v) || sel opt_made.some) { ret err[refusal.Error].ok{}; }
+    val res_vec: res[Type, refusal.Error] = vector_type(x, body_of(x).values.data[v].type, c);
+    if (sel res_vec.err) { ret err[refusal.Error].err{res_vec.err}; }
+    val wide: Value = builder.splat(?st.bld, v, res_vec.ok);
+    ret note(into, v, wide);
+}
+
+# a splat of every value the loop does not define that a step reads or the loop stores, and a vector of each
+# constant of the plan, made where the builder is
+pub fun splats(x: *Run, n: u32, st: *Site, acc: *Accesses, p: *Plan, c: u32, into: *Made) err[refusal.Error] {
+    var q: usize = 0;
+    for (q < p.constants.len) {
+        val k:       Constant                 = p.constants.data[q];
+        val res_vec: res[Type, refusal.Error] = vector_type(x, k.lane, c);
+        if (sel res_vec.err) { ret err[refusal.Error].err{res_vec.err}; }
+        val res_made: res[Value, refusal.Error] = emit.constant(st, res_vec.ok, word.small(k.bits));
+        if (sel res_made.err) { ret err[refusal.Error].err{res_made.err}; }
+        val res_pushed: res[usize, allocator.Error] = vector.push[Value](?into.constants, res_made.ok);
+        if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        q = q + 1;
+    }
+    var k: usize = 0;
+    for (k < p.steps.len) {
+        val s: Step  = p.steps.data[k];
+        var j: usize = 0;
+        for (j < s.count::usize) {
+            var src: Source = s.first;
+            if (j == 1) { src = s.second; }
+            if (sel src.value) {
+                val err_made: err[refusal.Error] = splat(x, n, st, src.value, c, into);
+                if (sel err_made.err) { ret err_made; }
+            }
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    if (acc.stores.len == 1) { ret splat(x, n, st, acc.stores.data[0].value, c, into); }
+    ret err[refusal.Error].ok{};
+}
+
+# the vector a source stands as: an earlier step's, a constant's, or the one made of the value. a ramp is made where
+# a step reads it (`ramped`)
+fun resolved(m: *Made, formed: *Value, s: Source) opt[Value] {
+    if (sel s.step) { ret opt[Value].some{formed[s.step]}; }
+    or (sel s.constant) {
+        val at: usize = s.constant::usize;
+        if (at >= m.constants.len) { ret opt[Value].none{}; }
+        ret opt[Value].some{m.constants.data[at]};
+    }
+    or (sel s.value) { ret made_of(m, s.value); }
+    ret opt[Value].none{};
+}
+
+# the alignment a vector of `c` lanes of stream `a` states at an index the loop's start plus a whole number of `c`
+# lanes: the element's, raised to what the base's alignment, the index's constant and a constant start prove of the
+# vector's first byte, at most the vector's size. an index with a term of a value the loop does not define proves
+# nothing more
+fun vector_align(x: *Run, s: *Shape, a: *Stream, c: u32) res[u64, refusal.Error] {
+    val align: u64 = a.align;
+    if (a.series.index.terms.len != 0) { ret res[u64, refusal.Error].ok{align}; }
+    val opt_start: opt[u64] = emit.known_in(x.c.m, body_of(x), s.start);
+    if (sel opt_start.none) { ret res[u64, refusal.Error].ok{align}; }
+    val res_base: res[u64, refusal.Error] = memory.aligned(x.mem, a.series.base);
+    if (sel res_base.err) { ret res_base; }
+    var proven: u64 = res_base.ok;
+    val bytes:  u64 = c::u64 * a.series.size;
+    if (bytes != 0 && (bytes & ~(bytes - 1)) < proven) { proven = bytes & ~(bytes - 1); }
+    val first: u64 = (a.series.index.constant + opt_start.some) * a.series.size;
+    if (first != 0 && (first & ~(first - 1)) < proven) { proven = first & ~(first - 1); }
+    if (proven > align)                                { ret res[u64, refusal.Error].ok{proven}; }
+    ret res[u64, refusal.Error].ok{align};
+}
+
+# the vector form of the trip's loads, the plan's steps and the store at index `at`, made where the builder is. `at`
+# is the loop's start plus a whole number of `c` lanes where `phased` holds, and each access states what that proves
+# of its alignment (`vector_align`). where the loop has exits and `hit` names a block, the vector leaves to it after
+# the steps and before the store when any lane takes an exit (`any_exit`), so a vector a lane of which leaves stores
+# nothing and adds to no accumulator
+pub fun lanes_body(x: *Run, st: *Site, s: *Shape, acc: *Accesses, p: *Plan, c: u32, at: Value, phased: bool, into: *Made, hit: Hit) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < acc.loads.len) {
+        val a:       Access                   = acc.loads.data[k];
+        val res_vec: res[Type, refusal.Error] = vector_type(x, body_of(x).values.data[a.value].type, c);
+        if (sel res_vec.err) { ret err[refusal.Error].err{res_vec.err}; }
+        var align: u64 = a.stream.align;
+        if (phased) {
+            val res_align: res[u64, refusal.Error] = vector_align(x, s, ?a.stream, c);
+            if (sel res_align.err) { ret err[refusal.Error].err{res_align.err}; }
+            align = res_align.ok;
+        }
+        builder.plain(?st.bld);
+        val address: Value = element(st, a.stream, at);
+        as_origin(x, st, a.at);
+        var ops:       [1]Value           = [1]Value{address};
+        var imm:       [2]Immediate       = [2]Immediate{Immediate.ty{res_vec.ok}, Immediate.alignment{align}};
+        val loaded:    Value              = builder.value(?st.bld, Request{opcode: table.LOAD, operands: Slice[Value]{data: ?ops[0], size: 1}, immediates: Slice[Immediate]{data: ?imm[0], size: 2}, targets: Slice[Branch]{data: nil, size: 0}});
+        val err_noted: err[refusal.Error] = note(into, a.value, loaded);
+        if (sel err_noted.err) { ret err_noted; }
+        k = k + 1;
+    }
+    val res_formed: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, p.steps.len + 1);
+    if (sel res_formed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_formed.err}}; }
+    k = 0;
+    for (k < p.steps.len) {
+        val s:         Step       = p.steps.data[k];
+        var opt_first: opt[Value] = resolved(into, res_formed.ok, s.first);
+        var opt_other: opt[Value] = resolved(into, res_formed.ok, s.second);
+        if (sel s.first.ramp) {
+            val res_first: res[Value, refusal.Error] = ramped(x, st, s.first.ramp, c, at);
+            if (sel res_first.err) { ret err[refusal.Error].err{res_first.err}; }
+            opt_first = opt[Value].some{res_first.ok};
+        }
+        if (sel s.second.ramp) {
+            val res_second: res[Value, refusal.Error] = ramped(x, st, s.second.ramp, c, at);
+            if (sel res_second.err) { ret err[refusal.Error].err{res_second.err}; }
+            opt_other = opt[Value].some{res_second.ok};
+        }
+        if (sel opt_first.none) { ret err[refusal.Error].err{refusal.Error.reason{"a lanewise operand the vectoriser made no vector of"}}; }
+        if (sel opt_other.none) { ret err[refusal.Error].err{refusal.Error.reason{"a lanewise operand the vectoriser made no vector of"}}; }
+        builder.derive(?st.bld, s.origin);
+        var wide: Value = 0;
+        if (conversion(s.code) || summing(s.code)) {
+            val res_vec: res[Type, refusal.Error] = vector_type(x, s.lane, s.lanes);
+            if (sel res_vec.err) { ret err[refusal.Error].err{res_vec.err}; }
+            wide = emit.convert(st, s.code, opt_first.some, res_vec.ok);
+        }
+        or (s.code == table.MUL_EXT_U || s.code == table.MUL_EXT_S || s.code == table.MUL_SUM_U || s.code == table.MUL_SUM_S) {
+            val res_vec: res[Type, refusal.Error] = vector_type(x, s.lane, s.lanes);
+            if (sel res_vec.err) { ret err[refusal.Error].err{res_vec.err}; }
+            var ops: [2]Value     = [2]Value{opt_first.some, opt_other.some};
+            var imm: [1]Immediate = [1]Immediate{Immediate.ty{res_vec.ok}};
+            wide = builder.value(?st.bld, Request{opcode: s.code, operands: Slice[Value]{data: ?ops[0], size: 2}, immediates: Slice[Immediate]{data: ?imm[0], size: 1}, targets: Slice[Branch]{data: nil, size: 0}});
+        }
+        or {
+            var ops: [2]Value = [2]Value{opt_first.some, opt_other.some};
+            wide = builder.value(?st.bld, Request{opcode: s.code, operands: Slice[Value]{data: ?ops[0], size: s.count::usize}, immediates: no_immediates(), targets: Slice[Branch]{data: nil, size: 0}});
+        }
+        res_formed.ok[k] = wide;
+        var j: usize = 0;
+        for (j < p.from.len) {
+            if (p.to.data[j]::usize == k) {
+                val err_noted: err[refusal.Error] = note(into, p.from.data[j], wide);
+                if (sel err_noted.err) { ret err_noted; }
+            }
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    if (acc.exits.len != 0 && hit.block != 0) {
+        val res_any: res[Value, refusal.Error] = any_exit(x, st, acc, into, c);
+        if (sel res_any.err) { ret err[refusal.Error].err{res_any.err}; }
+        val go: Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+        fork(st, res_any.ok, hit.block, hit.args, go, no_values());
+        builder.at_end(?st.bld, go);
+    }
+    k = 0;
+    for (k < acc.stores.len) {
+        val a:        Access     = acc.stores.data[k];
+        val opt_made: opt[Value] = made_of(into, a.value);
+        if (sel opt_made.none) { ret err[refusal.Error].err{refusal.Error.reason{"a stored value the vectoriser made no vector of"}}; }
+        var align: u64 = a.stream.align;
+        if (phased) {
+            val res_align: res[u64, refusal.Error] = vector_align(x, s, ?a.stream, c);
+            if (sel res_align.err) { ret err[refusal.Error].err{res_align.err}; }
+            align = res_align.ok;
+        }
+        builder.plain(?st.bld);
+        val address: Value = element(st, a.stream, at);
+        as_origin(x, st, a.at);
+        var ops: [2]Value     = [2]Value{address, opt_made.some};
+        var imm: [1]Immediate = [1]Immediate{Immediate.alignment{align}};
+        builder.emit(?st.bld, Request{opcode: table.STORE, operands: Slice[Value]{data: ?ops[0], size: 2}, immediates: Slice[Immediate]{data: ?imm[0], size: 1}, targets: Slice[Branch]{data: nil, size: 0}});
+        k = k + 1;
+    }
+    builder.plain(?st.bld);
+    ret err[refusal.Error].ok{};
+}
+
+# whether any lane of the vector the builder is at takes an exit: each exit's mask, inverted where the exit is taken
+# where its condition does not hold, read at the lanes `exit_tested` gives, the masks of exits read at one lane type
+# and count or'd lanewise, and each or reduced and compared with zero, the tests or'd. a target states
+# `cbr(ne(reduce.or(m), 0))` as its any-lane branch (x86 `ptest` or `pmovmskb`, aarch64 `umaxp` and `fmov`)
+fun any_exit(x: *Run, st: *Site, acc: *Accesses, into: *Made, c: u32) res[Value, refusal.Error] {
+    var any:     Value = 0;
+    var pending: Value = 0;
+    var lane:    Type  = 0;
+    var count:   u32   = 0;
+    var k:       usize = 0;
+    for (k <= acc.exits.len) {
+        var mask: Value = 0;
+        var t:    Tested;
+        if (k < acc.exits.len) {
+            val e:        Exit       = acc.exits.data[k];
+            val opt_mask: opt[Value] = made_of(into, e.condition);
+            if (sel opt_mask.none) { ret res[Value, refusal.Error].err{refusal.Error.reason{"an exit the vectoriser made no mask of"}}; }
+            val res_tested: res[Tested, refusal.Error] = exit_tested(x, e, c);
+            if (sel res_tested.err) { ret res[Value, refusal.Error].err{res_tested.err}; }
+            t = res_tested.ok;
+            val res_vector: res[Type, refusal.Error] = vector_type(x, t.lane, t.count);
+            if (sel res_vector.err) { ret res[Value, refusal.Error].err{res_vector.err}; }
+            builder.derive(?st.bld, e.branch);
+            mask = opt_mask.some;
+            if (t.count != c) { mask = emit.convert(st, table.BITCAST, mask, res_vector.ok); }
+            if (!e.taken)     { mask = emit.unary(st, table.NOT, mask); }
+            builder.plain(?st.bld);
+        }
+        if (pending != 0 && mask != 0 && t.lane == lane && t.count == count) { pending = emit.binary(st, table.OR, pending, mask); }
+        or {
+            if (pending != 0) {
+                val res_none: res[Value, refusal.Error] = emit.word_constant(st, lane, 0);
+                if (sel res_none.err) { ret res_none; }
+                val leaves: Value = emit.binary(st, table.NE, emit.unary(st, table.REDUCE_OR, pending), res_none.ok);
+                if (any == 0) { any = leaves; }
+                or            { any = emit.binary(st, table.OR, any, leaves); }
+            }
+            pending = mask;
+            if (mask != 0) {
+                lane  = t.lane;
+                count = t.count;
+            }
+        }
+        k = k + 1;
+    }
+    ret res[Value, refusal.Error].ok{any};
+}

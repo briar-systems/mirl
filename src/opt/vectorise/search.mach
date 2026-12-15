@@ -1,0 +1,1177 @@
+# trace and straighten search loops
+
+use mirl.build.builder;
+use mirl.fold.eval;
+use mirl.fold.record;
+use mirl.fold.word;
+use mirl.ir.body;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.constant.Bits;
+use mirl.ir.function.Body;
+use mirl.ir.function.in_constant_time;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
+use mirl.ir.instruction.Request;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.ir.value.Def;
+use mirl.opt.packs;
+use mirl.opt.vectorise.access.fork;
+use mirl.opt.vectorise.access.jump;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.integer_bits;
+use mirl.opt.vectorise.base.no_values;
+use mirl.opt.vectorise.base.outside;
+use mirl.opt.vectorise.base.plain;
+use mirl.opt.vectorise.generate.as_origin;
+use mirl.opt.vectorise.loop.take;
+use mirl.opt.vectorise.model.DEPTH;
+use mirl.opt.vectorise.model.Drawing;
+use mirl.opt.vectorise.model.Drawn;
+use mirl.opt.vectorise.model.Entry;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Span;
+use mirl.opt.vectorise.shape.comparison_of;
+use mirl.opt.vectorise.shape.entering_of;
+use mirl.pass.analysis;
+use mirl.pass.analysis.dependence.wrapped;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.read;
+use mirl.pass.cache;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.target.layout;
+use TargetError: mirl.target.record.Error;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use mirl.transform.number;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.view.View;
+
+# a value a walk of the trip gave a value to: a parameter of a block it entered and the value its edge passed, read
+# through what the walk bound before it, or a select it decided and the operand it picks. a parameter passed a number
+# the walk knows is bound to itself and the number noted (`Known`), so it holds that number however often the walk
+# enters the block that made it again
+# ---
+# value: the value
+# to:    what it holds on the walk
+rec Bound {
+    value: Value;
+    to:    Value;
+}
+
+# a value a walk of the trip folded to a constant or was passed one as a parameter, a condition it took as deciding
+# one edge, or a value of a block the walk entered again, which holds nothing of what it held at the earlier entry
+# ---
+# value:   the value
+# number:  the constant, as the folder reads it
+# assumed: the walk took it, so it holds only on the path, never where the search computes it
+# held:    the note holds the number, false where it only hides what earlier notes of the value held
+rec Known {
+    value:   Value;
+    number:  record.Value;
+    assumed: bool;
+    held:    bool;
+}
+
+# how far a path's lists ran where a walk met a test, so the search reads the test as the walk read it there: an
+# inner loop's trips the walk runs through give the values of its blocks another meaning at each entry
+# ---
+# bound: the bindings' length
+# known: the notes' length
+rec Prefix {
+    bound: usize;
+    known: usize;
+}
+
+# one path of a trip the pass follows from the header, the values it bound and folded, the blocks it entered in
+# order, a block entered again as often as the walk entered it, and the guards and tests it met
+rec Path {
+    bound:  vector.Vector[Bound];
+    known:  vector.Vector[Known];
+    seen:   vector.Vector[Block];
+    guards: vector.Vector[Guard];
+    tests:  vector.Vector[Test];
+    spent:  usize;
+}
+
+# a test of the trip the walk could not decide whose condition is the same on every trip, so the search tests it once
+# ahead of its trips: the walk took edge `edge`, and the search runs only where the condition takes it too
+# ---
+# condition: the condition
+# edge:      the edge the walk took
+# at:        the path where the walk met it
+rec Guard {
+    condition: Value;
+    edge:      usize;
+    at:        Prefix;
+}
+
+# a test of the search's chain (`chain`), one the walk could not decide whose condition varies from trip to trip: the
+# branch, the edge on which a trip goes back to the header having done nothing but step, and the path where the walk
+# met it
+rec Test {
+    branch: Instruction;
+    miss:   usize;
+    at:     Prefix;
+}
+
+# where a walk of the trip stopped: back at the header, entered by edge `edge` of branch `branch`; at a test it could
+# not decide, the branch; or anywhere else, a block outside the loop or one it may not enter, an instruction it may not
+# run past or a walk too long
+tag Stop: u8 {
+    head:      Arrival;
+    undecided: Instruction;
+    none;
+}
+
+# the edge a walk entered the header by
+rec Arrival {
+    branch: Instruction;
+    edge:   usize;
+}
+
+# the most blocks a walk of a trip enters, each entry of a block entered again counted
+val WALKED: usize = 64;
+
+# the most tests of a chain the search reads. it may read any of them: a trip failing one fails some test of the
+# chain, and the first it fails takes its miss edge, so it does nothing but step. each test read costs every vector a
+# load and a compare, and two already make a search of bytes leave rarely, the shape of a generic vector substring
+# search. input where both match at most places leaves on nearly every vector and pays the second test for nothing: a
+# period-2 haystack ("abab...") searched for "abababbb" runs about a fifth slower than reading the first test alone
+val TESTED: usize = 2;
+
+# which test of a chain of `len` the search reads `k`-th of the `count` it reads: the first, the last, and any
+# between spread evenly, since neighbouring tests of a needle read neighbouring bytes, which agree more often than far
+# ones in text
+fun tested_at(k: usize, count: usize, len: usize) usize {
+    if (count < 2) { ret 0; }
+    ret k * (len - 1) / (count - 1);
+}
+
+# what value `v` holds on a path: what the walk bound it to last, `v` itself where it bound it to nothing
+fun bound_to(w: *Path, v: Value) Value {
+    var k: usize = w.bound.len;
+    for (k > 0) {
+        k = k - 1;
+        if (w.bound.data[k].value == v) { ret w.bound.data[k].to; }
+    }
+    ret v;
+}
+
+# the last note a path holds of value `v`, none where it holds none or the last hides what earlier ones held
+fun known_of(w: *Path, v: Value) opt[Known] {
+    var k: usize = w.known.len;
+    for (k > 0) {
+        k = k - 1;
+        if (w.known.data[k].value == v) {
+            if (!w.known.data[k].held) { ret opt[Known].none{}; }
+            ret opt[Known].some{w.known.data[k]};
+        }
+    }
+    ret opt[Known].none{};
+}
+
+# what a path knows of value `v`: its note (`known_of`), or a constant it is wherever it stands, none where it knows
+# neither
+fun noted(x: *Run, w: *Path, v: Value) res[opt[Known], refusal.Error] {
+    val at:        Value      = bound_to(w, v);
+    val opt_known: opt[Known] = known_of(w, at);
+    if (sel opt_known.some) { ret res[opt[Known], refusal.Error].ok{opt_known}; }
+    val res_read: res[opt[record.Value], refusal.Error] = number.read(x.c.m, body_of(x), x.a, at);
+    if (sel res_read.err)     { ret res[opt[Known], refusal.Error].err{res_read.err}; }
+    if (sel res_read.ok.none) { ret res[opt[Known], refusal.Error].ok{opt[Known].none{}}; }
+    ret res[opt[Known], refusal.Error].ok{opt[Known].some{Known{value: at, number: res_read.ok.some, assumed: false, held: true}}};
+}
+
+# the constant value `v` holds on a path, none where it holds none the walk knows
+fun number_of(x: *Run, w: *Path, v: Value) res[opt[record.Value], refusal.Error] {
+    val res_noted: res[opt[Known], refusal.Error] = noted(x, w, v);
+    if (sel res_noted.err)     { ret res[opt[record.Value], refusal.Error].err{res_noted.err}; }
+    if (sel res_noted.ok.none) { ret res[opt[record.Value], refusal.Error].ok{opt[record.Value].none{}}; }
+    ret res[opt[record.Value], refusal.Error].ok{opt[record.Value].some{res_noted.ok.some.number}};
+}
+
+# note on a path that value `v` holds nothing of what earlier notes of it held
+fun hide(w: *Path, v: Value) err[refusal.Error] {
+    val res_pushed: res[usize, allocator.Error] = vector.push[Known](?w.known, Known{value: v, number: record.Value{type: 0, lanes: Slice[Bits]{data: nil, size: 0}}, assumed: false, held: false});
+    if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret err[refusal.Error].ok{};
+}
+
+# whether a path may run past instruction `i` without a trip doing it, or the search run a copy of it on a trip the
+# loop ran: a plain load, or an operation that runs anywhere with no effect (`speculatable`), which neither traps nor
+# touches memory
+fun clean(b: *Body, i: Instruction) bool {
+    val d:       *InstructionData = ?b.instructions.data[i];
+    val opt_row: opt[*Row]        = table.at(d.opcode);
+    if (sel opt_row.none) { ret false; }
+    val r: *Row = opt_row.some;
+    if (r.terminator || !plain(b, i)) { ret false; }
+    if (d.opcode == table.LOAD)       { ret true; }
+    ret r.effects.speculatable && !r.effects.reads && !r.effects.writes;
+}
+
+# fold instruction `i` where the path knows every operand, noting its result
+fun fold_at(x: *Run, w: *Path, i: Instruction) err[refusal.Error] {
+    val b: *Body            = body_of(x);
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (d.results.len != 1 || d.operands.len == 0 || d.operands.len > 3) { ret err[refusal.Error].ok{}; }
+    # a select whose condition is known is the operand it picks, which need not be a number
+    if (d.opcode == table.SELECT) {
+        val res_picked: res[opt[usize], refusal.Error] = decided(x, w, d.operands.data[0]);
+        if (sel res_picked.err) { ret err[refusal.Error].err{res_picked.err}; }
+        if (sel res_picked.ok.some) {
+            val chosen:    Value                       = d.operands.data[1 + res_picked.ok.some];
+            val res_bound: res[usize, allocator.Error] = vector.push[Bound](?w.bound, Bound{value: d.results.data[0], to: bound_to(w, chosen)});
+            if (sel res_bound.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_bound.err}}; }
+            ret err[refusal.Error].ok{};
+        }
+    }
+    val opt_row: opt[*Row] = table.at(d.opcode);
+    if (sel opt_row.none)                                          { ret err[refusal.Error].ok{}; }
+    if (opt_row.some.effects.reads || opt_row.some.effects.writes) { ret err[refusal.Error].ok{}; }
+    var ops: [3]record.Operand;
+    var k:   usize = 0;
+    for (k < d.operands.len) {
+        val res_number: res[opt[record.Value], refusal.Error] = number_of(x, w, d.operands.data[k]);
+        if (sel res_number.err)     { ret err[refusal.Error].err{res_number.err}; }
+        if (sel res_number.ok.none) { ret err[refusal.Error].ok{}; }
+        ops[k] = record.Operand{value: res_number.ok.some, secret: false};
+        k      = k + 1;
+    }
+    val req: record.Request = record.Request{opcode: d.opcode, operands: Slice[record.Operand]{data: ?ops[0], size: d.operands.len}, immediates: Slice[Immediate]{data: d.immediates.data, size: d.immediates.len}};
+    val out: record.Outcome = eval.fold(x.a, ?x.c.m.types, x.nans, req);
+    if (sel out.refused)              { ret err[refusal.Error].ok{}; }
+    if (out.folded.results.size != 1) { ret err[refusal.Error].ok{}; }
+    val res_pushed: res[usize, allocator.Error] = vector.push[Known](?w.known, Known{value: d.results.data[0], number: out.folded.results.data[0], assumed: false, held: true});
+    if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret err[refusal.Error].ok{};
+}
+
+# the edge a `cbr` on a condition the path knows takes, none where it does not know it
+fun decided(x: *Run, w: *Path, condition: Value) res[opt[usize], refusal.Error] {
+    val res_number: res[opt[record.Value], refusal.Error] = number_of(x, w, condition);
+    if (sel res_number.err)     { ret res[opt[usize], refusal.Error].err{res_number.err}; }
+    if (sel res_number.ok.none) { ret res[opt[usize], refusal.Error].ok{opt[usize].none{}}; }
+    val n: record.Value = res_number.ok.some;
+    if (n.lanes.size != 1) { ret res[opt[usize], refusal.Error].ok{opt[usize].none{}}; }
+    val words: Slice[u64] = n.lanes.data[0].words;
+    if (words.size > 0 && (words.data[0] & 1) != 0) { ret res[opt[usize], refusal.Error].ok{opt[usize].some{0}}; }
+    ret res[opt[usize], refusal.Error].ok{opt[usize].some{1}};
+}
+
+# the parts of a loop a walk of its trip reads
+# ---
+# n:     the loop
+# head:  its header
+# iv:    its stepping parameter
+# index: its position among the header's parameters
+# next:  the step the branch back passes it
+rec Trip {
+    n:     u32;
+    head:  Block;
+    iv:    Value;
+    index: u32;
+    next:  Value;
+}
+
+# whether value `v` of the trip differs from trip to trip on a path: it reads the stepping parameter through
+# operations the search may copy (`clean`), none where it reads something it may not copy
+fun varies_of(x: *Run, tr: *Trip, w: *Path, v: Value, depth: u32) opt[bool] {
+    val b:  *Body = body_of(x);
+    val at: Value = bound_to(w, v);
+    if (depth > DEPTH) { ret opt[bool].none{}; }
+    if (at == tr.iv)   { ret opt[bool].some{true}; }
+    val opt_known: opt[Known] = known_of(w, at);
+    if (sel opt_known.some) { ret opt[bool].some{false}; }
+    val def: Def = b.values.data[at].def;
+    if (sel def.parameter) {
+        if (def.parameter.block == tr.head) { ret opt[bool].some{false}; }
+    }
+    if (outside(x, tr.n, at)) { ret opt[bool].some{false}; }
+    if (!(sel def.result))    { ret opt[bool].none{}; }
+    val i: Instruction = def.result.instruction;
+    if (b.instructions.data[i].results.len != 1 || b.instructions.data[i].operands.len > 3 || !clean(b, i)) { ret opt[bool].none{}; }
+    var varies: bool  = false;
+    var k:      usize = 0;
+    for (k < b.instructions.data[i].operands.len) {
+        val opt_op: opt[bool] = varies_of(x, tr, w, b.instructions.data[i].operands.data[k], depth + 1);
+        if (sel opt_op.none) { ret opt_op; }
+        varies = varies || opt_op.some;
+        k      = k + 1;
+    }
+    ret opt[bool].some{varies};
+}
+
+# note on a path that condition `c` takes edge `edge` of a `cbr`
+fun assume(x: *Run, w: *Path, c: Value, edge: usize) err[refusal.Error] {
+    val res_word: res[*u64, allocator.Error] = allocator.zallocate[u64](x.a, 1);
+    if (sel res_word.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_word.err}}; }
+    if (edge == 0)        { res_word.ok[0] = 1; }
+    val res_lane: res[*Bits, allocator.Error] = allocator.zallocate[Bits](x.a, 1);
+    if (sel res_lane.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_lane.err}}; }
+    val truth: Type = body_of(x).values.data[c].type;
+    res_lane.ok[0] = Bits{type: truth, words: Slice[u64]{data: res_word.ok, size: 1}};
+    val res_pushed: res[usize, allocator.Error] = vector.push[Known](?w.known, Known{value: c, number: record.Value{type: truth, lanes: Slice[Bits]{data: res_lane.ok, size: 1}}, assumed: true, held: true});
+    if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret err[refusal.Error].ok{};
+}
+
+# whether value `v` is a parameter of block `k` or a result of an instruction in it
+fun defined_in(b: *Body, v: Value, k: Block) bool {
+    val def: Def = b.values.data[v].def;
+    if (sel def.parameter) { ret def.parameter.block == k; }
+    if (sel def.result) {
+        val place: Place = b.instructions.data[def.result.instruction].place;
+        if (sel place.placed) { ret place.placed == k; }
+    }
+    ret false;
+}
+
+# enter block `to` on a path by edge `edge` of branch `t`: each parameter bound to what the edge passes it, every
+# value passed read before any is bound, and where the walk entered the block before (an inner loop's next trip),
+# every note of its values hidden, as the entry gives each another value. false, entering nothing, where the entry
+# would change what the path holds of a value it does not give a value: a parameter passed a value of the block the
+# walk knows no number of, or a value bound before to one
+fun enter(x: *Run, w: *Path, t: Instruction, edge: usize, to: Block) res[bool, refusal.Error] {
+    val b:     *Body = body_of(x);
+    var again: bool  = false;
+    var s:     usize = 0;
+    for (!again && s < w.seen.len) {
+        again = w.seen.data[s] == to;
+        s     = s + 1;
+    }
+    val params:     usize                        = b.blocks.data[to].parameters.len;
+    val res_passed: res[*Bound, allocator.Error] = allocator.zallocate[Bound](x.a, params + 1);
+    val res_known:  res[*Known, allocator.Error] = allocator.zallocate[Known](x.a, params + 1);
+    if (sel res_passed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_passed.err}}; }
+    if (sel res_known.err)  { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_known.err}}; }
+    var p: usize = 0;
+    for (p < params) {
+        val param:     Value                          = b.blocks.data[to].parameters.data[p];
+        val arg:       Value                          = b.instructions.data[t].edges.data[edge].arguments.data[p];
+        val res_noted: res[opt[Known], refusal.Error] = noted(x, w, arg);
+        if (sel res_noted.err) { ret res[bool, refusal.Error].err{res_noted.err}; }
+        res_known.ok[p] = Known{value: param, number: record.Value{type: 0, lanes: Slice[Bits]{data: nil, size: 0}}, assumed: false, held: false};
+        if (sel res_noted.ok.some) {
+            if (!res_noted.ok.some.assumed) { res_known.ok[p] = Known{value: param, number: res_noted.ok.some.number, assumed: false, held: true}; }
+        }
+        if (res_known.ok[p].held) { res_passed.ok[p] = Bound{value: param, to: param}; }
+        or {
+            val passed: Value = bound_to(w, arg);
+            if (defined_in(b, passed, to)) { ret res[bool, refusal.Error].ok{false}; }
+            res_passed.ok[p] = Bound{value: param, to: passed};
+        }
+        p = p + 1;
+    }
+    if (again) {
+        var k: usize = 0;
+        for (k < w.bound.len) {
+            val e: Bound = w.bound.data[k];
+            if (e.to != e.value && !defined_in(b, e.value, to) && defined_in(b, e.to, to)) {
+                var later: bool  = false;
+                var q:     usize = k + 1;
+                for (!later && q < w.bound.len) {
+                    later = w.bound.data[q].value == e.value;
+                    q     = q + 1;
+                }
+                if (!later) { ret res[bool, refusal.Error].ok{false}; }
+            }
+            k = k + 1;
+        }
+    }
+    val res_seen: res[usize, allocator.Error] = vector.push[Block](?w.seen, to);
+    if (sel res_seen.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_seen.err}}; }
+    p = 0;
+    for (p < params) {
+        val res_bound: res[usize, allocator.Error] = vector.push[Bound](?w.bound, res_passed.ok[p]);
+        if (sel res_bound.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_bound.err}}; }
+        if (again || res_known.ok[p].held) {
+            val res_noted: res[usize, allocator.Error] = vector.push[Known](?w.known, res_known.ok[p]);
+            if (sel res_noted.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_noted.err}}; }
+        }
+        p = p + 1;
+    }
+    if (again) {
+        var i:     Instruction = b.blocks.data[to].first;
+        var going: bool        = true;
+        for (going) {
+            val d: *InstructionData = ?b.instructions.data[i];
+            var r: usize            = 0;
+            for (r < d.results.len) {
+                val v:         Value                       = d.results.data[r];
+                val res_bound: res[usize, allocator.Error] = vector.push[Bound](?w.bound, Bound{value: v, to: v});
+                if (sel res_bound.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_bound.err}}; }
+                val err_hidden: err[refusal.Error] = hide(w, v);
+                if (sel err_hidden.err) { ret res[bool, refusal.Error].err{err_hidden.err}; }
+                r = r + 1;
+            }
+            going = i != b.blocks.data[to].last;
+            i     = d.next;
+        }
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# the most blocks the walks of one loop's trip enter, every path tried counted
+val SPENT: usize = 256;
+
+# follow one trip of the loop from edge `edge` of branch `from` along the edges the path decides, entering each block
+# (`enter`) and folding what it knows, every instruction on the way clean (`clean`), to where it stops (`Stop`)
+fun walk(x: *Run, tr: *Trip, w: *Path, from: Instruction, edge: usize) res[Stop, refusal.Error] {
+    val b: *Body       = body_of(x);
+    var t: Instruction = from;
+    var e: usize       = edge;
+    for (true) {
+        val to: Block = b.instructions.data[t].edges.data[e].block;
+        if (to == tr.head)                                                              { ret res[Stop, refusal.Error].ok{Stop.head{Arrival{branch: t, edge: e}}}; }
+        if (!loops.contains(x.l, tr.n, to) || w.spent >= SPENT || w.seen.len >= WALKED) { ret res[Stop, refusal.Error].ok{Stop.none{}}; }
+        w.spent = w.spent + 1;
+        val res_entered: res[bool, refusal.Error] = enter(x, w, t, e, to);
+        if (sel res_entered.err) { ret res[Stop, refusal.Error].err{res_entered.err}; }
+        if (!res_entered.ok)     { ret res[Stop, refusal.Error].ok{Stop.none{}}; }
+        val last: Instruction = b.blocks.data[to].last;
+        var i:    Instruction = b.blocks.data[to].first;
+        for (i != last) {
+            if (!clean(b, i)) { ret res[Stop, refusal.Error].ok{Stop.none{}}; }
+            val err_folded: err[refusal.Error] = fold_at(x, w, i);
+            if (sel err_folded.err) { ret res[Stop, refusal.Error].err{err_folded.err}; }
+            i = b.instructions.data[i].next;
+        }
+        val d: *InstructionData = ?b.instructions.data[last];
+        if (!plain(b, last)) { ret res[Stop, refusal.Error].ok{Stop.none{}}; }
+        if (d.opcode == table.BR && d.edges.len == 1) {
+            t = last;
+            e = 0;
+        }
+        or (d.opcode == table.CBR && d.edges.len == 2 && d.operands.len == 1) {
+            val res_taken: res[opt[usize], refusal.Error] = decided(x, w, d.operands.data[0]);
+            if (sel res_taken.err)     { ret res[Stop, refusal.Error].err{res_taken.err}; }
+            if (sel res_taken.ok.none) { ret res[Stop, refusal.Error].ok{Stop.undecided{last}}; }
+            t = last;
+            e = res_taken.ok.some;
+        }
+        or { ret res[Stop, refusal.Error].ok{Stop.none{}}; }
+    }
+    ret res[Stop, refusal.Error].ok{Stop.none{}};
+}
+
+# whether a walk that came back to the header by `a` passes the step and every other parameter of the header itself,
+# so the trip did nothing but step
+fun stepped(x: *Run, tr: *Trip, w: *Path, a: Arrival) bool {
+    val b:    *Body            = body_of(x);
+    val d:    *InstructionData = ?b.instructions.data[a.branch];
+    val args: Slice[Value]     = Slice[Value]{data: d.edges.data[a.edge].arguments.data, size: d.edges.data[a.edge].arguments.len};
+    if (args.data[tr.index::usize] != tr.next) { ret false; }
+    var p: usize = 0;
+    for (p < args.size) {
+        if (p != tr.index::usize && bound_to(w, args.data[p]) != b.blocks.data[tr.head].parameters.data[p]) { ret false; }
+        p = p + 1;
+    }
+    ret true;
+}
+
+# where a path stands, for a walk that may be taken back
+rec Spot {
+    bound:  usize;
+    known:  usize;
+    seen:   usize;
+    guards: usize;
+    tests:  usize;
+}
+
+fun mark_of(w: *Path) Spot {
+    ret Spot{bound: w.bound.len, known: w.known.len, seen: w.seen.len, guards: w.guards.len, tests: w.tests.len};
+}
+
+fun back_to(w: *Path, m: Spot) {
+    w.bound.len  = m.bound;
+    w.known.len  = m.known;
+    w.seen.len   = m.seen;
+    w.guards.len = m.guards;
+    w.tests.len  = m.tests;
+}
+
+# follow one trip of the loop from edge `edge` of branch `from` (`walk`). a test it cannot decide whose condition is
+# the same on every trip (`varies_of`) is tried on either edge in turn, each a guard of the path. before the search's
+# test (`test` none) the first test it cannot decide that varies is the search's, a comparison, and the walk goes on
+# from each of its edges in turn with `test` naming it. after it, the walk ends at the branch back to the header, which
+# must pass the step and every other parameter of the header itself (`stepped`). a path that leaves the loop, reads
+# anything it may not run past or meets a varying test after the search's is no trip the search skips. once the
+# search's test has an edge back to the header, its other edge extends the chain (`chain`), which the path's tests
+# hold, the search's first. answers whether the walk succeeded, the path left as the first walk that succeeded left it,
+# and as it was where none did
+fun trace(x: *Run, tr: *Trip, w: *Path, from: Instruction, edge: usize, test: Instruction) res[bool, refusal.Error] {
+    val b:        *Body                    = body_of(x);
+    val m:        Spot                     = mark_of(w);
+    var found:    bool                     = false;
+    val res_stop: res[Stop, refusal.Error] = walk(x, tr, w, from, edge);
+    if (sel res_stop.err) { ret res[bool, refusal.Error].err{res_stop.err}; }
+    val stop: Stop = res_stop.ok;
+    if (sel stop.head) { found = test != NO_INSTRUCTION && stepped(x, tr, w, stop.head); }
+    or (sel stop.undecided) {
+        val last:       Instruction = stop.undecided;
+        val c:          Value       = b.instructions.data[last].operands.data[0];
+        val opt_varies: opt[bool]   = varies_of(x, tr, w, c, 0);
+        var varies:     bool        = true;
+        if (sel opt_varies.some) { varies = opt_varies.some; }
+        val tried: bool   = sel opt_varies.some && (!varies || (test == NO_INSTRUCTION && comparison_of(x, bound_to(w, c))));
+        val at:    Prefix = Prefix{bound: w.bound.len, known: w.known.len};
+        var k:     usize  = 0;
+        for (tried && k < 2 && !found) {
+            val tried_at: Spot = mark_of(w);
+            if (!varies) {
+                val res_guard: res[usize, allocator.Error] = vector.push[Guard](?w.guards, Guard{condition: c, edge: k, at: at});
+                if (sel res_guard.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_guard.err}}; }
+            }
+            val err_assumed: err[refusal.Error] = assume(x, w, bound_to(w, c), k);
+            if (sel err_assumed.err) { ret res[bool, refusal.Error].err{err_assumed.err}; }
+            var next_test: Instruction = test;
+            if (varies) { next_test = last; }
+            val res_on: res[bool, refusal.Error] = trace(x, tr, w, last, k, next_test);
+            if (sel res_on.err) { ret res_on; }
+            found = res_on.ok;
+            if (found && varies) {
+                val err_passed: err[refusal.Error] = assume(x, w, bound_to(w, c), 1 - k);
+                if (sel err_passed.err) { ret res[bool, refusal.Error].err{err_passed.err}; }
+                val res_test: res[usize, allocator.Error] = vector.push[Test](?w.tests, Test{branch: last, miss: k, at: at});
+                if (sel res_test.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_test.err}}; }
+                val err_chained: err[refusal.Error] = chain(x, tr, w, last, 1 - k);
+                if (sel err_chained.err) { ret res[bool, refusal.Error].err{err_chained.err}; }
+            }
+            if (!found) { back_to(w, tried_at); }
+            k = k + 1;
+        }
+    }
+    if (!found) { back_to(w, m); }
+    ret res[bool, refusal.Error].ok{found};
+}
+
+# whether a trip taking edge `edge` of branch `from` goes back to the header having done nothing but step, along edges
+# the path decides (`walk`, `stepped`), the path left as it was
+fun missed(x: *Run, tr: *Trip, w: *Path, from: Instruction, edge: usize) res[bool, refusal.Error] {
+    val m:        Spot                     = mark_of(w);
+    val res_stop: res[Stop, refusal.Error] = walk(x, tr, w, from, edge);
+    if (sel res_stop.err) { ret res[bool, refusal.Error].err{res_stop.err}; }
+    var back: bool = false;
+    if (sel res_stop.ok.head) { back = stepped(x, tr, w, res_stop.ok.head); }
+    back_to(w, m);
+    ret res[bool, refusal.Error].ok{back};
+}
+
+# extend the search's chain from edge `edge` of branch `from`, the edge on which a trip that passed the chain's last
+# test goes on: the walk goes on along the edges the path decides, and where it meets a test it cannot decide whose
+# condition varies, a comparison, one of whose edges goes back to the header having done nothing but step (`missed`),
+# the test joins the chain and the walk goes on along its other edge. the chain ends anywhere else: at a test whose
+# condition is the same on every trip, which as a guard would keep the search from running where it fails, at the
+# header, or where the walk stops. a trip the search skips takes the miss edge of some test of the chain with every
+# test before it passed, so it does nothing but step wherever the chain ends
+fun chain(x: *Run, tr: *Trip, w: *Path, from: Instruction, edge: usize) err[refusal.Error] {
+    val b:     *Body       = body_of(x);
+    var t:     Instruction = from;
+    var e:     usize       = edge;
+    var going: bool        = true;
+    for (going) {
+        going = false;
+        val res_stop: res[Stop, refusal.Error] = walk(x, tr, w, t, e);
+        if (sel res_stop.err) { ret err[refusal.Error].err{res_stop.err}; }
+        if (sel res_stop.ok.undecided) {
+            val last:       Instruction = res_stop.ok.undecided;
+            val c:          Value       = b.instructions.data[last].operands.data[0];
+            val opt_varies: opt[bool]   = varies_of(x, tr, w, c, 0);
+            if (sel opt_varies.some && opt_varies.some && comparison_of(x, bound_to(w, c))) {
+                val at:   Prefix = Prefix{bound: w.bound.len, known: w.known.len};
+                var miss: usize  = 2;
+                var k:    usize  = 0;
+                for (miss == 2 && k < 2) {
+                    val held:        usize              = w.known.len;
+                    val err_assumed: err[refusal.Error] = assume(x, w, bound_to(w, c), k);
+                    if (sel err_assumed.err) { ret err_assumed; }
+                    val res_missed: res[bool, refusal.Error] = missed(x, tr, w, last, k);
+                    if (sel res_missed.err) { ret err[refusal.Error].err{res_missed.err}; }
+                    w.known.len = held;
+                    if (res_missed.ok) { miss = k; }
+                    k = k + 1;
+                }
+                if (miss != 2) {
+                    val res_test: res[usize, allocator.Error] = vector.push[Test](?w.tests, Test{branch: last, miss: miss, at: at});
+                    if (sel res_test.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_test.err}}; }
+                    val err_assumed: err[refusal.Error] = assume(x, w, bound_to(w, c), 1 - miss);
+                    if (sel err_assumed.err) { ret err_assumed; }
+                    t     = last;
+                    e     = 1 - miss;
+                    going = true;
+                }
+            }
+        }
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# a number of `bits` read as a signed one
+fun signed_at(x: u64, bits: u32) i128 {
+    if (bits >= 64) { ret (x:~i64)::i128; }
+    val shift: u64 = (64 - bits)::u64;
+    ret ((x << shift):~i64 >> shift)::i128;
+}
+
+# what value `v` adds to the stepping parameter `iv`, wrapped to its width: `iv` itself, or its sum with or
+# difference from a constant. none for any other value
+fun offset_of(x: *Run, v: Value, iv: Value, bits: u32) opt[u64] {
+    if (v == iv) { ret opt[u64].some{0}; }
+    val b:   *Body = body_of(x);
+    val def: Def   = b.values.data[v].def;
+    if (!(sel def.result)) { ret opt[u64].none{}; }
+    val d: *InstructionData = ?b.instructions.data[def.result.instruction];
+    if (d.operands.len != 2 || !plain(b, def.result.instruction)) { ret opt[u64].none{}; }
+    val opt_left:  opt[u64] = emit.known_in(x.c.m, b, d.operands.data[0]);
+    val opt_right: opt[u64] = emit.known_in(x.c.m, b, d.operands.data[1]);
+    if (sel opt_right.some) {
+        if (d.opcode == table.ADD && d.operands.data[0] == iv) { ret opt[u64].some{wrapped(opt_right.some, bits)}; }
+        if (d.opcode == table.SUB && d.operands.data[0] == iv) { ret opt[u64].some{wrapped(0 - opt_right.some, bits)}; }
+    }
+    if (sel opt_left.some) {
+        if (d.opcode == table.ADD && d.operands.data[1] == iv) { ret opt[u64].some{wrapped(opt_left.some, bits)}; }
+    }
+    ret opt[u64].none{};
+}
+
+# how a header's test keeps a trip running: while the tested value is below the bound, at most the bound, or other
+# than it
+val BELOW: u8 = 1;
+
+val UPTO: u8 = 2;
+
+val OTHER: u8 = 3;
+
+# the values stepping parameter `iv` of loop `n` takes, stepping by one from a constant start, while the header's test
+# of `iv` plus a constant against a constant bound holds: the test a `cbr` on a compare of the two, one edge staying in
+# the loop, that keeps the trip while the sum is below the bound, at most the bound (signed or unsigned) or other than
+# it. the sum is the program's own, so the span holds only values whose sum does not wrap where the compare orders it.
+# none where the test is no such one, no trip runs, or the span does not lie below 2^63
+fun reach_of(x: *Run, n: u32, head: Block, iv: Value, start: Value) opt[Span] {
+    val b:    *Body = body_of(x);
+    val bits: u32   = integer_bits(x, b.values.data[iv].type);
+    if (bits == 0 || bits > 64) { ret opt[Span].none{}; }
+    val t: *InstructionData = ?b.instructions.data[b.blocks.data[head].last];
+    if (t.opcode != table.CBR || t.edges.len != 2 || t.operands.len != 1) { ret opt[Span].none{}; }
+    val zero: bool = loops.contains(x.l, n, t.edges.data[0].block);
+    if (zero == loops.contains(x.l, n, t.edges.data[1].block)) { ret opt[Span].none{}; }
+    val opt_made: opt[*InstructionData] = read.made(b, t.operands.data[0]);
+    if (sel opt_made.none) { ret opt[Span].none{}; }
+    val c: *InstructionData = opt_made.some;
+    if (c.operands.len != 2) { ret opt[Span].none{}; }
+    val opt_on_left:  opt[u64] = offset_of(x, c.operands.data[0], iv, bits);
+    val opt_on_right: opt[u64] = offset_of(x, c.operands.data[1], iv, bits);
+    var left:         bool     = true;
+    var offset:       u64      = 0;
+    var other:        Value    = c.operands.data[1];
+    if (sel opt_on_left.some) { offset = opt_on_left.some; }
+    or (sel opt_on_right.some) {
+        offset = opt_on_right.some;
+        left   = false;
+        other  = c.operands.data[0];
+    }
+    or { ret opt[Span].none{}; }
+    val opt_bound: opt[u64] = emit.known_in(x.c.m, b, other);
+    val opt_start: opt[u64] = emit.known_in(x.c.m, b, start);
+    if (sel opt_bound.none) { ret opt[Span].none{}; }
+    if (sel opt_start.none) { ret opt[Span].none{}; }
+    val bound: u64 = opt_bound.some;
+    val begin: u64 = opt_start.some;
+
+    # the test as `sum stays bound`: an order with the sum on the left staying while it holds, or with the sum on the
+    # right staying while it fails, or a difference either way
+    var stay:   u8   = 0;
+    var signed: bool = c.opcode == table.LT_S || c.opcode == table.LE_S;
+    val less:   bool = c.opcode == table.LT_S || c.opcode == table.LT_U;
+    val most:   bool = c.opcode == table.LE_S || c.opcode == table.LE_U;
+    if ((c.opcode == table.NE && zero) || (c.opcode == table.EQ && !zero)) { stay = OTHER; }
+    or (left && zero && less)                                              { stay = BELOW; }
+    or (left && zero && most)                                              { stay = UPTO; }
+    or (!left && !zero && less)                                            { stay = UPTO; }
+    or (!left && !zero && most)                                            { stay = BELOW; }
+    if (stay == 0)                                                         { ret opt[Span].none{}; }
+
+    val k:  i128 = signed_at(offset, bits);
+    var s:  i128 = begin::i128;
+    var bd: i128 = bound::i128;
+    var lo: i128 = 0;
+    var hi: i128 = (1::i128 << bits::i128) - 1;
+    if (signed) {
+        s  = signed_at(begin, bits);
+        bd = signed_at(bound, bits);
+        lo = 0 - (1::i128 << (bits - 1)::i128);
+        hi = (1::i128 << (bits - 1)::i128) - 1;
+    }
+    var trips: i128 = 0;
+    if (stay == OTHER) {
+        trips = (bound - wrapped(begin + offset, bits))::i128;
+        if (bits < 64) { trips = trips & ((1::i128 << bits::i128) - 1); }
+    }
+    or {
+        # the sum at the start, which must not wrap for the trips that follow to be counted from it
+        val first: i128 = s + k;
+        if (first < lo || first > hi) { ret opt[Span].none{}; }
+        trips = bd - first;
+        if (stay == UPTO) { trips = trips + 1; }
+    }
+    if (trips <= 0 || s < 0) { ret opt[Span].none{}; }
+    val past: i128 = s + trips;
+    if (past >= (1::i128 << 63) || past > hi) { ret opt[Span].none{}; }
+    ret opt[Span].some{Span{low: s::u64, high: past::u64}};
+}
+
+# a value of the drawn search, as `cloned` makes it
+# ---
+# value:  the value in the search
+# varies: it differs from trip to trip, read from the search's stepping parameter
+# ahead:  it stands ahead of the search, in the block in the header's place or outside the loop
+# reads:  it is read from memory at an address that differs from trip to trip, or computed from such a read
+rec Drew {
+    value:  Value;
+    varies: bool;
+    ahead:  bool;
+    reads:  bool;
+}
+
+# a value of the trip and what the search made of it
+rec Twin {
+    from: Value;
+    to:   Drew;
+}
+
+# the search being drawn: the path that reached its test, the loop's header and stepping parameter, the blocks it is
+# made in and what it made
+# ---
+# w:     the path to the test
+# n:     the loop
+# head:  its header
+# iv:    its stepping parameter
+# j:     the search's stepping parameter
+# outer: the block that takes the header's place as the loop's header, whose parameters stand for the header's
+# trip:  the block of the search's trip that tests
+# made:  each value of the trip the search holds
+# in:    what the edge from outside the loop passes the header
+# round: what the branch back passes it
+rec Draft {
+    w:     *Path;
+    n:     u32;
+    head:  Block;
+    iv:    Value;
+    j:     Value;
+    outer: Block;
+    trip:  Block;
+    made:  vector.Vector[Twin];
+    in:    Slice[Value];
+    round: Slice[Value];
+}
+
+# whether a load the trip makes at an address the path fixes cannot fault wherever it runs: an address the loop does
+# not define, or an element address of one at an index the path knows, the bytes it reads inside a global
+# (`mirl.pass.analysis.memory.spans`)
+fun faultless_at(x: *Run, dr: *Draft, i: Instruction) res[bool, refusal.Error] {
+    val b:        *Body                 = body_of(x);
+    val d:        *InstructionData      = ?b.instructions.data[i];
+    val res_size: res[u64, TargetError] = layout.size(?x.layout, b.values.data[d.results.data[0]].type, type_table.DEFAULT_SPACE);
+    if (sel res_size.err) { ret res[bool, refusal.Error].ok{false}; }
+    val size:    i64   = res_size.ok::i64;
+    val address: Value = bound_to(dr.w, d.operands.data[0]);
+    if (outside(x, dr.n, address)) { ret memory.spans(x.mem, address, 0, size); }
+    val def: Def = b.values.data[address].def;
+    if (!(sel def.result)) { ret res[bool, refusal.Error].ok{false}; }
+    val a: *InstructionData = ?b.instructions.data[def.result.instruction];
+    if ((a.opcode != table.PTR_INDEX && a.opcode != table.PTR_ADD) || a.operands.len != 2) { ret res[bool, refusal.Error].ok{false}; }
+    if (!outside(x, dr.n, a.operands.data[0]))                                             { ret res[bool, refusal.Error].ok{false}; }
+    var stride: u64 = 1;
+    if (a.opcode == table.PTR_INDEX) {
+        if (a.immediates.len < 1) { ret res[bool, refusal.Error].ok{false}; }
+        val imm: Immediate = a.immediates.data[0];
+        if (!(sel imm.ty)) { ret res[bool, refusal.Error].ok{false}; }
+        val res_stride: res[u64, TargetError] = layout.stride(?x.layout, imm.ty, type_table.DEFAULT_SPACE);
+        if (sel res_stride.err) { ret res[bool, refusal.Error].ok{false}; }
+        stride = res_stride.ok;
+    }
+    val base:       Value                                 = a.operands.data[0];
+    val res_number: res[opt[record.Value], refusal.Error] = number_of(x, dr.w, a.operands.data[1]);
+    if (sel res_number.err)     { ret res[bool, refusal.Error].err{res_number.err}; }
+    if (sel res_number.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+    val n: record.Value = res_number.ok.some;
+    if (n.lanes.size != 1 || n.lanes.data[0].words.size != 1) { ret res[bool, refusal.Error].ok{false}; }
+    val at: u64 = n.lanes.data[0].words.data[0];
+    if (at >= (1::u64 << 32) || stride >= (1::u64 << 16)) { ret res[bool, refusal.Error].ok{false}; }
+    val from: i64 = (at * stride)::i64;
+    ret memory.spans(x.mem, base, from, from + size);
+}
+
+# what the search holds of value `v` of the trip, made where it first is: the search's stepping parameter for the
+# loop's, a parameter of the block in the header's place for each other parameter of the header, a constant for one
+# the path folded, the value itself where the loop does not define it, and otherwise a copy of the instruction that
+# makes it over what the search holds of its operands, in the search's trip where it varies and ahead of the search
+# where it does not and runs wherever it is placed (a load `faultless_at`), none where an instruction of it is not
+# clean (`clean`)
+fun cloned(x: *Run, st: *Site, dr: *Draft, v: Value, depth: u32) res[opt[Drew], refusal.Error] {
+    val b:  *Body = body_of(x);
+    val at: Value = bound_to(dr.w, v);
+    if (depth > DEPTH) { ret res[opt[Drew], refusal.Error].ok{opt[Drew].none{}}; }
+    if (at == dr.iv)   { ret res[opt[Drew], refusal.Error].ok{opt[Drew].some{Drew{value: dr.j, varies: true, ahead: false, reads: false}}}; }
+    val def: Def = b.values.data[at].def;
+    if (sel def.parameter) {
+        if (def.parameter.block == dr.head) {
+            # a parameter every trip passes back itself holds what the loop was entered with
+            val k: usize = def.parameter.index::usize;
+            if (dr.round.data[k] == at && outside(x, dr.n, dr.in.data[k])) { ret res[opt[Drew], refusal.Error].ok{opt[Drew].some{Drew{value: dr.in.data[k], varies: false, ahead: true, reads: false}}}; }
+            ret res[opt[Drew], refusal.Error].ok{opt[Drew].some{Drew{value: builder.parameter(?st.bld, dr.outer, def.parameter.index), varies: false, ahead: true, reads: false}}};
+        }
+    }
+    var k: usize = 0;
+    for (k < dr.made.len) {
+        if (dr.made.data[k].from == at) { ret res[opt[Drew], refusal.Error].ok{opt[Drew].some{dr.made.data[k].to}}; }
+        k = k + 1;
+    }
+    val opt_known: opt[Known] = known_of(dr.w, at);
+    if (sel opt_known.some) {
+        if (!opt_known.some.assumed) {
+            val res_placed: res[Value, refusal.Error] = number.place(x.c.m, x.f, x.a, opt_known.some.number);
+            if (sel res_placed.err) { ret res[opt[Drew], refusal.Error].err{res_placed.err}; }
+            ret res[opt[Drew], refusal.Error].ok{opt[Drew].some{Drew{value: res_placed.ok, varies: false, ahead: true, reads: false}}};
+        }
+    }
+    if (outside(x, dr.n, at)) { ret res[opt[Drew], refusal.Error].ok{opt[Drew].some{Drew{value: at, varies: false, ahead: true, reads: false}}}; }
+    if (!(sel def.result))    { ret res[opt[Drew], refusal.Error].ok{opt[Drew].none{}}; }
+    val i: Instruction = def.result.instruction;
+    if (b.instructions.data[i].results.len != 1 || !clean(b, i)) { ret res[opt[Drew], refusal.Error].ok{opt[Drew].none{}}; }
+    val count: usize = b.instructions.data[i].operands.len;
+    if (count > 3) { ret res[opt[Drew], refusal.Error].ok{opt[Drew].none{}}; }
+    var ops:    [3]Value;
+    var varies: bool = false;
+    var reads:  bool = false;
+    k = 0;
+    for (k < count) {
+        val res_op: res[opt[Drew], refusal.Error] = cloned(x, st, dr, b.instructions.data[i].operands.data[k], depth + 1);
+        if (sel res_op.err)     { ret res_op; }
+        if (sel res_op.ok.none) { ret res_op; }
+        ops[k] = res_op.ok.some.value;
+        varies = varies || res_op.ok.some.varies;
+        reads  = reads || res_op.ok.some.reads;
+        k      = k + 1;
+    }
+    var into: Block = dr.trip;
+    if (!varies) {
+        val opt_row: opt[*Row] = table.at(b.instructions.data[i].opcode);
+        if (sel opt_row.none) { ret res[opt[Drew], refusal.Error].ok{opt[Drew].none{}}; }
+        var ahead: bool = opt_row.some.effects.speculatable && !opt_row.some.effects.reads;
+        if (b.instructions.data[i].opcode == table.LOAD) {
+            val res_safe: res[bool, refusal.Error] = faultless_at(x, dr, i);
+            if (sel res_safe.err) { ret res[opt[Drew], refusal.Error].err{res_safe.err}; }
+            ahead = res_safe.ok;
+        }
+        if (ahead) { into = dr.outer; }
+    }
+    val imms:     Slice[Immediate]                 = Slice[Immediate]{data: b.instructions.data[i].immediates.data, size: b.instructions.data[i].immediates.len};
+    val res_imms: res[*Immediate, allocator.Error] = allocator.zallocate[Immediate](x.a, imms.size + 1);
+    if (sel res_imms.err) { ret res[opt[Drew], refusal.Error].err{refusal.Error.alloc{res_imms.err}}; }
+    k = 0;
+    for (k < imms.size) {
+        res_imms.ok[k] = imms.data[k];
+        k              = k + 1;
+    }
+    val opcode: Opcode = b.instructions.data[i].opcode;
+    builder.at_end(?st.bld, into);
+    as_origin(x, st, i);
+    val made: Value = builder.value(?st.bld, Request{opcode: opcode, operands: Slice[Value]{data: ?ops[0], size: count}, immediates: Slice[Immediate]{data: res_imms.ok, size: imms.size}, targets: Slice[Branch]{data: nil, size: 0}});
+    builder.plain(?st.bld);
+    val drew:       Drew                        = Drew{value: made, varies: varies, ahead: into == dr.outer, reads: reads || (varies && b.instructions.data[i].opcode == table.LOAD)};
+    val res_pushed: res[usize, allocator.Error] = vector.push[Twin](?dr.made, Twin{from: at, to: drew});
+    if (sel res_pushed.err) { ret res[opt[Drew], refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret res[opt[Drew], refusal.Error].ok{opt[Drew].some{drew}};
+}
+
+# what the search holds of value `v` as a walk read it where it met a test (`cloned`): the path's lists cut back to
+# where they ran there, and nothing made for another reading reused, since a value of a block the walk entered again
+# held another value there
+fun cloned_at(x: *Run, st: *Site, dr: *Draft, v: Value, at: Prefix) res[opt[Drew], refusal.Error] {
+    val bound: usize = dr.w.bound.len;
+    val known: usize = dr.w.known.len;
+    dr.w.bound.len = at.bound;
+    dr.w.known.len = at.known;
+    dr.made.len    = 0;
+    val res_drew: res[opt[Drew], refusal.Error] = cloned(x, st, dr, v, 0);
+    dr.w.bound.len = bound;
+    dr.w.known.len = known;
+    ret res_drew;
+}
+
+# the values the arguments of edge `edge` of branch `t` are, copied, so the edge may move
+fun arguments_of(x: *Run, t: Instruction, edge: u32) res[Slice[Value], refusal.Error] {
+    val list:     *InstructionData             = ?body_of(x).instructions.data[t];
+    val args:     Slice[Value]                 = Slice[Value]{data: list.edges.data[edge::usize].arguments.data, size: list.edges.data[edge::usize].arguments.len};
+    val res_copy: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, args.size + 1);
+    if (sel res_copy.err) { ret res[Slice[Value], refusal.Error].err{refusal.Error.alloc{res_copy.err}}; }
+    var k: usize = 0;
+    for (k < args.size) {
+        res_copy.ok[k] = args.data[k];
+        k              = k + 1;
+    }
+    ret res[Slice[Value], refusal.Error].ok{Slice[Value]{data: res_copy.ok, size: args.size}};
+}
+
+# draw a search from loop `n` and take it (`draw` in the file's description). a loop whose header `refused` holds
+# was drawn and undone before and is left alone
+pub fun draw(x: *Run, ind: *Inductions, n: u32, refused: *vector.Vector[Block]) res[Drawing, refusal.Error] {
+    val b: *Body = body_of(x);
+    if (in_constant_time(packs.time_of(x.c, x.f))) { ret res[Drawing, refusal.Error].ok{Drawing.kept{}}; }
+    if (!x.c.t.misaligned || sel x.c.basis.none)   { ret res[Drawing, refusal.Error].ok{Drawing.kept{}}; }
+    val head: Block = loops.loop(x.l, n).header;
+    if (head == 0) { ret res[Drawing, refusal.Error].ok{Drawing.kept{}}; }
+    var r: usize = 0;
+    for (r < refused.len) {
+        if (refused.data[r] == head) { ret res[Drawing, refusal.Error].ok{Drawing.kept{}}; }
+        r = r + 1;
+    }
+    val latches: Slice[u32] = loops.latches(x.l, n);
+    if (latches.size != 1) { ret res[Drawing, refusal.Error].ok{Drawing.kept{}}; }
+    val latch:     Block      = latches.data[0];
+    val opt_entry: opt[Entry] = entering_of(x, n);
+    if (sel opt_entry.none) { ret res[Drawing, refusal.Error].ok{Drawing.kept{}}; }
+    val entry: Entry = opt_entry.some;
+
+    # the stepping parameter the header's test reads, and the values it takes
+    val steps:        Slice[induction.Step] = induction.steps(ind, n);
+    var iv:           Value                 = 0;
+    var steps_by_one: bool                  = false;
+    var index:        u32                   = 0;
+    var next:         Value                 = 0;
+    var span:         Span                  = Span{low: 0, high: 0};
+    var k:            usize                 = 0;
+    for (k < steps.size && !steps_by_one) {
+        val sp: induction.Step = steps.data[k];
+        if (sp.step == 1) {
+            val start:    Value     = b.instructions.data[entry.terminator].edges.data[entry.edge::usize].arguments.data[sp.index::usize];
+            val opt_span: opt[Span] = reach_of(x, n, head, sp.value, start);
+            if (sel opt_span.some) {
+                iv           = sp.value;
+                steps_by_one = true;
+                index        = sp.index;
+                next         = sp.next;
+                span         = opt_span.some;
+            }
+        }
+        k = k + 1;
+    }
+    if (!steps_by_one)            { ret res[Drawing, refusal.Error].ok{Drawing.kept{}}; }
+    if (b.values.data[iv].secret) { ret res[Drawing, refusal.Error].ok{Drawing.kept{}}; }
+    # the header runs again for every trip the search leaves to the loop, and for none it skips
+    val test: Instruction = b.blocks.data[head].last;
+    var i:    Instruction = b.blocks.data[head].first;
+    for (i != test) {
+        if (!clean(b, i)) { ret res[Drawing, refusal.Error].ok{Drawing.kept{}}; }
+        i = b.instructions.data[i].next;
+    }
+
+    # the path from the header to the search's test, on from its edge back to the header, and the chain of tests past it
+    var stay: usize = 0;
+    if (!loops.contains(x.l, n, b.instructions.data[test].edges.data[0].block)) { stay = 1; }
+    var w:         Path                     = Path{bound: vector.init[Bound](x.a), known: vector.init[Known](x.a), seen: vector.init[Block](x.a), guards: vector.init[Guard](x.a), tests: vector.init[Test](x.a), spent: 0};
+    var tr:        Trip                     = Trip{n: n, head: head, iv: iv, index: index, next: next};
+    val res_found: res[bool, refusal.Error] = trace(x, ?tr, ?w, test, stay, NO_INSTRUCTION);
+    if (sel res_found.err) { ret res[Drawing, refusal.Error].err{res_found.err}; }
+    if (!res_found.ok)     { ret res[Drawing, refusal.Error].ok{Drawing.kept{}}; }
+
+    # the search: the block in the header's place passes the stepping parameter to the search's header, which runs a
+    # trip while it lies below the span's end, and leaves to the header where it does not or the test takes its other
+    # edge, passing the loop's header what it would have been passed
+    val res_mark: res[body.Mark, module.Error] = body.mark(x.c.m, x.f);
+    if (sel res_mark.err) { ret res[Drawing, refusal.Error].err{refusal.Error.ir{res_mark.err}}; }
+    val res_entered: res[Slice[Value], refusal.Error] = arguments_of(x, entry.terminator, entry.edge);
+    if (sel res_entered.err) { ret res[Drawing, refusal.Error].err{res_entered.err}; }
+    val back:      Instruction = b.blocks.data[latch].last;
+    var back_edge: u32         = 0;
+    for (b.instructions.data[back].edges.data[back_edge::usize].block != head) { back_edge = back_edge + 1; }
+    val res_returned: res[Slice[Value], refusal.Error] = arguments_of(x, back, back_edge);
+    if (sel res_returned.err) { ret res[Drawing, refusal.Error].err{res_returned.err}; }
+
+    val params:    usize                              = b.blocks.data[head].parameters.len;
+    val res_decls: res[*Declaration, allocator.Error] = allocator.zallocate[Declaration](x.a, params + 1);
+    if (sel res_decls.err) { ret res[Drawing, refusal.Error].err{refusal.Error.alloc{res_decls.err}}; }
+    k = 0;
+    for (k < params) {
+        val p: Value = b.blocks.data[head].parameters.data[k];
+        res_decls.ok[k] = Declaration{type: b.values.data[p].type, secret: b.values.data[p].secret, name: opt[View].none{}};
+        k               = k + 1;
+    }
+    val word:    Type           = b.values.data[iv].type;
+    var counter: [1]Declaration = [1]Declaration{Declaration{type: word, secret: false, name: opt[View].none{}}};
+    var st:      Site           = emit.init(x.c.m, x.f, b, x.a);
+    fin { emit.dnit(?st); }
+    val outer:  Block = builder.block(?st.bld, Slice[Declaration]{data: res_decls.ok, size: params});
+    val search: Block = builder.block(?st.bld, Slice[Declaration]{data: ?counter[0], size: 1});
+    val trip:   Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    val step:   Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    val leave:  Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    var dr:     Draft = Draft{w: ?w, n: n, head: head, iv: iv, j: builder.parameter(?st.bld, search, 0), outer: outer, trip: trip, made: vector.init[Twin](x.a), in: res_entered.ok, round: res_returned.ok};
+    # the condition the search leaves for the header on: the tests of the chain it reads (`TESTED`, `tested_at`) all
+    # passed, each read as the walk read it (`cloned_at`), `cond` taking edge `miss` where a trip does nothing but
+    # step. one test is read as it stands, and more the `and` of each test's condition, or its `not` where its miss is
+    # the edge it takes
+    var drawn:  bool  = false;
+    var cond:   Value = 0;
+    var miss:   usize = 0;
+    var going:  bool  = true;
+    var chosen: usize = w.tests.len;
+    if (chosen > TESTED) { chosen = TESTED; }
+    k = 0;
+    for (going && k < chosen) {
+        val tested:   Test                          = w.tests.data[tested_at(k, chosen, w.tests.len)];
+        val res_test: res[opt[Drew], refusal.Error] = cloned_at(x, ?st, ?dr, b.instructions.data[tested.branch].operands.data[0], tested.at);
+        if (sel res_test.err) { ret res[Drawing, refusal.Error].err{res_test.err}; }
+        going = false;
+        if (sel res_test.ok.some) {
+            val drew: Drew = res_test.ok.some;
+            going = k > 0 || drew.reads;
+            if (going && k == 0) {
+                drawn = true;
+                cond  = drew.value;
+                miss  = tested.miss;
+            }
+            or (going) {
+                builder.at_end(?st.bld, trip);
+                builder.plain(?st.bld);
+                var passed: Value = drew.value;
+                if (miss == 0)        { cond = emit.unary(?st, table.NOT, cond); }
+                if (tested.miss == 0) { passed = emit.unary(?st, table.NOT, passed); }
+                cond = emit.binary(?st, table.AND, cond, passed);
+                miss = 1;
+            }
+        }
+        k = k + 1;
+    }
+    # each guard ahead of the search, which the loop's header takes in its place where one fails
+    val res_held: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, w.guards.len + 1);
+    if (sel res_held.err) { ret res[Drawing, refusal.Error].err{refusal.Error.alloc{res_held.err}}; }
+    k = 0;
+    for (drawn && k < w.guards.len) {
+        val res_guard: res[opt[Drew], refusal.Error] = cloned_at(x, ?st, ?dr, w.guards.data[k].condition, w.guards.data[k].at);
+        if (sel res_guard.err) { ret res[Drawing, refusal.Error].err{res_guard.err}; }
+        drawn = false;
+        if (sel res_guard.ok.some) {
+            drawn          = res_guard.ok.some.ahead;
+            res_held.ok[k] = res_guard.ok.some.value;
+        }
+        k = k + 1;
+    }
+    if (drawn) {
+        val res_skip: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, params + 1);
+        if (sel res_skip.err) { ret res[Drawing, refusal.Error].err{refusal.Error.alloc{res_skip.err}}; }
+        k = 0;
+        for (k < params) {
+            res_skip.ok[k] = builder.parameter(?st.bld, outer, k::u32);
+            k              = k + 1;
+        }
+        val skip: Slice[Value] = Slice[Value]{data: res_skip.ok, size: params};
+        builder.at_end(?st.bld, outer);
+        k = 0;
+        for (k < w.guards.len) {
+            val on: Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+            if (w.guards.data[k].edge == 0) { fork(?st, res_held.ok[k], on, no_values(), head, skip); }
+            or                              { fork(?st, res_held.ok[k], head, skip, on, no_values()); }
+            builder.at_end(?st.bld, on);
+            k = k + 1;
+        }
+        var into: [1]Value = [1]Value{builder.parameter(?st.bld, outer, index)};
+        jump(?st, search, Slice[Value]{data: ?into[0], size: 1});
+        builder.at_end(?st.bld, search);
+        val res_end: res[Value, refusal.Error] = emit.word_constant(?st, word, span.high);
+        if (sel res_end.err) { ret res[Drawing, refusal.Error].err{res_end.err}; }
+        fork(?st, emit.binary(?st, table.LT_U, dr.j, res_end.ok), trip, no_values(), leave, no_values());
+        builder.at_end(?st.bld, trip);
+        if (miss == 0) { fork(?st, cond, step, no_values(), leave, no_values()); }
+        or             { fork(?st, cond, leave, no_values(), step, no_values()); }
+        builder.at_end(?st.bld, step);
+        val res_one: res[Value, refusal.Error] = emit.word_constant(?st, word, 1);
+        if (sel res_one.err) { ret res[Drawing, refusal.Error].err{res_one.err}; }
+        var stepped: [1]Value = [1]Value{emit.binary(?st, table.ADD, dr.j, res_one.ok)};
+        jump(?st, search, Slice[Value]{data: ?stepped[0], size: 1});
+        builder.at_end(?st.bld, leave);
+        val res_out: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, params + 1);
+        if (sel res_out.err) { ret res[Drawing, refusal.Error].err{refusal.Error.alloc{res_out.err}}; }
+        k = 0;
+        for (k < params) {
+            res_out.ok[k] = builder.parameter(?st.bld, outer, k::u32);
+            k             = k + 1;
+        }
+        res_out.ok[index::usize] = dr.j;
+        jump(?st, head, Slice[Value]{data: res_out.ok, size: params});
+    }
+    val err_built: err[refusal.Error] = emit.done(?st);
+    if (sel err_built.err) { ret res[Drawing, refusal.Error].err{err_built.err}; }
+    if (!drawn) {
+        val err_back: err[refusal.Error] = edit(body.rewind(x.c.m, x.f, res_mark.ok));
+        if (sel err_back.err) { ret res[Drawing, refusal.Error].err{err_back.err}; }
+        ret res[Drawing, refusal.Error].ok{Drawing.kept{}};
+    }
+    val err_in: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, entry.terminator, entry.edge, outer, res_entered.ok));
+    if (sel err_in.err) { ret res[Drawing, refusal.Error].err{err_in.err}; }
+    val err_round: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, back, back_edge, outer, res_returned.ok));
+    if (sel err_round.err) { ret res[Drawing, refusal.Error].err{err_round.err}; }
+
+    # the search taken as any loop is, over the span of the loop it was drawn from
+    val res_taken: res[bool, refusal.Error] = taken_drawn(x, search, span);
+    if (sel res_taken.err) { ret res[Drawing, refusal.Error].err{res_taken.err}; }
+    if (res_taken.ok)      { ret res[Drawing, refusal.Error].ok{Drawing.taken{}}; }
+    val err_out: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, entry.terminator, entry.edge, head, res_entered.ok));
+    if (sel err_out.err) { ret res[Drawing, refusal.Error].err{err_out.err}; }
+    val err_unround: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, back, back_edge, head, res_returned.ok));
+    if (sel err_unround.err) { ret res[Drawing, refusal.Error].err{err_unround.err}; }
+    val err_rewound: err[refusal.Error] = edit(body.rewind(x.c.m, x.f, res_mark.ok));
+    if (sel err_rewound.err) { ret res[Drawing, refusal.Error].err{err_rewound.err}; }
+    val err_forgot: err[allocator.Error] = cache.forget(x.c.cache, x.f);
+    if (sel err_forgot.err) { ret res[Drawing, refusal.Error].err{refusal.Error.alloc{err_forgot.err}}; }
+    val res_refused: res[usize, allocator.Error] = vector.push[Block](refused, head);
+    if (sel res_refused.err) { ret res[Drawing, refusal.Error].err{refusal.Error.alloc{res_refused.err}}; }
+    ret res[Drawing, refusal.Error].ok{Drawing.undone{}};
+}
+
+# take the search drawn with header `search` over `span`, the function's analyses read again with it in place
+fun taken_drawn(x: *Run, search: Block, span: Span) res[bool, refusal.Error] {
+    val err_forgot: err[allocator.Error] = cache.forget(x.c.cache, x.f);
+    if (sel err_forgot.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_forgot.err}}; }
+    val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(x.c.cache, x.f);
+    if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
+    val res_inductions_of: res[*Inductions, refusal.Error] = analysis.inductions_of(x.c.cache, x.f);
+    if (sel res_inductions_of.err) { ret res[bool, refusal.Error].err{res_inductions_of.err}; }
+    val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(x.c.cache, x.f);
+    if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
+    var y: Run = Run{c: x.c, f: x.f, l: res_loops_of.ok, layout: x.layout, mem: res_memory_of.ok, a: x.a, nans: x.nans, drawn: opt[Drawn].some{Drawn{head: search, span: span}}};
+    var p: u32 = 0;
+    for (p < loops.count(y.l)) {
+        if (loops.loop(y.l, p).header == search) { ret take(?y, res_inductions_of.ok, p); }
+        p = p + 1;
+    }
+    ret res[bool, refusal.Error].ok{false};
+}

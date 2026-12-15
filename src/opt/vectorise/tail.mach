@@ -1,0 +1,291 @@
+# emit packed loops and reconnect scalar exits
+
+use mirl.build.builder;
+use mirl.ir.body;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
+use mirl.ir.opcode.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.ir.value.Def;
+use mirl.ir.value.ValueData;
+use mirl.opt.vectorise.access.fork;
+use mirl.opt.vectorise.access.jump;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.no_values;
+use mirl.opt.vectorise.generate.lanes_body;
+use mirl.opt.vectorise.generate.splats;
+use mirl.opt.vectorise.generate.vector_type;
+use mirl.opt.vectorise.model.Accesses;
+use mirl.opt.vectorise.model.Accumulator;
+use mirl.opt.vectorise.model.Hit;
+use mirl.opt.vectorise.model.Level;
+use mirl.opt.vectorise.model.Made;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Shape;
+use mirl.opt.vectorise.reduce.identity;
+use mirl.opt.vectorise.steps.made_of;
+use mirl.opt.vectorise.steps.note;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.view.View;
+
+# the vector form of the latch at the level's count for index `at`, each accumulator's parameter standing as
+# `vectors`, made where the builder is: the splats it reads, then the body. `phased` as `lanes_body` reads it
+pub fun level_body(x: *Run, n: u32, st: *Site, s: *Shape, acc: *Accesses, lv: *Level, at: Value, phased: bool, vectors: *Value, into: *Made, hit: Hit) err[refusal.Error] {
+    val err_splats: err[refusal.Error] = splats(x, n, st, acc, ?lv.steps, lv.count, into);
+    if (sel err_splats.err) { ret err_splats; }
+    var k: usize = 0;
+    for (k < lv.accs.len) {
+        val err_noted: err[refusal.Error] = note(into, lv.accs.data[k].param, vectors[k]);
+        if (sel err_noted.err) { ret err_noted; }
+        k = k + 1;
+    }
+    ret lanes_body(x, st, s, acc, ?lv.steps, lv.count, at, phased, into, hit);
+}
+
+# run level `lv` from `from`, the index the levels before it reached, up to `end`, the start plus the trips its count
+# rounds down to, which it answers, with no test where it is `sure` to run a vector. `held` holds what each accumulator holds
+# before the level and is given what it holds after: the level's vectors reduced and combined with it. the builder is
+# at the block the level is entered from and is left at the block after it. where the loop has exits, a vector a lane
+# of which takes one leaves to `bail`, given the vector's index and what each accumulator held before the vector: its
+# vector before the vector reduced and combined with what it held before the level
+pub fun level(x: *Run, n: u32, st: *Site, s: *Shape, acc: *Accesses, lv: *Level, end: Value, from: Value, sure: bool, held: *Value, bail: Block) res[Value, refusal.Error] {
+    val b:        *Body                     = body_of(x);
+    val res_step: res[Value, refusal.Error] = emit.word_constant(st, s.word, lv.count::u64);
+    if (sel res_step.err) { ret res_step; }
+    val m: usize = lv.accs.len;
+
+    # what each accumulator holds after the level, entered from it or past it
+    val res_kept:  res[*Declaration, allocator.Error] = allocator.zallocate[Declaration](x.a, m + 1);
+    val res_decls: res[*Declaration, allocator.Error] = allocator.zallocate[Declaration](x.a, m + 1);
+    val res_first: res[*Value, allocator.Error]       = allocator.zallocate[Value](x.a, m + 1);
+    val res_again: res[*Value, allocator.Error]       = allocator.zallocate[Value](x.a, m + 1);
+    val res_out:   res[*Value, allocator.Error]       = allocator.zallocate[Value](x.a, m + 1);
+    if (sel res_kept.err)  { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_kept.err}}; }
+    if (sel res_decls.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_decls.err}}; }
+    if (sel res_first.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_first.err}}; }
+    if (sel res_again.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_again.err}}; }
+    if (sel res_out.err)   { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_out.err}}; }
+    var k: usize = 0;
+    for (k < m) {
+        val p: Value = lv.accs.data[k].param;
+        res_kept.ok[k] = Declaration{type: b.values.data[p].type, secret: b.values.data[p].secret, name: opt[View].none{}};
+        k              = k + 1;
+    }
+    val run:  Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    val join: Block = builder.block(?st.bld, Slice[Declaration]{data: res_kept.ok, size: m});
+    if (sure) { jump(st, run, no_values()); }
+    or        { fork(st, emit.binary(st, table.NE, from, end), run, no_values(), join, Slice[Value]{data: held, size: m}); }
+    builder.at_end(?st.bld, run);
+
+    # one vector per accumulator, every lane starting at the operation's identity
+    k = 0;
+    for (k < m) {
+        val a:       *Accumulator             = ?lv.accs.data[k];
+        val lane:    Type                     = b.values.data[a.param].type;
+        val res_vec: res[Type, refusal.Error] = vector_type(x, lane, a.lanes);
+        if (sel res_vec.err) { ret res[Value, refusal.Error].err{res_vec.err}; }
+        res_decls.ok[k + 1] = Declaration{type: res_vec.ok, secret: b.values.data[a.param].secret, name: opt[View].none{}};
+        val res_identity: res[Value, refusal.Error] = identity(x, st, b.instructions.data[a.op].opcode, lane, res_vec.ok);
+        if (sel res_identity.err) { ret res[Value, refusal.Error].err{res_identity.err}; }
+        res_first.ok[k + 1] = res_identity.ok;
+        k                   = k + 1;
+    }
+    var made:  Made  = Made{from: vector.init[Value](x.a), to: vector.init[Value](x.a), constants: vector.init[Value](x.a)};
+    var inner: Block = 0;
+    res_decls.ok[0] = Declaration{type: s.word, secret: b.values.data[b.blocks.data[s.head].parameters.data[s.iv]].secret, name: opt[View].none{}};
+    var hit: Hit = Hit{block: 0, args: Slice[Value]{data: res_first.ok, size: m + 1}};
+    if (bail != 0) { hit.block = builder.block(?st.bld, Slice[Declaration]{data: res_decls.ok, size: m + 1}); }
+    if (lv.once) {
+        res_first.ok[0] = from;
+        val err_body: err[refusal.Error] = level_body(x, n, st, s, acc, lv, from, true, ?res_first.ok[1], ?made, hit);
+        if (sel err_body.err) { ret res[Value, refusal.Error].err{err_body.err}; }
+    }
+    or {
+        res_first.ok[0] = from;
+        inner           = builder.block(?st.bld, Slice[Declaration]{data: res_decls.ok, size: m + 1});
+        jump(st, inner, Slice[Value]{data: res_first.ok, size: m + 1});
+        builder.at_end(?st.bld, inner);
+        k = 0;
+        for (k < m) {
+            res_first.ok[k + 1] = builder.parameter(?st.bld, inner, (k + 1)::u32);
+            k                   = k + 1;
+        }
+        val at: Value = builder.parameter(?st.bld, inner, 0);
+        res_first.ok[0] = at;
+        val err_body: err[refusal.Error] = level_body(x, n, st, s, acc, lv, at, true, ?res_first.ok[1], ?made, hit);
+        if (sel err_body.err) { ret res[Value, refusal.Error].err{err_body.err}; }
+        res_again.ok[0] = emit.binary(st, table.ADD, at, res_step.ok);
+    }
+    k = 0;
+    for (k < m) {
+        val opt_made: opt[Value] = made_of(?made, lv.accs.data[k].result);
+        if (sel opt_made.none) { ret res[Value, refusal.Error].err{refusal.Error.reason{"an accumulator the vectoriser made no vector of"}}; }
+        res_again.ok[k + 1] = opt_made.some;
+        k                   = k + 1;
+    }
+    if (!lv.once) {
+        val out: Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+        fork(st, emit.binary(st, table.NE, res_again.ok[0], end), inner, Slice[Value]{data: res_again.ok, size: m + 1}, out, no_values());
+        builder.at_end(?st.bld, out);
+    }
+
+    # the vectors' lanes reduced and combined with what each accumulator held before the level
+    k = 0;
+    for (k < m) {
+        val a: *Accumulator = ?lv.accs.data[k];
+        builder.derive(?st.bld, a.op);
+        val reduced: Value = emit.unary(st, a.reduce, res_again.ok[k + 1]);
+        res_out.ok[k] = emit.binary(st, b.instructions.data[a.op].opcode, held[k], reduced);
+        k             = k + 1;
+    }
+    builder.plain(?st.bld);
+    jump(st, join, Slice[Value]{data: res_out.ok, size: m});
+
+    # a vector a lane of which takes an exit: what the accumulators held before it, and its index, to the scalar loop
+    if (hit.block != 0) {
+        builder.at_end(?st.bld, hit.block);
+        val res_left: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, m + 1);
+        if (sel res_left.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_left.err}}; }
+        res_left.ok[0] = builder.parameter(?st.bld, hit.block, 0);
+        k              = 0;
+        for (k < m) {
+            val a: *Accumulator = ?lv.accs.data[k];
+            builder.derive(?st.bld, a.op);
+            val reduced: Value = emit.unary(st, a.reduce, builder.parameter(?st.bld, hit.block, (k + 1)::u32));
+            res_left.ok[k + 1] = emit.binary(st, b.instructions.data[a.op].opcode, held[k], reduced);
+            k                  = k + 1;
+        }
+        builder.plain(?st.bld);
+        jump(st, bail, Slice[Value]{data: res_left.ok, size: m + 1});
+    }
+    builder.at_end(?st.bld, join);
+    k = 0;
+    for (k < m) {
+        held[k] = builder.parameter(?st.bld, join, k::u32);
+        k       = k + 1;
+    }
+    ret res[Value, refusal.Error].ok{end};
+}
+
+# whether a block is the loop's: its header or a block of its trip
+fun in_loop(s: *Shape, k: Block) bool {
+    if (k == s.head) { ret true; }
+    var t: usize = 0;
+    for (t < s.trip.len) {
+        if (s.trip.data[t] == k) { ret true; }
+        t = t + 1;
+    }
+    ret false;
+}
+
+# the edge of the header's branch that leaves the loop, none where no one edge does
+pub fun leaving(x: *Run, s: *Shape) opt[usize] {
+    val b:     *Body            = body_of(x);
+    val d:     *InstructionData = ?b.instructions.data[b.blocks.data[s.head].last];
+    var found: usize            = 0;
+    var many:  usize            = 0;
+    var e:     usize            = 0;
+    for (e < d.edges.len) {
+        if (!in_loop(s, d.edges.data[e].block)) {
+            found = e;
+            many  = many + 1;
+        }
+        e = e + 1;
+    }
+    if (many != 1) { ret opt[usize].none{}; }
+    ret opt[usize].some{found};
+}
+
+# whether a value of the loop is read only inside it
+fun read_inside(b: *Body, s: *Shape, v: Value) bool {
+    val vd: *ValueData = ?b.values.data[v];
+    var u:  usize      = 0;
+    for (u < vd.uses.len) {
+        val at: Place = b.instructions.data[vd.uses.data[u].instruction].place;
+        if (!(sel at.placed)) { ret false; }
+        if (sel at.placed) {
+            if (!in_loop(s, at.placed)) { ret false; }
+        }
+        u = u + 1;
+    }
+    ret true;
+}
+
+# whether code after the loop reads none of its values but the header's parameters, so the loop can be passed by
+pub fun passable(x: *Run, s: *Shape) bool {
+    val b: *Body = body_of(x);
+    var t: usize = 0;
+    for (t <= s.trip.len) {
+        var k: Block = s.head;
+        if (t > 0) { k = s.trip.data[t - 1]; }
+        if (t > 0) {
+            var p: usize = 0;
+            for (p < b.blocks.data[k].parameters.len) {
+                if (!read_inside(b, s, b.blocks.data[k].parameters.data[p])) { ret false; }
+                p = p + 1;
+            }
+        }
+        var i: Instruction = b.blocks.data[k].first;
+        for (i != NO_INSTRUCTION) {
+            val d: *InstructionData = ?b.instructions.data[i];
+            var r: usize            = 0;
+            for (r < d.results.len) {
+                if (!read_inside(b, s, d.results.data[r])) { ret false; }
+                r = r + 1;
+            }
+            i = d.next;
+        }
+        t = t + 1;
+    }
+    ret true;
+}
+
+# what a value the header's leaving edge passes holds where the header is entered with `leave`: a parameter of the
+# header what `leave` passes it, any other value itself
+pub fun as_left(b: *Body, s: *Shape, leave: Slice[Value], v: Value) Value {
+    val def: *Def = ?b.values.data[v].def;
+    if (sel def.parameter) {
+        if (def.parameter.block == s.head) { ret leave.data[def.parameter.index]; }
+    }
+    ret v;
+}
+
+# take out a loop the code now passes by: each read of a header parameter reads what `leave` passes it, and the
+# header and its trip, which nothing enters, go
+pub fun passed_by(x: *Run, s: *Shape, leave: Slice[Value]) err[refusal.Error] {
+    val b: *Body = body_of(x);
+    var p: usize = 0;
+    for (p < b.blocks.data[s.head].parameters.len) {
+        val err_replaced: err[refusal.Error] = edit(body.replace(x.c.m, x.f, b.blocks.data[s.head].parameters.data[p], leave.data[p], body.Records.follow{}));
+        if (sel err_replaced.err) { ret err_replaced; }
+        p = p + 1;
+    }
+    val res_set: res[*Block, allocator.Error] = allocator.zallocate[Block](x.a, s.trip.len + 1);
+    if (sel res_set.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_set.err}}; }
+    res_set.ok[0] = s.head;
+    var t: usize = 0;
+    for (t < s.trip.len) {
+        res_set.ok[t + 1] = s.trip.data[t];
+        t                 = t + 1;
+    }
+    ret edit(body.erase_unreached(x.c.m, x.f, Slice[Block]{data: res_set.ok, size: s.trip.len + 1}));
+}

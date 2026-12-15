@@ -1,0 +1,580 @@
+# loop shape and memory access discovery
+
+use mirl.fold.word;
+use mirl.ir.block.BlockData;
+use mirl.ir.body;
+use mirl.ir.cfg.graph.NONE;
+use mirl.ir.cfg.loops;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
+use mirl.ir.value.ValueData;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.idle;
+use mirl.opt.vectorise.base.in_ops;
+use mirl.opt.vectorise.base.integer_bits;
+use mirl.opt.vectorise.base.outside;
+use mirl.opt.vectorise.base.plain;
+use mirl.opt.vectorise.base.scalar;
+use mirl.opt.vectorise.model.Access;
+use mirl.opt.vectorise.model.Accesses;
+use mirl.opt.vectorise.model.Counter;
+use mirl.opt.vectorise.model.DEPTH;
+use mirl.opt.vectorise.model.Entry;
+use mirl.opt.vectorise.model.Exit;
+use mirl.opt.vectorise.model.Frame;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Shape;
+use mirl.opt.vectorise.model.Span;
+use mirl.opt.vectorise.model.Stream;
+use mirl.opt.vectorise.route.comparison;
+use mirl.opt.vectorise.route.condition_bits;
+use mirl.opt.vectorise.route.conversion;
+use mirl.pass.analysis.dependence;
+use mirl.pass.analysis.dependence.Affine;
+use mirl.pass.analysis.dependence.Series;
+use mirl.pass.analysis.dependence.Term;
+use mirl.pass.analysis.dependence.wrapped;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Counted;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.memory;
+use mirl.pass.refusal;
+use mirl.target.layout;
+use TargetError: mirl.target.record.Error;
+use mirl.transform.emit;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# whether an operation is one an index is computed by: a sum, a difference, a product or a left shift
+fun index_op(op: Opcode) bool {
+    ret op == table.ADD || op == table.SUB || op == table.MUL || op == table.SHL;
+}
+
+# add `times` of value `v` to index `into`: the stepping parameter, a constant, a value the loop does not define, or
+# an operation of the latch over them, a sum, a difference, a product by a constant or a left shift by a constant
+# below the width, each of the stepping parameter's type. false where `v` is none of them
+fun indexed_by(x: *Run, n: u32, s: *Shape, v: Value, times: u64, depth: u32, into: *Affine) res[bool, refusal.Error] {
+    val b:    *Body = body_of(x);
+    val bits: u32   = integer_bits(x, s.word);
+    if (bits == 0 || depth > DEPTH || !type_table.same(b.values.data[v].type, s.word)) { ret res[bool, refusal.Error].ok{false}; }
+    if (v == b.blocks.data[s.head].parameters.data[s.iv]) {
+        into.stride = wrapped(into.stride + times, bits);
+        ret res[bool, refusal.Error].ok{true};
+    }
+    val opt_known: opt[u64] = emit.known_in(x.c.m, b, v);
+    if (sel opt_known.some) {
+        into.constant = wrapped(into.constant + times * opt_known.some, bits);
+        ret res[bool, refusal.Error].ok{true};
+    }
+    if (outside(x, n, v)) {
+        val err_added: err[refusal.Error] = dependence.add_term(into, v, times, bits);
+        if (sel err_added.err) { ret res[bool, refusal.Error].err{err_added.err}; }
+        ret res[bool, refusal.Error].ok{true};
+    }
+    val def: Def = b.values.data[v].def;
+    if (!(sel def.result)) { ret res[bool, refusal.Error].ok{false}; }
+    val i:     Instruction      = def.result.instruction;
+    val d:     *InstructionData = ?b.instructions.data[i];
+    val place: Place            = d.place;
+    if (!(sel place.placed))                       { ret res[bool, refusal.Error].ok{false}; }
+    if (d.operands.len != 2 || d.results.len != 1) { ret res[bool, refusal.Error].ok{false}; }
+    if (!in_trip(s, place.placed) || !plain(b, i)) { ret res[bool, refusal.Error].ok{false}; }
+    val left:      Value    = d.operands.data[0];
+    val right:     Value    = d.operands.data[1];
+    val opt_left:  opt[u64] = emit.known_in(x.c.m, b, left);
+    val opt_right: opt[u64] = emit.known_in(x.c.m, b, right);
+    if (d.opcode == table.ADD || d.opcode == table.SUB) {
+        val res_left: res[bool, refusal.Error] = indexed_by(x, n, s, left, times, depth + 1, into);
+        if (sel res_left.err) { ret res_left; }
+        if (!res_left.ok)     { ret res_left; }
+        var by: u64 = times;
+        if (d.opcode == table.SUB) { by = wrapped(0 - times, bits); }
+        ret indexed_by(x, n, s, right, by, depth + 1, into);
+    }
+    if (d.opcode == table.MUL) {
+        if (sel opt_right.some) { ret indexed_by(x, n, s, left, wrapped(times * opt_right.some, bits), depth + 1, into); }
+        if (sel opt_left.some)  { ret indexed_by(x, n, s, right, wrapped(times * opt_left.some, bits), depth + 1, into); }
+    }
+    if (d.opcode == table.SHL) {
+        if (sel opt_right.some) {
+            if (opt_right.some < bits::u64) { ret indexed_by(x, n, s, left, wrapped(times << opt_right.some, bits), depth + 1, into); }
+        }
+    }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# whether every reader of value `v` computes an index of an element address in the latch: the index of a `ptr.index`
+# or an index operation (`index_op`) of the stepping parameter's type whose own readers do, so the vector loop needs
+# no lane of it
+fun addressing(x: *Run, s: *Shape, v: Value, depth: u32) bool {
+    if (depth > DEPTH) { ret false; }
+    val b: *Body = body_of(x);
+    var u: usize = 0;
+    for (u < b.values.data[v].uses.len) {
+        if (!addresses(x, s, b.values.data[v].uses.data[u].instruction, v, depth)) { ret false; }
+        u = u + 1;
+    }
+    ret true;
+}
+
+# whether reader `i` of value `v` computes an index of an element address in the latch, as `addressing` asks of each
+fun addresses(x: *Run, s: *Shape, i: Instruction, v: Value, depth: u32) bool {
+    val b:       *Body            = body_of(x);
+    val d:       *InstructionData = ?b.instructions.data[i];
+    val place:   Place            = d.place;
+    val indexes: bool             = d.opcode == table.PTR_INDEX && d.operands.len == 2 && d.operands.data[1] == v && d.operands.data[0] != v;
+    if (!(sel place.placed))                                             { ret false; }
+    if (!in_trip(s, place.placed))                                       { ret false; }
+    if (indexes)                                                         { ret true; }
+    if (!index_op(d.opcode) || d.results.len != 1)                       { ret false; }
+    if (!type_table.same(b.values.data[d.results.data[0]].type, s.word)) { ret false; }
+    ret addressing(x, s, d.results.data[0], depth + 1);
+}
+
+# the stream an element address of the latch walks, none where it is no `ptr.index(base, index)` of a base the loop
+# does not define, an index `indexed_by` follows and an element of `ty`'s size
+fun stream_of(x: *Run, n: u32, s: *Shape, address: Value, ty: Type, access: *InstructionData) res[opt[Stream], refusal.Error] {
+    val b:   *Body = body_of(x);
+    val def: Def   = b.values.data[address].def;
+    if (!(sel def.result)) { ret res[opt[Stream], refusal.Error].ok{opt[Stream].none{}}; }
+    val i: Instruction      = def.result.instruction;
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (d.opcode != table.PTR_INDEX || d.operands.len != 2 || d.immediates.len < 1) { ret res[opt[Stream], refusal.Error].ok{opt[Stream].none{}}; }
+    if (!outside(x, n, d.operands.data[0]) || !plain(b, i))                         { ret res[opt[Stream], refusal.Error].ok{opt[Stream].none{}}; }
+    val imm: Immediate = d.immediates.data[0];
+    if (!(sel imm.ty)) { ret res[opt[Stream], refusal.Error].ok{opt[Stream].none{}}; }
+    val res_space: res[u32, type_table.Error] = type_table.space(?x.c.m.types, b.values.data[d.operands.data[0]].type);
+    if (sel res_space.err) { ret res[opt[Stream], refusal.Error].ok{opt[Stream].none{}}; }
+    val res_stride: res[u64, TargetError] = layout.stride(?x.layout, imm.ty, res_space.ok);
+    val res_size:   res[u64, TargetError] = layout.size(?x.layout, ty, res_space.ok);
+    if (sel res_stride.err)                               { ret res[opt[Stream], refusal.Error].ok{opt[Stream].none{}}; }
+    if (sel res_size.err)                                 { ret res[opt[Stream], refusal.Error].ok{opt[Stream].none{}}; }
+    if (res_size.ok == 0 || res_stride.ok != res_size.ok) { ret res[opt[Stream], refusal.Error].ok{opt[Stream].none{}}; }
+    var index:     Affine                   = Affine{stride: 0, terms: vector.init[Term](x.a), constant: 0};
+    val res_index: res[bool, refusal.Error] = indexed_by(x, n, s, d.operands.data[1], 1, 0, ?index);
+    if (sel res_index.err) { ret res[opt[Stream], refusal.Error].err{res_index.err}; }
+    if (!res_index.ok)     { ret res[opt[Stream], refusal.Error].ok{opt[Stream].none{}}; }
+    # a stride other than one element needs a strided or gathering access, which the ir states none of
+    if (index.stride != 1) { ret res[opt[Stream], refusal.Error].ok{opt[Stream].none{}}; }
+
+    val base:   Value                             = d.operands.data[0];
+    val region: res[memory.Region, refusal.Error] = memory.stream_region(x.mem, access, base);
+    if (sel region.err) { ret res[opt[Stream], refusal.Error].err{region.err}; }
+
+    val series: Series = Series{base: base, index: index, size: res_size.ok, region: region.ok};
+    ret res[opt[Stream], refusal.Error].ok{opt[Stream].some{Stream{
+        series: series, indexed: imm.ty, align: instruction.alignment(access), origin: base, shift: 0,
+    }}};
+}
+
+# the frame of loop `n` where it passes every test of its shape but the chain of its trip: its count, its step, its
+# one latch, its header and the one edge entering it. joining the blocks of its trip (`straighten`) changes none of
+# them, so a loop failing one is left as it is
+pub fun frame_of(x: *Run, ind: *Inductions, n: u32) opt[Frame] {
+    val b:    *Body = body_of(x);
+    val head: Block = loops.loop(x.l, n).header;
+    if (head == 0)                   { ret opt[Frame].none{}; }
+    if (loops.body(x.l, n).size < 2) { ret opt[Frame].none{}; }
+    val opt_counted: opt[Counted] = induction.counted(ind, n);
+    if (sel opt_counted.none) { ret opt[Frame].none{}; }
+    val ct: Counted = opt_counted.some;
+    if (ct.next || ct.leaves) { ret opt[Frame].none{}; }
+    if (sel ct.start.none)    { ret opt[Frame].none{}; }
+    val staying: bool = (ct.left && (ct.compare == table.LT_U || ct.compare == table.LT_S)) || ct.compare == table.NE;
+    if (!staying) { ret opt[Frame].none{}; }
+    val st: induction.Step = ind.steps.data[ct.step];
+    if (st.step != 1) { ret opt[Frame].none{}; }
+    val latches: Slice[u32] = loops.latches(x.l, n);
+    if (latches.size != 1) { ret opt[Frame].none{}; }
+    val opt_first: opt[Block] = stays_to(x, n, b.blocks.data[head].last);
+    if (sel opt_first.none) { ret opt[Frame].none{}; }
+
+    # the header: the compare, its branch, and nothing anything reads
+    val cbr:     Instruction = b.blocks.data[head].last;
+    val compare: Value       = b.instructions.data[cbr].operands.data[0];
+    var i:       Instruction = b.blocks.data[head].first;
+    for (i != NO_INSTRUCTION) {
+        if (i != cbr) {
+            val d:          *InstructionData = ?b.instructions.data[i];
+            val is_compare: bool             = d.results.len == 1 && d.results.data[0] == compare;
+            if (!is_compare && !idle(b, i)) { ret opt[Frame].none{}; }
+            if (!plain(b, i))               { ret opt[Frame].none{}; }
+        }
+        i = b.instructions.data[i].next;
+    }
+
+    val opt_entry: opt[Entry] = entering_of(x, n);
+    if (sel opt_entry.none) { ret opt[Frame].none{}; }
+    # the pass makes the trip count a value, the index the header is entered with after the loop and a bulk run's
+    # length, so a secret bound would pass a public index a secret, which no edge does
+    if (b.values.data[ct.bound].secret && !b.values.data[st.value].secret) { ret opt[Frame].none{}; }
+    ret opt[Frame].some{Frame{ct: ct, start: ct.start.some, st: st, latch: latches.data[0], first: opt_first.some, entry: opt_entry.some}};
+}
+
+# the shape of loop `n` where it is one the pass may take
+pub fun shape_of(x: *Run, ind: *Inductions, n: u32) opt[Shape] {
+    val opt_frame: opt[Frame] = frame_of(x, ind, n);
+    if (sel opt_frame.none) { ret opt[Shape].none{}; }
+    val f:      Frame          = opt_frame.some;
+    val b:      *Body          = body_of(x);
+    val head:   Block          = loops.loop(x.l, n).header;
+    val blocks: Slice[u32]     = loops.body(x.l, n);
+    val ct:     Counted        = f.ct;
+    val st:     induction.Step = f.st;
+    val latch:  Block          = f.latch;
+
+    # the trip: the header's edge into the loop, then from each block of the trip but the latch its one edge that stays
+    # in the loop, every block of the trip entered by that edge alone and taking no parameter, and its other edge leaving
+    # the loop on a comparison of the trip
+    var trip:  vector.Vector[Block] = vector.init[Block](x.a);
+    var exits: vector.Vector[Exit]  = vector.init[Exit](x.a);
+    var at:    Block                = f.first;
+    for {
+        if (at == head || trip.len >= blocks.size - 1) { ret opt[Shape].none{}; }
+        if (b.blocks.data[at].parameters.len != 0)     { ret opt[Shape].none{}; }
+        if (b.blocks.data[at].predecessors.len != 1)   { ret opt[Shape].none{}; }
+        val res_trip: res[usize, allocator.Error] = vector.push[Block](?trip, at);
+        if (sel res_trip.err) { ret opt[Shape].none{}; }
+        if (at == latch)      { brk; }
+        val t:        Instruction = b.blocks.data[at].last;
+        val opt_exit: opt[Exit]   = exit_of(x, n, t);
+        if (sel opt_exit.none) { ret opt[Shape].none{}; }
+        val res_exit: res[usize, allocator.Error] = vector.push[Exit](?exits, opt_exit.some);
+        if (sel res_exit.err) { ret opt[Shape].none{}; }
+        val opt_next: opt[Block] = stays_to(x, n, t);
+        if (sel opt_next.none) { ret opt[Shape].none{}; }
+        at = opt_next.some;
+    }
+    if (trip.len != blocks.size - 1) { ret opt[Shape].none{}; }
+    val word: Type = b.values.data[st.value].type;
+    ret opt[Shape].some{Shape{head: head, latch: latch, trip: trip, exits: exits, iv: st.index, word: word, bound: ct.bound, compare: ct.compare, left: ct.left, entering: f.entry.terminator, edge: f.entry.edge, start: f.start, step: st.next}};
+}
+
+# the block the one edge of branch `t` that stays in loop `n` enters, passing nothing, where the other leaves it
+fun stays_to(x: *Run, n: u32, t: Instruction) opt[Block] {
+    val b: *Body            = body_of(x);
+    val d: *InstructionData = ?b.instructions.data[t];
+    if (d.opcode != table.CBR || d.edges.len != 2) { ret opt[Block].none{}; }
+    val zero: bool = loops.contains(x.l, n, d.edges.data[0].block);
+    val one:  bool = loops.contains(x.l, n, d.edges.data[1].block);
+    if (zero == one) { ret opt[Block].none{}; }
+    var k: usize = 0;
+    if (one)                                { k = 1; }
+    if (d.edges.data[k].arguments.len != 0) { ret opt[Block].none{}; }
+    ret opt[Block].some{d.edges.data[k].block};
+}
+
+# the exit branch `t` of a block of loop `n`'s trip is: a `cbr` of a plain comparison, or of conditions a mask holds
+# combined (`condition_bits`), whose other edge leaves the loop
+fun exit_of(x: *Run, n: u32, t: Instruction) opt[Exit] {
+    val b: *Body            = body_of(x);
+    val d: *InstructionData = ?b.instructions.data[t];
+    if (d.opcode != table.CBR || d.edges.len != 2 || d.operands.len != 1) { ret opt[Exit].none{}; }
+    if (!plain(b, t))                                                     { ret opt[Exit].none{}; }
+    val c:   Value = d.operands.data[0];
+    val def: Def   = b.values.data[c].def;
+    if (!(sel def.result))   { ret opt[Exit].none{}; }
+    if (!condition_of(x, c)) { ret opt[Exit].none{}; }
+    ret opt[Exit].some{Exit{branch: t, condition: c, taken: !loops.contains(x.l, n, d.edges.data[0].block)}};
+}
+
+# whether block `k` is one of the trip's
+pub fun in_trip(s: *Shape, k: Block) bool {
+    var j: usize = 0;
+    for (j < s.trip.len) {
+        if (s.trip.data[j] == k) { ret true; }
+        j = j + 1;
+    }
+    ret false;
+}
+
+# whether instruction `i` is one of the trip's exit branches
+pub fun exiting(s: *Shape, i: Instruction) bool {
+    var j: usize = 0;
+    for (j < s.exits.len) {
+        if (s.exits.data[j].branch == i) { ret true; }
+        j = j + 1;
+    }
+    ret false;
+}
+
+# the edge into loop `n`'s header from outside it, none where there is not exactly one
+pub fun entering_of(x: *Run, n: u32) opt[Entry] {
+    val b:     *Body      = body_of(x);
+    val head:  Block      = loops.loop(x.l, n).header;
+    val hd:    *BlockData = ?b.blocks.data[head];
+    var found: opt[Entry] = opt[Entry].none{};
+    var q:     usize      = 0;
+    for (q < hd.predecessors.len) {
+        val t:     Instruction = hd.predecessors.data[q].instruction;
+        val place: Place       = b.instructions.data[t].place;
+        if (sel place.placed && !loops.contains(x.l, n, place.placed)) {
+            var e: usize = 0;
+            for (e < b.instructions.data[t].edges.len) {
+                if (b.instructions.data[t].edges.data[e].block == head) {
+                    if (sel found.some && (found.some.terminator != t || found.some.edge != e::u32)) { ret opt[Entry].none{}; }
+                    found = opt[Entry].some{Entry{terminator: t, edge: e::u32}};
+                }
+                e = e + 1;
+            }
+        }
+        q = q + 1;
+    }
+    ret found;
+}
+
+# the outermost loop around loop `n`, `n` included, that defines none of `values`, every loop from `n` out to it
+# entered by one edge: a computation of them made ahead of that loop's edge in runs once where it would run on every
+# entry of `n`
+pub fun placement(x: *Run, n: u32, values: Slice[Value]) u32 {
+    var at:   u32  = n;
+    var more: bool = true;
+    for (more) {
+        val up: u32 = loops.loop(x.l, at).parent;
+        more = up != NONE;
+        var k: usize = 0;
+        for (more && k < values.size) {
+            more = outside(x, up, values.data[k]);
+            k    = k + 1;
+        }
+        if (more) {
+            val opt_entry: opt[Entry] = entering_of(x, up);
+            more = sel opt_entry.some;
+        }
+        if (more) { at = up; }
+    }
+    ret at;
+}
+
+# of two loops around the loop taken, the one deeper in the nest, which the other holds or is
+pub fun deeper(x: *Run, a: u32, b: u32) u32 {
+    if (loops.loop(x.l, a).depth >= loops.loop(x.l, b).depth) { ret a; }
+    ret b;
+}
+
+# whether the stepping parameter is as wide as a pointer the streams' bases are
+pub fun pointer_wide(x: *Run, s: *Shape, base: Value) bool {
+    val res_size: res[u64, TargetError] = layout.size(?x.layout, body_of(x).values.data[base].type, type_table.DEFAULT_SPACE);
+    if (sel res_size.err) { ret false; }
+    ret integer_bits(x, s.word)::u64 == res_size.ok * 8;
+}
+
+# whether every reader of value `v` stands in the trip, or past an exit outside the loop, where only the scalar loop
+# reaches it, or is an exit branch passing it out, which only the scalar loop takes
+fun kept_in_trip(x: *Run, n: u32, s: *Shape, v: Value) bool {
+    val b: *Body = body_of(x);
+    var u: usize = 0;
+    for (u < b.values.data[v].uses.len) {
+        val user:  Instruction = b.values.data[v].uses.data[u].instruction;
+        val place: Place       = b.instructions.data[user].place;
+        if (!(sel place.placed))                                                                        { ret false; }
+        if (!in_trip(s, place.placed) && loops.contains(x.l, n, place.placed))                          { ret false; }
+        if (exiting(s, user) && b.instructions.data[user].operands.data[0] == v && !condition_of(x, v)) { ret false; }
+        u = u + 1;
+    }
+    ret true;
+}
+
+# whether value `v` is the result of a comparison
+pub fun comparison_of(x: *Run, v: Value) bool {
+    val def: Def = body_of(x).values.data[v].def;
+    if (!(sel def.result)) { ret false; }
+    ret comparison(body_of(x).instructions.data[def.result.instruction].opcode);
+}
+
+# whether value `v` is a condition an exit may test: a comparison, or conditions combined (`condition_bits`)
+fun condition_of(x: *Run, v: Value) bool {
+    ret comparison_of(x, v) || condition_bits(x, v, 0) != 0;
+}
+
+# whether instruction `i` of the trip combines conditions (`condition_bits`), an operation the vector loop carries
+pub fun combines(x: *Run, acc: *Accesses, i: Instruction) bool {
+    val d: *InstructionData = ?body_of(x).instructions.data[i];
+    if (d.opcode != table.AND && d.opcode != table.OR && d.opcode != table.XOR && d.opcode != table.NOT) { ret false; }
+    ret d.results.len == 1 && in_ops(acc, i) && condition_bits(x, d.results.data[0], 0) != 0;
+}
+
+# whether an operation computes each lane from the same lane of its operands alone, never traps and reads no memory,
+# so its vector form gives in each lane what the scalar one gave
+fun lanewise(op: Opcode) bool {
+    ret op == table.ADD || op == table.SUB || op == table.MUL || op == table.AND || op == table.OR || op == table.XOR || op == table.NEG || op == table.NOT || op == table.FADD || op == table.FSUB || op == table.FMUL || op == table.FDIV || op == table.FNEG;
+}
+
+# whether an instruction is lanewise: a lanewise operation, or a left shift by a constant below the width, which
+# shifts each lane by the same count and so gives in each lane what the scalar one gave (the canonical form of a
+# product by a power of two, `mirl.opt.algebraic`)
+fun lanewise_at(x: *Run, b: *Body, d: *InstructionData) bool {
+    if (lanewise(d.opcode))                           { ret true; }
+    if (d.opcode != table.SHL || d.operands.len != 2) { ret false; }
+    val opt_count: opt[u64] = emit.known_in(x.c.m, b, d.operands.data[1]);
+    if (sel opt_count.none) { ret false; }
+    ret opt_count.some < integer_bits(x, b.values.data[d.operands.data[0]].type)::u64;
+}
+
+# whether an instruction of one result is an operation the vector loop may carry: a lanewise one of one or two
+# operands, a conversion (`conversion`) of one, a comparison (`comparison`) of two scalars, or a select of three, which
+# `plan` takes only where it chooses an accumulator's next value
+fun carried_op(x: *Run, b: *Body, d: *InstructionData) bool {
+    if (d.results.len != 1)      { ret false; }
+    if (lanewise_at(x, b, d))    { ret d.operands.len == 1 || d.operands.len == 2; }
+    if (conversion(d.opcode))    { ret d.operands.len == 1 && scalar(x, b.values.data[d.operands.data[0]].type); }
+    if (comparison(d.opcode))    { ret d.operands.len == 2 && scalar(x, b.values.data[d.operands.data[0]].type); }
+    if (d.opcode == table.TRUNC) { ret d.operands.len == 1 && integer_bits(x, b.values.data[d.operands.data[0]].type) != 0 && integer_bits(x, b.values.data[d.results.data[0]].type) != 0; }
+    ret d.opcode == table.SELECT && d.operands.len == 3;
+}
+
+# the trip's accesses onto `into`, false where it holds anything but them, their element addresses and the
+# operations computing the indices, operations the vector loop may carry (`carried_op`), the step, the exits and the
+# branch back. every exit's condition is an operation it carries
+pub fun accesses(x: *Run, n: u32, s: *Shape, into: *Accesses) res[bool, refusal.Error] {
+    val b:    *Body       = body_of(x);
+    val last: Instruction = b.blocks.data[s.latch].last;
+    if (b.instructions.data[last].opcode != table.BR) { ret res[bool, refusal.Error].ok{false}; }
+    var t: usize = 0;
+    for (t < s.trip.len) {
+        val res_block: res[bool, refusal.Error] = block_accesses(x, n, s, s.trip.data[t], into);
+        if (sel res_block.err) { ret res_block; }
+        if (!res_block.ok)     { ret res_block; }
+        t = t + 1;
+    }
+    t = 0;
+    for (t < s.exits.len) {
+        val def: Def = b.values.data[s.exits.data[t].condition].def;
+        if (!(sel def.result))                     { ret res[bool, refusal.Error].ok{false}; }
+        if (!in_ops(into, def.result.instruction)) { ret res[bool, refusal.Error].ok{false}; }
+        t = t + 1;
+    }
+    # the step is read by the branch back once and otherwise to compute indices, as `a[i + 1]` reads it, which a
+    # stream's affine index already carries, or by a lanewise operation, which reads its lanes (`Counter`), or is
+    # passed out by an exit, which only the scalar loop takes
+    val sv:    *ValueData = ?b.values.data[s.step];
+    var backs: usize      = 0;
+    var u:     usize      = 0;
+    for (u < sv.uses.len) {
+        val user: Instruction = sv.uses.data[u].instruction;
+        if (user == last)                                                                  { backs = backs + 1; }
+        or (!addresses(x, s, user, s.step, 0) && !in_ops(into, user) && !exiting(s, user)) { ret res[bool, refusal.Error].ok{false}; }
+        u = u + 1;
+    }
+    into.counter = Counter{iv: b.blocks.data[s.head].parameters.data[s.iv], step: s.step, span: span_of(x, s)};
+    ret res[bool, refusal.Error].ok{backs == 1};
+}
+
+# the accesses of block `k` of the trip onto `into`, its terminator aside, as `accesses` reads them
+fun block_accesses(x: *Run, n: u32, s: *Shape, k: Block, into: *Accesses) res[bool, refusal.Error] {
+    val b:    *Body       = body_of(x);
+    val last: Instruction = b.blocks.data[k].last;
+    var i:    Instruction = b.blocks.data[k].first;
+    for (i != last) {
+        val d: *InstructionData = ?b.instructions.data[i];
+        if (!plain(b, i)) { ret res[bool, refusal.Error].ok{false}; }
+        if (d.opcode == table.LOAD && d.operands.len == 1 && d.results.len == 1) {
+            val ty: Type = b.values.data[d.results.data[0]].type;
+            if (!scalar(x, ty) || !kept_in_trip(x, n, s, d.results.data[0])) { ret res[bool, refusal.Error].ok{false}; }
+            val res_stream: res[opt[Stream], refusal.Error] = stream_of(x, n, s, d.operands.data[0], ty, d);
+            if (sel res_stream.err)     { ret res[bool, refusal.Error].err{res_stream.err}; }
+            if (sel res_stream.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+            val res_pushed: res[usize, allocator.Error] = vector.push[Access](?into.loads, Access{stream: res_stream.ok.some, value: d.results.data[0], at: i});
+            if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        }
+        or (d.opcode == table.STORE && d.operands.len == 2) {
+            val ty: Type = b.values.data[d.operands.data[1]].type;
+            if (!scalar(x, ty) || body.unspecified(x.c.m, b, d.operands.data[1])) { ret res[bool, refusal.Error].ok{false}; }
+            val res_stream: res[opt[Stream], refusal.Error] = stream_of(x, n, s, d.operands.data[0], ty, d);
+            if (sel res_stream.err)     { ret res[bool, refusal.Error].err{res_stream.err}; }
+            if (sel res_stream.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+            val res_pushed: res[usize, allocator.Error] = vector.push[Access](?into.stores, Access{stream: res_stream.ok.some, value: d.operands.data[1], at: i});
+            if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        }
+        or (d.opcode == table.PTR_INDEX && d.operands.len == 2) {
+            # an element address, which `stream_of` reads where an access reads it
+            if (!kept_in_trip(x, n, s, d.results.data[0])) { ret res[bool, refusal.Error].ok{false}; }
+        }
+        or (d.results.len == 1 && d.results.data[0] == s.step) {
+            if (d.opcode != table.ADD) { ret res[bool, refusal.Error].ok{false}; }
+        }
+        or (index_op(d.opcode) && d.results.len == 1 && addressing(x, s, d.results.data[0], 0)) {
+            # an operation computing an index, which `stream_of` follows where an access reads the index
+        }
+        or (carried_op(x, b, d)) {
+            if (!scalar(x, b.values.data[d.results.data[0]].type) || !kept_in_trip(x, n, s, d.results.data[0])) { ret res[bool, refusal.Error].ok{false}; }
+            val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?into.ops, i);
+            if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        }
+        or (!idle(b, i)) { ret res[bool, refusal.Error].ok{false}; }
+        i = b.instructions.data[i].next;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# the values the stepping parameter takes on a trip (`Counter`), none where the start or the bound is no constant, or
+# either is not below 2^63, or the start lies past the bound
+fun span_of(x: *Run, s: *Shape) opt[Span] {
+    if (sel x.drawn.some) {
+        if (x.drawn.some.head == s.head) { ret opt[Span].some{x.drawn.some.span}; }
+    }
+    ret fixed_of(x, s);
+}
+
+# the values the stepping parameter takes where the start the edge from outside passes and the bound are constants,
+# as `span_of` bounds them, none otherwise
+pub fun fixed_of(x: *Run, s: *Shape) opt[Span] {
+    val b:         *Body    = body_of(x);
+    val opt_start: opt[u64] = emit.known_in(x.c.m, b, s.start);
+    val opt_bound: opt[u64] = emit.known_in(x.c.m, b, s.bound);
+    if (sel opt_start.none) { ret opt[Span].none{}; }
+    if (sel opt_bound.none) { ret opt[Span].none{}; }
+    val start: u64 = opt_start.some;
+    val bound: u64 = opt_bound.some;
+    val top:   u64 = 1::u64 << 63;
+    if (start >= top || bound >= top || start > bound) { ret opt[Span].none{}; }
+    ret opt[Span].some{Span{low: start, high: bound}};
+}
+
+# whether every value a branch the pass makes reads is public: the start, the bound, and each base and term of every
+# stream
+pub fun public_tests(x: *Run, s: *Shape, acc: *Accesses) bool {
+    val b: *Body = body_of(x);
+    if (b.values.data[s.start].secret || b.values.data[s.bound].secret) { ret false; }
+    var k: usize = 0;
+    for (k < s.exits.len) {
+        if (b.values.data[s.exits.data[k].condition].secret) { ret false; }
+        k = k + 1;
+    }
+    ret public_streams(b, ?acc.loads) && public_streams(b, ?acc.stores);
+}
+
+fun public_streams(b: *Body, list: *vector.Vector[Access]) bool {
+    var k: usize = 0;
+    for (k < list.len) {
+        val a: *Stream = ?list.data[k].stream;
+        if (b.values.data[a.series.base].secret) { ret false; }
+        var t: usize = 0;
+        for (t < a.series.index.terms.len) {
+            if (b.values.data[a.series.index.terms.data[t].value].secret) { ret false; }
+            t = t + 1;
+        }
+        k = k + 1;
+    }
+    ret true;
+}
