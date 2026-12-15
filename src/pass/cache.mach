@@ -67,11 +67,24 @@ pub def Release: fun(*allocator.Allocator, ptr) err[allocator.Error];
 # needs:   the analyses before it that it is computed from
 # compute: how it is computed
 # release: how it is given back
+# flow:    only changes to blocks or edges can invalidate it
 pub rec Row {
     name:    str;
     needs:   Set;
     compute: Compute;
     release: Release;
+    flow:    bool;
+}
+
+# optional per-function counters for one analysis
+# ---
+# builds: successful computations
+# hits:   existing answers reused
+# drops:  invalidations before cache teardown
+pub rec Activity {
+    builds: u32;
+    hits:   u32;
+    drops:  u32;
 }
 
 # the analyses of a module's functions
@@ -83,6 +96,10 @@ pub rec Row {
 # rows:      the registry
 # slots:     each function's analyses, a row's apart, nil where none is held
 # arguments: parameter effects from the latest call graph analysis
+# revisions: control flow revision of each cached function
+# flow:      rows that only depend on the control flow graph
+# tracking:  whether to collect analysis counters
+# activity:  counters in the same order as slots while tracking
 # allowed:   the rows the reader running now may ask for, closed over what each needs
 pub rec Cache {
     m:         *Module;
@@ -91,6 +108,10 @@ pub rec Cache {
     rows:      Slice[Row];
     slots:     vector.Vector[ptr];
     arguments: vector.Vector[Footprint];
+    revisions: vector.Vector[u64];
+    flow:      Set;
+    tracking:  bool;
+    activity:  vector.Vector[Activity];
     allowed:   Set;
 }
 
@@ -121,7 +142,18 @@ pub fun closed(rows: Slice[Row], s: Set) Set {
 # an empty cache over a registry that `check` accepts, for a reader that asks for the rows `reads` and the rows
 # they need. the driver names the rows of each pass as it runs it
 pub fun init(m: *Module, t: *Target, basis: opt[*Basis], rows: Slice[Row], reads: Set) Cache {
-    ret Cache{m: m, t: t, basis: basis, rows: rows, slots: vector.init[ptr](m.a), arguments: vector.init[Footprint](m.a), allowed: closed(rows, reads)};
+    var flow: Set   = NONE;
+    var i:    usize = 0;
+    for (i < rows.size) {
+        if (rows.data[i].flow) { flow = with(flow, i::u32); }
+        i = i + 1;
+    }
+    ret Cache{
+        m:         m, t: t, basis: basis, rows: rows, flow: flow,
+        slots:     vector.init[ptr](m.a), arguments: vector.init[Footprint](m.a),
+        revisions: vector.init[u64](m.a), activity: vector.init[Activity](m.a),
+        allowed:   closed(rows, reads)
+    };
 }
 
 # let the reader that runs next ask for the rows `reads` and the rows they need, and no other
@@ -132,6 +164,8 @@ pub fun reader(c: *Cache, reads: Set) {
 # give back every analysis held, and the cache's storage
 pub fun dnit(c: *Cache) err[allocator.Error] {
     var err_failed: err[allocator.Error] = drop_all(c, NONE);
+    keep(?err_failed, vector.dnit[u64](?c.revisions));
+    keep(?err_failed, vector.dnit[Activity](?c.activity));
     keep(?err_failed, vector.dnit[ptr](?c.slots));
     keep(?err_failed, vector.dnit[Footprint](?c.arguments));
     ret err_failed;
@@ -144,6 +178,14 @@ fun width(c: *Cache) usize {
 # the slot of an analysis of a function, grown to reach it
 fun slot(c: *Cache, f: Function, a: Analysis) res[*ptr, allocator.Error] {
     val at: usize = f::usize * width(c) + a::usize;
+    for (c.flow != NONE && c.revisions.len <= f::usize) {
+        val added: res[usize, allocator.Error] = vector.push[u64](?c.revisions, 0);
+        if (sel added.err) { ret res[*ptr, allocator.Error].err{added.err}; }
+    }
+    for (c.tracking && c.activity.len <= at) {
+        val added: res[usize, allocator.Error] = vector.push[Activity](?c.activity, Activity{});
+        if (sel added.err) { ret res[*ptr, allocator.Error].err{added.err}; }
+    }
     for (c.slots.len <= at) {
         val res_pushed: res[usize, allocator.Error] = vector.push[ptr](?c.slots, nil);
         if (sel res_pushed.err) { ret res[*ptr, allocator.Error].err{res_pushed.err}; }
@@ -162,18 +204,19 @@ pub fun get(c: *Cache, f: Function, a: Analysis) res[ptr, refusal.Error] {
     if (a::usize >= width(c)) { ret res[ptr, refusal.Error].err{refusal.Error.reason{"no registry row has this analysis"}}; }
     if (!holds(c.allowed, a)) { ret res[ptr, refusal.Error].err{refusal.Error.unneeded{a}}; }
     val res_slot: res[*ptr, allocator.Error] = slot(c, f, a);
-    if (sel res_slot.err)    { ret res[ptr, refusal.Error].err{refusal.Error.alloc{res_slot.err}}; }
-    if (@res_slot.ok != nil) { ret res[ptr, refusal.Error].ok{@res_slot.ok}; }
+    if (sel res_slot.err) { ret res[ptr, refusal.Error].err{refusal.Error.alloc{res_slot.err}}; }
+    val at: usize = f::usize * width(c) + a::usize;
+    if (@res_slot.ok != nil) {
+        if (c.tracking) { c.activity.data[at].hits = c.activity.data[at].hits + 1; }
+        ret res[ptr, refusal.Error].ok{@res_slot.ok};
+    }
     val compute:  Compute                 = c.rows.data[a].compute;
     val res_made: res[ptr, refusal.Error] = compute(c, f);
     if (sel res_made.err) { ret res_made; }
-    # the compute may have grown the slots, so the slot is found again
-    val res_again: res[*ptr, allocator.Error] = slot(c, f, a);
-    if (sel res_again.err) {
-        c.rows.data[a].release(c.m.a, res_made.ok);
-        ret res[ptr, refusal.Error].err{refusal.Error.alloc{res_again.err}};
-    }
-    @res_again.ok = res_made.ok;
+    # nested queries may move the buffer but preserve slot indices
+    if (c.tracking)       { c.activity.data[at].builds = c.activity.data[at].builds + 1; }
+    if (holds(c.flow, a)) { c.revisions.data[f] = c.m.functions.data[f].body.topology; }
+    c.slots.data[at] = res_made.ok;
     ret res_made;
 }
 
@@ -200,6 +243,7 @@ fun drop_from(c: *Cache, base: usize, left: Set) err[allocator.Error] {
         val at: usize = base + i;
         if (at < c.slots.len && c.slots.data[at] != nil && !holds(left, (i::u32))) {
             keep(?err_failed, c.rows.data[i].release(c.m.a, c.slots.data[at]));
+            if (c.tracking) { c.activity.data[at].drops = c.activity.data[at].drops + 1; }
             c.slots.data[at] = nil;
         }
     }
@@ -214,7 +258,11 @@ fun drop_from(c: *Cache, base: usize, left: Set) err[allocator.Error] {
 # kept: the analyses that stay valid
 # ret:  ok, or the first release the allocator refused
 pub fun drop(c: *Cache, f: Function, kept: Set) err[allocator.Error] {
-    ret drop_from(c, f::usize * width(c), closure(c, kept));
+    var preserved: Set = kept;
+    if (f::usize < c.revisions.len && f::usize < c.m.functions.len && c.revisions.data[f] == c.m.functions.data[f].body.topology) {
+        preserved = preserved | c.flow;
+    }
+    ret drop_from(c, f::usize * width(c), closure(c, preserved));
 }
 
 # drop every analysis of every function outside kept, and every one that
@@ -231,7 +279,7 @@ pub fun drop_all(c: *Cache, kept: Set) err[allocator.Error] {
     ret err_failed;
 }
 
-# drop every analysis of a function, which its pass changed
+# forget the facts affected by an edit within a pass
 pub fun forget(c: *Cache, f: Function) err[allocator.Error] {
     ret drop(c, f, NONE);
 }
