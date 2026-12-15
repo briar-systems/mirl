@@ -35,9 +35,9 @@ object's bytes. a part narrower than an address stands alone in the offset, exte
 a parameter only where it steps by one and its compare reads it as the extension does, so it never wraps and its
 extension runs from the extension of its least value to that of its greatest. a pair a run is not known for is refused, and so is one
 where a run is a whole object the other lies in, which no test tells apart. the runs are compared as numbers
-(`mirl.opt.overlap.meets`), so the test is made only where the target's addresses are numbers, in a block ahead
+(`mirl.transform.overlap.meets`), so the test is made only where the target's addresses are numbers, in a block ahead
 of the outer loop's header that enters the fused loop where no two runs of a pair share a byte and an unchanged copy
-of the loop otherwise. the test records what it proved (`mirl.opt.overlap.prove`, doc/analysis/proofs.md): one proof
+of the loop otherwise. the test records what it proved (`mirl.transform.overlap.prove`, doc/analysis/proofs.md): one proof
 for each store, the store on one side and each access whose run it was tested against on the other, in both trips.
 the runs cover every trip of the fused loop, and a proof is recorded only where one side's runs are the same on
 every trip of the loops around the guard, so the rows after the pass read the fused loop's accesses as apart as the
