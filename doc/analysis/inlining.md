@@ -1,0 +1,136 @@
+# Inlining
+
+inlining within a unit: a direct call of a function of the unit is replaced by a copy of the callee's body
+
+the functions are taken bottom up over the unit's call graph (`mirl.pass.analysis.calls`), so a callee is expanded
+into before any caller copies it, and the copy is of the callee as its own calls left it. a call is expanded when
+the callee states `always` (`mirl.ir.function.Inlining`), or states nothing and its size as an expansion copies it
+(`measure`: as splitting and promotion leave it, `mirl.transform.promote.size`, less the slot it hands its result over in)
+is at most TINY or the size of the call itself (`cost`), or is under SMALL at a call standing in a loop: inside a
+loop of the caller, made by a caller carried into a loop, or made by a small member of a recursion (`recurs`), whose
+calls of functions outside its group run as often as it recurs. a function is carried into a loop when a call of it
+stands in one and it is copied where such a call is expanded, by its declaration and its size before any expansion:
+it states `always`, or states nothing, is not scalar, branching or cold and measures under SMALL. which functions are carried is read
+from the call graph and each caller's loops before any expansion, the functions taken top down, so a helper a loop
+reaches through a chain of small functions is expanded into each of them in turn and the chain reaches the loop as
+one copy wherever its sizes, grown by their own expansions, stay under SMALL. a call hot only as its caller is
+carried, in no loop of the caller's own, is expanded only where the caller, grown by it and the expansions chosen
+before it in the caller, stays under the size SMALL measures it at, so a colder expansion into a carried function
+never costs it the hotter one at the loop.
+a call within a recursion is never expanded, so it carries nothing, and a call through a pointer or from another
+unit is no edge of the graph. a call is also expanded at any size, with no cap on the caller and whatever it returns, where its callee is a unit function
+(`linkage.unit`) whose one reference in the unit (`mirl.pass.analysis.named`) is that call: the copy replaces the
+only way to reach the callee, which the erasure of unit functions (`mirl.opt.prune`) then takes before any later
+pass, so the program grows by nothing and the call and its hand-over are gone. a callee other units may name keeps
+its body whatever this unit does, so it gets no such copy. a unit function whose every reference is a direct call is
+expanded at each of them where the copies, each its size less its call's, grow the unit by at most SPREAD in all
+(`spread`), wherever its calls stand. where every call is expanded so, nothing names the callee any more and the
+erasure takes its body as for the one reference. a call the rules do not admit leaves the body in place beside the
+copies. TINY and the call's own size alone decide any other call standing in no loop, which runs too seldom for
+a copy larger than the call to repay its size. a call stays
+a call where the callee states `never`, where it promises a fresh result and does not state
+`always`, or where its parameter proofs cannot be preserved at an ordinary call
+(`promised`, doc/analysis/proofs.md, rule 6), where it is cold and does not state `always`
+(`FunctionData.cold`, so the call stays for layout to place apart, whatever the size, the loop or the one reference), where caller or callee is scalar (`FunctionData.scalar`, so neither the
+statement nor a loop it governs moves across the call), where the callee is branching (`FunctionData.branching`, whose
+statement a caller would lose, while a branching caller takes in a callee and keeps its branches too), where caller and callee are in one strongly connected group (a recursion, which is
+never expanded), where the call is kept or volatile, where the callee's function names an extension the caller's
+does not, where its entry is already placed, where it makes a slot outside its entry block or of a size an operand
+gives, where the call's arguments are not one per entry parameter of the parameter's type and no more secret, where a
+return passes a secret the call's result does not hold, and where an argument is a pointer whose passing the row of
+its address space states is not free (`mirl.target.capability.Passing`), read for a whole object or a parameter
+passed on and for any other pointer apart (`whole`). such a call states a requirement or a refusal of passing, as
+SPIR-V's call of part of a Workgroup variable needs VariablePointers, which the expansion would hide, so whether a
+module is accepted and what it needs never follow the size rule or the build's optimisation. a replaceable callee, one with
+no body here and one reached through a pointer are no direct call the unit follows and stay calls, a call through a
+function type marked constant time among them: the declaration it states its callee keeps (`Metadata.stated`) names
+no body to copy.
+
+a function's selection is the build's widened by the extensions its function names (`mirl.target.widening`, whose
+table is made from those names alone), so a callee whose names are all among the caller's stands on a selection the
+caller's holds, and its copy is legalised and selected under one that admits everything it was written for.
+
+the expansion splits the call's block after the call (`body.split_block`): the instructions after it go to a new block
+whose parameters take the call's results. every reachable block of the callee is copied in reverse postorder with its
+parameters, the entry's taking the call's arguments it carries by a branch in the call's place, each return becomes a
+branch to the new block passing what it returns, and each slot of the callee is made at the head of the caller's entry
+block. each copied instruction keeps its metadata record whole and each copied record its variable, and where the call
+states a location the copies are inlined through a site of the debug table naming the call and the callee, a site the
+callee's code was itself inlined through re-rooted under it.
+
+a call hands its result over once, and so does its copy. where every return of the callee hands back whole the
+slot it built its result in and the call's one result is stored whole into memory the callee cannot name, the
+judgement the abi legalisation builds a result returned by reference in place by (`mirl.legal.handover`), the copy
+builds the result in the store's destination: the slot is not made, its address is the destination's, its markers
+are not copied, as the destination's own govern its storage, a load of it a return alone reads is not copied, the
+returns pass nothing and the store goes. so an aggregate the callee builds is never moved from its slot to the
+destination, whether promotion takes the destination apart or it stays in memory. where the result is stored whole
+so but into memory the callee may name, the slot is kept and each return copies it to the destination with one
+`mem.copy` ahead of its branch to the block after the call, in place of the store, as the call's copy of a result
+returned by reference does, so the result never travels as a value through that block's parameter, one register per
+word. a constant-time expansion keeps its slots, as its frame statements are copied whole, and so does a secret
+result. a variable the slot holds is bound to nothing in the copy.
+
+a call hands an aggregate argument over once too, the mirror of its result (`mirl.legal.handover`, `taken`). where
+the caller loads the argument in the call's block, with nothing writing its memory before the call, for that call
+alone, and the callee stores the parameter whole into a stack slot in its entry as its one use, the copy does not
+carry the aggregate as a value: the load goes. where the callee only reads the slot otherwise, and the memory the
+argument was loaded from cannot be written while the copy runs, the copy reads that memory in the slot's place: the
+slot, its markers and the store are not copied, so no copy is made. the memory cannot be written when it is a slot
+of the caller's no other route reaches, or the callee writes no memory but its own slots and calls nothing that
+writes any. otherwise the slot is kept and the store is one `mem.copy` of that memory, made where the store stood,
+with nothing ahead of it writing any memory but the callee's own slots, so the copy costs the one block copy the
+call's copy by reference costs, moved as the aggregate legalisation moves every constant copy, never one register
+per word. so a callee that writes its parameter writes its own copy, and a caller's write of the argument's memory
+while the copy runs, through any route, never changes what the callee reads. every other parameter that is not
+secret is its argument itself, which stands before the copy as the branch is the only edge into its entry, so the
+entry takes no parameter for it and no aggregate travels through one. a constant-time expansion and a secret
+parameter keep the entry's parameter and the store, as they keep the result's slot, and so does an argument formed
+from the slot the copy builds its result in.
+
+a callee's markers of where a slot's storage begins and ends (`slot.begin`, `slot.end`) are copied with its body, so
+they name the slots made at the head of the caller's entry block, and each path through the copy begins and ends
+them as it did through the callee. a return of the callee ends nothing, as its frame goes with it, but the copy's
+frame is the caller's and a copy in a loop runs again: so each return's branch to the new block is preceded by an
+end of every slot the callee leaves begun there on every path (`mirl.ir.cfg.storage`), and the copy leaves every
+slot as it found it, unbegun, which is the alternation the storage rule holds on every trip.
+
+every other slot of the callee lasts the copy: one the callee states no markers of, and one some return leaves begun
+on one path and not another, as at the one exit a front end's returns share, whose markers the copy cannot keep and
+does not copy. such a slot's storage lies within the callee's frame, which lasts from the entry, where every slot is
+made, to a return, so no path through the callee reaches its slot outside that span. the copy states that span: a
+begin where it copies the slot, in the copy of the entry block, which every path through the copy runs first and in
+which the slot is made before any use of it, and an end before each return's branch to the new block, beside the
+ends of the marked slots. so the copy's storage lasts no less than the callee's did on any path, and no longer than
+the copy runs, and slots of two copies that do not overlap, or of the copy and the caller, can share. a copy in a
+loop finds each such slot unbegun on every trip: no edge leads to an entry block, so a run of the copy passes the
+begin once, and every path from it to the new block passes one end. a path that never leaves the copy, by a trap or
+an endless loop, ends nothing and reaches no later begin.
+
+a callee's body may be an available copy of another module's definition (`FunctionData.available`), read as any
+other. calls are expanded into it as into any caller, bottom up, so a copy of another module's helper reaches its
+callers with the helpers it calls already expanded, as that module's own inliner would leave it. the `available`
+legalisation drops every available body right after this pass.
+
+the pass never erases a function. a callee no call reaches any more is left to dead code removal and to the link's
+collection of unused sections, so every function marked constant time is still emitted and walked as its own body,
+and a marked body can never leave the walk by being expanded away (design 5, rule 6's record for stage b4 holds by
+construction).
+
+constant time (design 5): a constant-time callee is expanded only into a constant-time caller whose call the two
+declarations alone make trusted (`mirl.ct.contract.standing`), and a callee not marked constant time is never
+expanded into a constant-time caller (rule 6). the copy keeps every secrecy bit, every kept and volatile statement and
+every frame extent of its source, since each instruction is copied with its record and each block parameter with
+its declaration, so the caller's walk seeds what the callee's walk seeded. after expanding a constant-time callee the
+pass checks it of every copy and refuses a copy that lost one (`refusal.Error.copied`). no branch, address or
+callee is made from a value, an argument passes to a parameter of the callee's declared secrecy and a result to one
+holding the call result's, so rules 1 and 2 hold, a kept or volatile access is copied, never moved or merged (rule 3),
+and the pass runs on open ir before any timing row exists (rule 4).
+
+cost: one scan of every body for its direct calls, one count of what names each function, one walk of the call
+graph, one more scan of the body and one
+reading of the loops of each function that calls and is not carried, a size measure of each function a call standing
+in a loop reaches, and per expansion the callee's instructions and records copied, its dominance read and the moved
+part of the caller's block given its new block, then for a callee with no loop its loops read and each block the
+expansion made that one `br` alone enters spliced (`joined`). a caller's loops are read once, before any expansion
+into it.
