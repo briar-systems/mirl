@@ -61,4 +61,4 @@ function that requires it is skipped.
 
 where the build asks for remarks, a place a store of the loop may overlap keeps its first load a remark naming that
 store, when every writer that keeps it is a plain store of bytes that may differ from its own
-(`mirl.target.remark.Kept`). looking for remarks never changes what is carried.
+(`mirl.target.remark.kept`, a `hoist` remark whose missing fact is `apart`). looking for remarks never changes what is carried.

@@ -31,7 +31,7 @@ a copy larger than the call to repay its size. a call stays
 a call where the callee states `never`, where it promises a fresh result and does not state
 `always`, or where its parameter proofs cannot be preserved at an ordinary call
 (`promised`, doc/analysis/proofs.md, rule 6), where it is cold and does not state `always`
-(`FunctionData.cold`, so the call stays for layout to place apart, whatever the size, the loop or the one reference), where caller or callee is scalar (`FunctionData.scalar`, so neither the
+(`FunctionData.cold`, so the call stays for layout to place apart, whatever the size, the loop or the one reference), where the callee states vectorisation either way or the caller states it never (`FunctionData.vectorising`, so neither the
 statement nor a loop it governs moves across the call), where the callee is branching (`FunctionData.branching`, whose
 statement a caller would lose, while a branching caller takes in a callee and keeps its branches too), where caller and callee are in one strongly connected group (a recursion, which is
 never expanded), where the call is kept or volatile, where the callee's function names an extension the caller's

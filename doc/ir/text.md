@@ -331,8 +331,10 @@ decorators
   #[inline(mode)]           whether a call of a function is expanded in
                             place: `always` or `never`, nothing for the
                             inliner's own rule (see ir.md 6.8)
-  #[scalar]                 a function's loops are never vectorised, and no
-                            call is expanded into it or of it (see ir.md 6.8)
+  #[vectorise(mode)]        a function's loops are never vectorised, `never`,
+                            or each innermost one must be, `require`; no call
+                            of it is expanded, and none into a `never` one
+                            (see ir.md 6.8)
   #[branching]              a function's branches are never if-converted, and
                             no call of it is expanded (see ir.md 6.8)
   #[cold]                   a call of a function is rare: its callers' blocks
