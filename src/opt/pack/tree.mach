@@ -1,0 +1,224 @@
+# the tree of nodes read down from a group's stores
+
+use mirl.build.builder;
+use mirl.ir.body;
+use mirl.ir.contents;
+use mirl.ir.form;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.metadata;
+use mirl.ir.module;
+use mirl.ir.opcode.row;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.value.Def;
+use mirl.opt.pack.model.Form;
+use mirl.opt.pack.model.NODES;
+use mirl.opt.pack.model.Node;
+use mirl.opt.pack.model.Work;
+use mirl.opt.pack.model.alloc;
+use mirl.opt.pack.model.plain_place;
+use mirl.opt.pack.model.scalar_bytes;
+use mirl.opt.packs;
+use mirl.pass.analysis;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Place;
+use mirl.pass.record;
+use mirl.pass.refusal;
+use target_layout: mirl.target.layout;
+use target_record: mirl.target.record;
+use mirl.transform.emit;
+use std.allocator;
+use std.allocator.arena;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# the instruction whose one result a value is, where it stands in block `k` and instruction `reader` alone reads it
+fun sole(w: *Work, k: Block, v: Value, reader: Instruction) opt[Instruction] {
+    val def: Def = w.site.b.values.data[v].def;
+    if (!(sel def.result)) { ret opt[Instruction].none{}; }
+    val i: Instruction      = def.result.instruction;
+    val d: *InstructionData = ?w.site.b.instructions.data[i];
+    if (!(sel d.place.placed))                     { ret opt[Instruction].none{}; }
+    if (d.place.placed != k || d.results.len != 1) { ret opt[Instruction].none{}; }
+    val uses: usize = w.site.b.values.data[v].uses.len;
+    if (uses != 1 || w.site.b.values.data[v].uses.data[0].instruction != reader) { ret opt[Instruction].none{}; }
+    ret opt[Instruction].some{i};
+}
+
+# whether an operation's row computes each lane from the same lane of its operands alone with no immediate, never
+# trapping and touching no memory, so the vector of it gives in each lane what the scalar gave
+fun lanewise(r: *Row) bool {
+    if (!(sel r.vector.lanewise) || r.terminator)                       { ret false; }
+    if (r.effects.reads || r.effects.writes || !r.effects.speculatable) { ret false; }
+    if (row.slots(r) != 0)                                              { ret false; }
+    var n: usize = 0;
+    for (n < $length_of(row.Traps)) {
+        if (!(sel r.effects.traps[n].unstated)) { ret false; }
+        n = n + 1;
+    }
+    ret true;
+}
+
+# add a node, answering its position
+fun push(w: *Work, n: Node) res[usize, refusal.Error] {
+    val res_pushed: res[usize, allocator.Error] = vector.push[Node](?w.nodes, n);
+    if (sel res_pushed.err) { ret res[usize, refusal.Error].err{alloc(res_pushed.err)}; }
+    ret res[usize, refusal.Error].ok{res_pushed.ok - 1};
+}
+
+# note an instruction the group stands for
+# ---
+# w:   the visit
+# i:   the instruction
+# ret: ok, or the allocator's refusal
+pub fun took(w: *Work, i: Instruction) err[refusal.Error] {
+    val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?w.taken, i);
+    if (sel res_pushed.err) { ret err[refusal.Error].err{alloc(res_pushed.err)}; }
+    ret err[refusal.Error].ok{};
+}
+
+# whether every lane's load is plain, of the lanes' type, and lies its lane's elements past the first lane's
+fun loads_run(w: *Work, defs: *Instruction) res[bool, refusal.Error] {
+    val no:        res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    val opt_bytes: opt[u64]                 = scalar_bytes(w, w.lane);
+    if (sel opt_bytes.none) { ret no; }
+    var first: Place;
+    var k:     u32 = 0;
+    for (k < w.count) {
+        val d: *InstructionData = ?w.site.b.instructions.data[defs[k]];
+        if (d.opcode != table.LOAD || d.operands.len != 1)                                              { ret no; }
+        if (!metadata.same_flags(d.metadata.flags, w.site.b.instructions.data[defs[0]].metadata.flags)) { ret no; }
+        val res_place: res[opt[Place], refusal.Error] = plain_place(w, defs[k], opt_bytes.some);
+        if (sel res_place.err)     { ret res[bool, refusal.Error].err{res_place.err}; }
+        if (sel res_place.ok.none) { ret no; }
+        if (k == 0)                { first = res_place.ok.some; }
+        or {
+            val opt_apart: opt[i64] = memory.distance(first, res_place.ok.some);
+            if (sel opt_apart.none)                               { ret no; }
+            if (opt_apart.some != (k::u64 * opt_bytes.some)::i64) { ret no; }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# read the node of a run of lanes down into the tree: a splat of one value, a load run, an operation over nodes
+# below it, or else a gather
+# ---
+# w:       the visit
+# at:      the group's block
+# lanes:   the value of each lane, the group's count of them
+# readers: the instruction that reads each lane, which alone may read a value the tree takes
+# ret:     the node's position, none where the tree grows past `NODES`, or why a query was refused
+pub fun node(w: *Work, at: Block, lanes: *Value, readers: *Instruction) res[opt[usize], refusal.Error] {
+    val none: res[opt[usize], refusal.Error] = res[opt[usize], refusal.Error].ok{opt[usize].none{}};
+    if (w.nodes.len >= NODES) { ret none; }
+    val c:   usize = w.count::usize;
+    var one: bool  = true;
+    var k:   usize = 1;
+    for (k < c) {
+        if (lanes[k] != lanes[0]) { one = false; }
+        k = k + 1;
+    }
+    if (one) {
+        val res_at: res[usize, refusal.Error] = push(w, Node{form: Form.splat{lanes[0]}, lanes: lanes, operands: [2]usize{0, 0}, arity: 0, made: 0});
+        if (sel res_at.err) { ret res[opt[usize], refusal.Error].err{res_at.err}; }
+        ret res[opt[usize], refusal.Error].ok{opt[usize].some{res_at.ok}};
+    }
+    val gather:   Node                               = Node{form: Form.gather{}, lanes: lanes, operands: [2]usize{0, 0}, arity: 0, made: 0};
+    val res_defs: res[*Instruction, allocator.Error] = allocator.zallocate[Instruction](w.a, c);
+    if (sel res_defs.err) { ret res[opt[usize], refusal.Error].err{alloc(res_defs.err)}; }
+    val defs:  *Instruction = res_defs.ok;
+    var owned: bool         = true;
+    k = 0;
+    for (owned && k < c) {
+        val opt_def: opt[Instruction] = sole(w, at, lanes[k], readers[k]);
+        if (sel opt_def.none) { owned = false; }
+        or                    { defs[k] = opt_def.some; }
+        k = k + 1;
+    }
+    var code: Opcode = 0;
+    if (owned) { code = w.site.b.instructions.data[defs[0]].opcode; }
+    k = 1;
+    for (owned && k < c) {
+        val d: *InstructionData = ?w.site.b.instructions.data[defs[k]];
+        if (d.opcode != code || d.operands.len != w.site.b.instructions.data[defs[0]].operands.len) { owned = false; }
+        k = k + 1;
+    }
+    if (!owned) {
+        val res_at: res[usize, refusal.Error] = push(w, gather);
+        if (sel res_at.err) { ret res[opt[usize], refusal.Error].err{res_at.err}; }
+        ret res[opt[usize], refusal.Error].ok{opt[usize].some{res_at.ok}};
+    }
+    if (code == table.LOAD) {
+        val res_run: res[bool, refusal.Error] = loads_run(w, defs);
+        if (sel res_run.err) { ret res[opt[usize], refusal.Error].err{res_run.err}; }
+        var n: Node = gather;
+        if (res_run.ok) {
+            n.form = Form.load{defs[0]};
+            k      = 0;
+            for (k < c) {
+                val err_took: err[refusal.Error] = took(w, defs[k]);
+                if (sel err_took.err) { ret res[opt[usize], refusal.Error].err{err_took.err}; }
+                k = k + 1;
+            }
+        }
+        val res_at: res[usize, refusal.Error] = push(w, n);
+        if (sel res_at.err) { ret res[opt[usize], refusal.Error].err{res_at.err}; }
+        ret res[opt[usize], refusal.Error].ok{opt[usize].some{res_at.ok}};
+    }
+    val opt_row: opt[*Row]        = table.at(code);
+    val d0:      *InstructionData = ?w.site.b.instructions.data[defs[0]];
+    var alike:   bool             = sel opt_row.some && lanewise(opt_row.some) && (d0.operands.len == 1 || d0.operands.len == 2);
+    k = 0;
+    for (alike && k < c) {
+        val d: *InstructionData = ?w.site.b.instructions.data[defs[k]];
+        if (!metadata.same_flags(d.metadata.flags, d0.metadata.flags)) { alike = false; }
+        var j: usize = 0;
+        for (j < d.operands.len) {
+            if (w.site.b.values.data[d.operands.data[j]].type != w.lane) { alike = false; }
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    if (!alike) {
+        val res_at: res[usize, refusal.Error] = push(w, gather);
+        if (sel res_at.err) { ret res[opt[usize], refusal.Error].err{res_at.err}; }
+        ret res[opt[usize], refusal.Error].ok{opt[usize].some{res_at.ok}};
+    }
+    val res_at: res[usize, refusal.Error] = push(w, Node{form: Form.op{defs[0]}, lanes: lanes, operands: [2]usize{0, 0}, arity: d0.operands.len, made: 0});
+    if (sel res_at.err) { ret res[opt[usize], refusal.Error].err{res_at.err}; }
+    k = 0;
+    for (k < c) {
+        val err_took: err[refusal.Error] = took(w, defs[k]);
+        if (sel err_took.err) { ret res[opt[usize], refusal.Error].err{err_took.err}; }
+        k = k + 1;
+    }
+    var j: usize = 0;
+    for (j < d0.operands.len) {
+        val res_lanes: res[*Value, allocator.Error] = allocator.zallocate[Value](w.a, c);
+        if (sel res_lanes.err) { ret res[opt[usize], refusal.Error].err{alloc(res_lanes.err)}; }
+        k = 0;
+        for (k < c) {
+            res_lanes.ok[k] = w.site.b.instructions.data[defs[k]].operands.data[j];
+            k               = k + 1;
+        }
+        val res_below: res[opt[usize], refusal.Error] = node(w, at, res_lanes.ok, defs);
+        if (sel res_below.err)     { ret res_below; }
+        if (sel res_below.ok.none) { ret res_below; }
+        w.nodes.data[res_at.ok].operands[j] = res_below.ok.some;
+        j                                   = j + 1;
+    }
+    ret res[opt[usize], refusal.Error].ok{opt[usize].some{res_at.ok}};
+}

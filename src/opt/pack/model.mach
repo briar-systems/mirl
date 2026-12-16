@@ -1,0 +1,185 @@
+# the group a visit takes, its tree and the questions shared by its parts
+
+use mirl.build.builder;
+use mirl.ir.body;
+use mirl.ir.contents;
+use mirl.ir.form;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.metadata;
+use mirl.ir.metadata.Flags;
+use mirl.ir.module;
+use mirl.ir.opcode.row;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.opt.packs;
+use mirl.pass.analysis;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Effect;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.memory.Place;
+use mirl.pass.record;
+use mirl.pass.record.Context;
+use mirl.pass.refusal;
+use target_layout: mirl.target.layout;
+use target_record: mirl.target.record;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use std.allocator;
+use std.allocator.arena;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# how far apart in a block's list of candidate stores two stores of one group may stand
+pub val WINDOW: usize = 64;
+
+# the most nodes one tree holds
+pub val NODES: usize = 32;
+
+# a store a group may take
+# ---
+# at:    the store
+# place: where it writes
+# ty:    the type it stores
+# size:  that type's bytes
+# taken: a group took it
+pub rec Seat {
+    at:    Instruction;
+    place: Place;
+    ty:    Type;
+    size:  u64;
+    taken: bool;
+}
+
+# how a node makes its lanes
+# ---
+# load:   one vector load of the lanes' loads, by the first lane's load
+# op:     the lanes' operation, by the first lane's instruction
+# splat:  this one value in every lane
+# gather: the lanes' values built into a vector
+pub tag Form: u8 {
+    load:  Instruction;
+    op:    Instruction;
+    splat: Value;
+    gather;
+}
+
+# one node of a tree
+# ---
+# form:     how it makes its lanes
+# lanes:    the scalar each lane stands for, `count` of the group's
+# operands: the node of each operand of an operation
+# arity:    how many operands it reads
+# made:     the vector made of it
+pub rec Node {
+    form:     Form;
+    lanes:    *Value;
+    operands: [2]usize;
+    arity:    usize;
+    made:     Value;
+}
+
+# one visit
+# ---
+# c:       the run
+# f:       the function
+# site:    the function being rewritten
+# mem:     its memory analysis
+# a:       storage for one group, given back after it
+# nodes:   the nodes of the group's tree, its root first and every node ahead of the nodes below it
+# count:   the group's lanes
+# lane:    their type
+# taken:   the instructions the group stands for
+# changed: a group was taken
+pub rec Work {
+    c:       *Context;
+    f:       Function;
+    site:    Site;
+    mem:     *Memory;
+    a:       *allocator.Allocator;
+    nodes:   vector.Vector[Node];
+    count:   u32;
+    lane:    Type;
+    taken:   vector.Vector[Instruction];
+    changed: bool;
+}
+
+# the lesser of two numbers
+# ---
+# a:   one
+# b:   the other
+# ret: the lesser
+pub fun least(a: u64, b: u64) u64 {
+    if (a < b) { ret a; }
+    ret b;
+}
+
+# the refusal of an allocation
+# ---
+# e:   the allocator's refusal
+# ret: the pass's
+pub fun alloc(e: allocator.Error) refusal.Error {
+    ret refusal.Error.alloc{e};
+}
+
+# the alignment an access states
+# ---
+# w:   the visit
+# i:   the access
+# ty:  the type it accesses
+# ret: its stated alignment, the type's own where it states none
+pub fun stated(w: *Work, i: Instruction, ty: Type) u64 {
+    val d: *InstructionData = ?w.site.b.instructions.data[i];
+    var k: usize            = 0;
+    for (k < d.immediates.len) {
+        val imm: Immediate = d.immediates.data[k];
+        if (sel imm.alignment) { ret imm.alignment; }
+        k = k + 1;
+    }
+    val res_own: res[u64, target_record.Error] = target_layout.align(?w.mem.layout, ty, type_table.DEFAULT_SPACE);
+    if (sel res_own.ok) { ret res_own.ok; }
+    ret 1;
+}
+
+# the bytes of a scalar integer or float type whose bits fill them
+# ---
+# w:   the visit
+# ty:  the type
+# ret: the bytes, none for any other type
+pub fun scalar_bytes(w: *Work, ty: Type) opt[u64] {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?w.site.m.types, ty);
+    if (sel res_shape.err)                                        { ret opt[u64].none{}; }
+    if (!(sel res_shape.ok.integer) && !(sel res_shape.ok.float)) { ret opt[u64].none{}; }
+    val res_size: res[u64, target_record.Error] = target_layout.size(?w.mem.layout, ty, type_table.DEFAULT_SPACE);
+    if (sel res_size.err)                                                               { ret opt[u64].none{}; }
+    if (sel res_shape.ok.integer && res_shape.ok.integer.width::u64 != res_size.ok * 8) { ret opt[u64].none{}; }
+    ret opt[u64].some{res_size.ok};
+}
+
+# where a plain access writes or reads
+# ---
+# w:    the visit
+# i:    the access
+# size: the bytes it must cover
+# ret:  its one sized place of that size, none where it is volatile, kept, coherent or ordered, goes through no address
+#       or covers other bytes, or why the memory analysis refused
+pub fun plain_place(w: *Work, i: Instruction, size: u64) res[opt[Place], refusal.Error] {
+    val d:  *InstructionData = ?w.site.b.instructions.data[i];
+    val fl: Flags            = d.metadata.flags;
+    if (fl.volatile || fl.kept || fl.coherent) { ret res[opt[Place], refusal.Error].ok{opt[Place].none{}}; }
+    var res_effect: res[Effect, refusal.Error] = memory.effect_of(w.mem, i);
+    if (sel res_effect.err) { ret res[opt[Place], refusal.Error].err{res_effect.err}; }
+    var e: Effect = res_effect.ok;
+    fin { memory.dnit(?e); }
+    if (e.ordered || e.anywhere || e.places.len != 1) { ret res[opt[Place], refusal.Error].ok{opt[Place].none{}}; }
+    val p: Place = e.places.data[0];
+    if (!p.sized || p.size != size) { ret res[opt[Place], refusal.Error].ok{opt[Place].none{}}; }
+    ret res[opt[Place], refusal.Error].ok{opt[Place].some{p}};
+}
