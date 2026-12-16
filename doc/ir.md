@@ -203,7 +203,7 @@ The kind records who writes an opcode, and is not a rule the verifier holds. A f
 | rotates | `rotl`, `rotr` | lowered, by the algebraic pass from shifts (`mirl.opt.algebraic`) |
 | integer comparisons | `eq`, `ne`, `lt.s`, `le.s`, `lt.u`, `le.u` | source |
 | bit counting | `popcnt`, `clz`, `ctz`, `bswap` | source |
-| overflow flags | `add.ov.s`, `add.ov.u`, `sub.ov.s`, `sub.ov.u`, `mul.ov.s`, `mul.ov.u` | both: `add.ov.u` and `sub.ov.u` are lowered, the carries of wide arithmetic (`mirl.legal.wide.words`), and all six are evaluated by a front end's constant folding through their rows |
+| overflow flags | `add.ov.s`, `add.ov.u`, `sub.ov.s`, `sub.ov.u`, `mul.ov.s`, `mul.ov.u` | both: `add.ov.u` and `sub.ov.u` are lowered, the carries of wide arithmetic (`mirl.legal.wide.words`) and of a sum compared against its operand (`mirl.opt.overflow`), and all six are evaluated by a front end's constant folding through their rows |
 | wide multiply and divide | `mul.high.u`, `mul.high.s`, `mul.high.su`, `div.wide.u` | lowered (`mirl.legal.multiply`, `mirl.opt.reduce`, `mirl.legal.helper`) |
 | widening vector forms | `ext.sum.u`, `ext.sum.s`, `mul.ext.u`, `mul.ext.s` | lowered (`mirl.legal.vector`, `mirl.opt.vectorise`) |
 | float arithmetic | `fadd`, `fsub`, `fmul`, `fdiv`, `frem`, `fneg` | source |
