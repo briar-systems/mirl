@@ -8,9 +8,17 @@
 # `||` pass one. the arms are entered from the branch alone and take no parameters, so every
 # value they read is defined above the branch, and the emptied arms are erased.
 #
-# the rule by which a branch is left alone: an arm holds an instruction that writes or reads memory, may trap, has
-# an effect of any kind its row states, is volatile or kept, or is no operation the row states may run where
-# its result is not needed (`speculatable`), so a side effect or a fault on one arm never runs on the other path. an
+# a pair of loads, one in each arm, becomes one load of the address selected on the condition (`chosen`), as
+# `n = bit ? node.right : node.left` loads once: the loads are plain and alike, and their addresses are one or lie
+# within one object at one base, each a member of one aggregate or an element at a constant index below its array's
+# count, so both are valid to form on either path. each path loads once, from the address it loaded from before, so no
+# load runs that the program did not make and a fault stays the fault it was. an arm holding a load whose other arm
+# holds none stays, as converting it would load on a path that did not. the select is of pointers, which a target of
+# logical addressing does not form, so there a pair converts only where its address is one value.
+#
+# the rule by which a branch is left alone: an arm holds an instruction, other than such a load, that writes or reads
+# memory, may trap, has an effect of any kind its row states, is volatile or kept, or is no operation the row states
+# may run where its result is not needed (`speculatable`), so a side effect or a fault on one arm never runs on the other path. an
 # arm of more than ARM instructions, not counting one whose results nothing reads, which dead code removal takes, one entered from elsewhere or taking parameters, two arms that join different
 # blocks, and a join parameter whose two arguments differ and are no scalar integer, float or pointer leave it too.
 # a secret is moved and selected as any other value: the pass skips every function that requires constant time, the
@@ -58,6 +66,7 @@ use std.collections.slice.Slice;
 use mirl.build.builder;
 use mirl.ir.block.BlockData;
 use mirl.ir.body;
+use mirl.ir.body.Records;
 use mirl.ir.function.Body;
 use mirl.ir.id.Block;
 use mirl.ir.id.Instruction;
@@ -70,14 +79,19 @@ use mirl.ir.instruction.Request;
 use mirl.ir.metadata;
 use mirl.ir.metadata.Metadata;
 use mirl.ir.module;
+use mirl.ir.module.Module;
+use mirl.ir.opcode.row;
 use mirl.ir.opcode.row.Immediate;
 use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.rule.Subject;
 use mirl.ir.opcode.table;
 use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
 use mirl.ir.value.Declaration;
 use mirl.ir.value.Def;
 use mirl.opt.cse;
 use mirl.opt.truth;
+use mirl.pass.analysis.read;
 use mirl.pass.cache;
 use mirl.pass.record.Context;
 use mirl.pass.record.Kind;
@@ -103,12 +117,14 @@ val ARM: usize = 4;
 # join:  the block it joins
 # edge:  the instruction whose edge enters the join: the arm's `br`, or the branch itself
 # index: that edge's place among the instruction's edges
+# load:  the one load the arm makes, NO_INSTRUCTION where it makes none
 rec Arm {
     block: Block;
     own:   bool;
     join:  Block;
     edge:  Instruction;
     index: usize;
+    load:  Instruction;
 }
 
 fun refused[T](e: allocator.Error) res[T, refusal.Error] {
@@ -140,25 +156,131 @@ fun idle(b: *Body, i: Instruction) bool {
     ret true;
 }
 
+# whether an instruction is a plain load an arm may hold, one per arm, where the other arm holds its pair (`chosen`):
+# neither volatile nor kept, and stating no frame extent, which a selected address no longer forms from its slot
+fun plain_load(d: *InstructionData) bool {
+    if (d.opcode != table.LOAD || d.operands.len != 1 || d.results.len != 1) { ret false; }
+    ret !d.metadata.flags.volatile && !d.metadata.flags.kept && !metadata.states_extent(?d.metadata);
+}
+
+# the object an address lies within by its own form
+# ---
+# base: the address of the object
+# type: the object's type, which the address lies inside
+rec Within {
+    base: Value;
+    type: Type;
+}
+
+# the object address `v` lies within, none where its form places it in none: a member address lies inside the
+# aggregate it names at its base, and an element address inside the array it names where its index is a constant
+# below the count. any other form, an offset among them, places it in no object, as the object's size is not known
+fun within(m: *Module, b: *Body, v: Value) opt[Within] {
+    val opt_made: opt[*InstructionData] = read.made(b, v);
+    if (sel opt_made.none) { ret opt[Within].none{}; }
+    val d:       *InstructionData = opt_made.some;
+    val opt_row: opt[*Row]        = table.at(d.opcode);
+    if (sel opt_row.none) { ret opt[Within].none{}; }
+    val r:        *Row     = opt_row.some;
+    val opt_base: opt[u32] = row.base(r);
+    if (sel opt_base.none)                      { ret opt[Within].none{}; }
+    if (opt_base.some::usize >= d.operands.len) { ret opt[Within].none{}; }
+    val base: Value = d.operands.data[opt_base.some];
+    if (sel r.forms.member) {
+        val opt_type: opt[Type] = subject(b, d, r.forms.member.of);
+        if (sel opt_type.none) { ret opt[Within].none{}; }
+        ret opt[Within].some{Within{base: base, type: opt_type.some}};
+    }
+    if (sel r.forms.index) {
+        val opt_type: opt[Type] = subject(b, d, r.forms.index.of);
+        if (sel opt_type.none)                              { ret opt[Within].none{}; }
+        if (r.forms.index.operand::usize >= d.operands.len) { ret opt[Within].none{}; }
+        val opt_index: opt[i64] = emit.signed_in(m, b, d.operands.data[r.forms.index.operand]);
+        if (sel opt_index.none) { ret opt[Within].none{}; }
+        if (opt_index.some < 0) { ret opt[Within].none{}; }
+        val res_count: res[u64, type_table.Error] = type_table.count(?m.types, opt_type.some);
+        if (sel res_count.err)                   { ret opt[Within].none{}; }
+        if (opt_index.some::u64 >= res_count.ok) { ret opt[Within].none{}; }
+        ret opt[Within].some{Within{base: base, type: opt_type.some}};
+    }
+    ret opt[Within].none{};
+}
+
+# the type a subject of a row names in an instruction, none where it holds none
+fun subject(b: *Body, d: *InstructionData, at: Subject) opt[Type] {
+    if (sel at.operand) {
+        if (at.operand::usize < d.operands.len) { ret opt[Type].some{b.values.data[d.operands.data[at.operand]].type}; }
+    }
+    if (sel at.immediate) {
+        if (at.immediate::usize < d.immediates.len) {
+            val imm: Immediate = d.immediates.data[at.immediate];
+            if (sel imm.ty) { ret opt[Type].some{imm.ty}; }
+        }
+    }
+    ret opt[Type].none{};
+}
+
+# whether the loads `x` and `y` the two arms of a branch on `c` make may become one load of an address selected on
+# `c`: they load alike, with the same immediates and the same records but where they stand, and their addresses are one
+# or lie within one object at one base (`within`), so each is valid to form on either path. each path still loads once,
+# from the address it loaded from, so no load runs that the program did not make. the select is of pointers, which
+# only physical addressing forms, and is as secret as its operands, which no public load reads through
+fun chosen(s: *Site, physical: bool, c: Value, x: Instruction, y: Instruction) bool {
+    val b:  *Body            = s.b;
+    val dx: *InstructionData = ?b.instructions.data[x];
+    val dy: *InstructionData = ?b.instructions.data[y];
+    if (!plain_load(dx) || !plain_load(dy) || dx.immediates.len != dy.immediates.len) { ret false; }
+    var n: usize = 0;
+    for (n < dx.immediates.len) {
+        if (!cse.same_immediate(dx.immediates.data[n], dy.immediates.data[n])) { ret false; }
+        n = n + 1;
+    }
+    var placed: Metadata = dy.metadata;
+    placed.location = dx.metadata.location;
+    placed.site     = dx.metadata.site;
+    if (!metadata.same(dx.metadata, placed)) { ret false; }
+    val ax: Value = dx.operands.data[0];
+    val ay: Value = dy.operands.data[0];
+    if (ax == ay)                                                                                     { ret true; }
+    if (!physical || b.values.data[c].secret || b.values.data[ax].secret || b.values.data[ay].secret) { ret false; }
+    val opt_x: opt[Within] = within(s.m, b, ax);
+    if (sel opt_x.none) { ret false; }
+    val opt_y: opt[Within] = within(s.m, b, ay);
+    if (sel opt_y.none) { ret false; }
+    ret opt_x.some.base == opt_y.some.base && type_table.same(opt_x.some.type, opt_y.some.type);
+}
+
+# whether the arguments `x` and `y` are the results of the arms' loads `then` and `other`, which become one
+fun loaded(b: *Body, x: Value, y: Value, then: Instruction, other: Instruction) bool {
+    if (then == NO_INSTRUCTION) { ret false; }
+    ret b.instructions.data[then].results.data[0] == x && b.instructions.data[other].results.data[0] == y;
+}
+
 # side `side` of the branch `branch` in block `from`, none where its block is no arm the pass takes
 fun arm_of(b: *Body, branch: Instruction, side: usize) opt[Arm] {
     val d:  *InstructionData = ?b.instructions.data[branch];
     val to: Block            = d.edges.data[side].block;
     val bd: *BlockData       = ?b.blocks.data[to];
     if (bd.predecessors.len != 1 || bd.parameters.len != 0 || to == 0) {
-        ret opt[Arm].some{Arm{block: to, own: false, join: to, edge: branch, index: side}};
+        ret opt[Arm].some{Arm{block: to, own: false, join: to, edge: branch, index: side, load: NO_INSTRUCTION}};
     }
     var count: usize       = 0;
+    var load:  Instruction = NO_INSTRUCTION;
     var i:     Instruction = bd.first;
     for (i != bd.last) {
-        if (!movable(?b.instructions.data[i])) { ret opt[Arm].none{}; }
-        if (!idle(b, i))                       { count = count + 1; }
-        if (count > ARM)                       { ret opt[Arm].none{}; }
-        i = b.instructions.data[i].next;
+        val d: *InstructionData = ?b.instructions.data[i];
+        if (!movable(d)) {
+            if (load != NO_INSTRUCTION || !plain_load(d)) { ret opt[Arm].none{}; }
+            load  = i;
+            count = count + 1;
+        }
+        or (!idle(b, i)) { count = count + 1; }
+        if (count > ARM) { ret opt[Arm].none{}; }
+        i = d.next;
     }
     val end: *InstructionData = ?b.instructions.data[bd.last];
     if (end.opcode != table.BR || end.edges.len != 1) { ret opt[Arm].none{}; }
-    ret opt[Arm].some{Arm{block: to, own: true, join: end.edges.data[0].block, edge: bd.last, index: 0}};
+    ret opt[Arm].some{Arm{block: to, own: true, join: end.edges.data[0].block, edge: bd.last, index: 0, load: load}};
 }
 
 # the arguments the side `x` passes its join
@@ -169,15 +291,15 @@ fun passed(b: *Body, x: Arm) Slice[Value] {
 
 # whether each pair of arguments the two sides pass block `join` may meet in a select on `c`: a scalar integer, float
 # or pointer, and one the join takes as secret where `c` is, as such a select gives a secret and no edge passes one to
-# a public parameter
-fun joinable(s: *Site, join: Block, c: Value, then: Slice[Value], other: Slice[Value]) res[bool, refusal.Error] {
+# a public parameter. the results of the arms' two loads `loads` pass as one, which they become
+fun joinable(s: *Site, join: Block, c: Value, then: Slice[Value], other: Slice[Value], loads: [2]Instruction) res[bool, refusal.Error] {
     val b: *Body = s.b;
     if (then.size != other.size) { ret res[bool, refusal.Error].ok{false}; }
     var n: usize = 0;
     for (n < then.size) {
         val x: Value = then.data[n];
         val y: Value = other.data[n];
-        if (x != y) {
+        if (x != y && !loaded(b, x, y, loads[0], loads[1])) {
             val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?s.m.types, b.values.data[x].type);
             if (sel res_shape.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.types{res_shape.err}}}; }
             val shape: type_table.Shape = res_shape.ok;
@@ -189,12 +311,12 @@ fun joinable(s: *Site, join: Block, c: Value, then: Slice[Value], other: Slice[V
     ret res[bool, refusal.Error].ok{true};
 }
 
-# move an arm's instructions ahead of the branch
-fun hoist(s: *Site, x: Arm, branch: Instruction) err[refusal.Error] {
+# move an arm's instructions ahead of the branch, up to the instruction `stop`
+fun hoist(s: *Site, x: Arm, branch: Instruction, stop: Instruction) err[refusal.Error] {
     if (!x.own) { ret err[refusal.Error].ok{}; }
     val b: *Body       = s.b;
     var i: Instruction = b.blocks.data[x.block].first;
-    for (i != b.blocks.data[x.block].last) {
+    for (i != b.blocks.data[x.block].last && i != stop) {
         val next:      Instruction        = b.instructions.data[i].next;
         val err_moved: err[refusal.Error] = edit(body.relocate(s.m, s.f, i, branch));
         if (sel err_moved.err) { ret err_moved; }
@@ -359,17 +481,18 @@ fun sink(s: *Site, k: Block) res[bool, refusal.Error] {
 }
 
 # sink the stores the arms of the branch block `k` ends in share into their join, then convert the branch where its arms
-# allow, answering whether either changed it
-fun convert(s: *Site, k: Block) res[bool, refusal.Error] {
+# allow, answering whether either changed it. `physical`: the target's addressing is physical, so a select may choose
+# between addresses
+fun convert(s: *Site, physical: bool, k: Block) res[bool, refusal.Error] {
     val res_sunk: res[bool, refusal.Error] = sink(s, k);
     if (sel res_sunk.err) { ret res_sunk; }
-    val res_selected: res[bool, refusal.Error] = selected(s, k);
+    val res_selected: res[bool, refusal.Error] = selected(s, physical, k);
     if (sel res_selected.err) { ret res_selected; }
     ret res[bool, refusal.Error].ok{res_sunk.ok || res_selected.ok};
 }
 
 # convert the branch block `k` ends in where its arms allow, answering whether it did
-fun selected(s: *Site, k: Block) res[bool, refusal.Error] {
+fun selected(s: *Site, physical: bool, k: Block) res[bool, refusal.Error] {
     val b:      *Body       = s.b;
     val branch: Instruction = b.blocks.data[k].last;
     if (branch == NO_INSTRUCTION) { ret res[bool, refusal.Error].ok{false}; }
@@ -387,9 +510,18 @@ fun selected(s: *Site, k: Block) res[bool, refusal.Error] {
     if (!then.own && !other.own)                                                                            { ret res[bool, refusal.Error].ok{false}; }
     if (then.join != other.join)                                                                            { ret res[bool, refusal.Error].ok{false}; }
     if (then.join == k || (then.own && then.join == then.block) || (other.own && then.join == other.block)) { ret res[bool, refusal.Error].ok{false}; }
-    val res_joinable: res[bool, refusal.Error] = joinable(s, then.join, c, passed(b, then), passed(b, other));
+    val loads: [2]Instruction = [2]Instruction{then.load, other.load};
+    if (then.load != NO_INSTRUCTION || other.load != NO_INSTRUCTION) {
+        if (then.load == NO_INSTRUCTION || other.load == NO_INSTRUCTION) { ret res[bool, refusal.Error].ok{false}; }
+        if (!chosen(s, physical, c, then.load, other.load))              { ret res[bool, refusal.Error].ok{false}; }
+    }
+    val res_joinable: res[bool, refusal.Error] = joinable(s, then.join, c, passed(b, then), passed(b, other), loads);
     if (sel res_joinable.err) { ret res_joinable; }
     if (!res_joinable.ok)     { ret res[bool, refusal.Error].ok{false}; }
+    if (then.load != NO_INSTRUCTION) {
+        val err_merged: err[refusal.Error] = merge(s, branch, c, then, other);
+        if (sel err_merged.err) { ret res[bool, refusal.Error].err{err_merged.err}; }
+    }
 
     # the arguments are read before the arms' branches go
     val join:      Block                        = then.join;
@@ -397,9 +529,9 @@ fun selected(s: *Site, k: Block) res[bool, refusal.Error] {
     val from_else: Slice[Value]                 = passed(b, other);
     val res_args:  res[*Value, allocator.Error] = allocator.zallocate[Value](s.scratch, from_then.size + 1);
     if (sel res_args.err) { ret refused[bool](res_args.err); }
-    val err_then: err[refusal.Error] = hoist(s, then, branch);
+    val err_then: err[refusal.Error] = hoist(s, then, branch, NO_INSTRUCTION);
     if (sel err_then.err) { ret res[bool, refusal.Error].err{err_then.err}; }
-    val err_else: err[refusal.Error] = hoist(s, other, branch);
+    val err_else: err[refusal.Error] = hoist(s, other, branch, NO_INSTRUCTION);
     if (sel err_else.err) { ret res[bool, refusal.Error].err{err_else.err}; }
     emit.begin(s, branch);
     var n: usize = 0;
@@ -437,6 +569,42 @@ fun selected(s: *Site, k: Block) res[bool, refusal.Error] {
     ret res[bool, refusal.Error].ok{true};
 }
 
+# make the arms' two loads one load ahead of the branch `branch` on `c`, of the address each loaded from selected on
+# `c`: what each arm computes before its load moves ahead first, then the select and the then arm's load, which reads
+# it and takes the other's uses, while the other goes. the merged load stands on no proof (`Metadata.proved`), as a
+# merged access does
+fun merge(s: *Site, branch: Instruction, c: Value, then: Arm, other: Arm) err[refusal.Error] {
+    val b:        *Body              = s.b;
+    val err_then: err[refusal.Error] = hoist(s, then, branch, then.load);
+    if (sel err_then.err) { ret err_then; }
+    val err_else: err[refusal.Error] = hoist(s, other, branch, other.load);
+    if (sel err_else.err) { ret err_else; }
+    val ax:      Value = b.instructions.data[then.load].operands.data[0];
+    val ay:      Value = b.instructions.data[other.load].operands.data[0];
+    var address: Value = ax;
+    if (ax != ay) {
+        emit.begin(s, branch);
+        address = emit.ternary(s, table.SELECT, c, ax, ay);
+        val err_built: err[refusal.Error] = emit.done(s);
+        if (sel err_built.err) { ret err_built; }
+    }
+    val err_moved: err[refusal.Error] = edit(body.relocate(s.m, s.f, then.load, branch));
+    if (sel err_moved.err) { ret err_moved; }
+    if (address != ax) {
+        val err_read: err[refusal.Error] = edit(body.substitute(s.m, s.f, then.load, ax, address));
+        if (sel err_read.err) { ret err_read; }
+    }
+    var md: Metadata = b.instructions.data[then.load].metadata;
+    md.proved = 0;
+    val err_md: err[refusal.Error] = edit(body.set_metadata(s.m, s.f, then.load, md));
+    if (sel err_md.err) { ret err_md; }
+    val kept:         Value              = b.instructions.data[then.load].results.data[0];
+    val gone:         Value              = b.instructions.data[other.load].results.data[0];
+    val err_replaced: err[refusal.Error] = edit(body.replace(s.m, s.f, gone, kept, Records.follow{}));
+    if (sel err_replaced.err) { ret err_replaced; }
+    ret edit(body.erase(s.m, s.f, other.load));
+}
+
 # whether a jump passes a block one of that block's own parameters
 fun passes_own(b: *Body, jump: Instruction, k: Block) bool {
     val d: *InstructionData = ?b.instructions.data[jump];
@@ -467,11 +635,12 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     arena.allocator(?scratch, ?ar);
     var s: Site = emit.init(c.m, u.f, b, ?scratch);
     fin { emit.dnit(?s); }
-    var changed: bool  = false;
-    var k:       usize = 0;
+    val physical: bool  = sel c.t.caps.addressing.physical;
+    var changed:  bool  = false;
+    var k:        usize = 0;
     for (k < b.blocks.len) {
         if (!b.blocks.data[k].erased) {
-            val res_done: res[bool, refusal.Error] = ladder(?s, ?ar, k::u32);
+            val res_done: res[bool, refusal.Error] = ladder(?s, ?ar, physical, k::u32);
             if (sel res_done.err) { ret res_done; }
             if (res_done.ok)      { changed = true; }
         }
@@ -482,14 +651,14 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
 
 # convert block `k` and, while each conversion leaves a block the one arm its predecessor's branch waits on, that
 # predecessor, answering whether any converted
-fun ladder(s: *Site, ar: *arena.Arena, k: Block) res[bool, refusal.Error] {
+fun ladder(s: *Site, ar: *arena.Arena, physical: bool, k: Block) res[bool, refusal.Error] {
     val b:       *Body = s.b;
     var at:      Block = k;
     var changed: bool  = false;
     var here:    bool  = false;
     for (true) {
         arena.reset(ar);
-        val res_done: res[bool, refusal.Error] = convert(s, at);
+        val res_done: res[bool, refusal.Error] = convert(s, physical, at);
         if (sel res_done.err) { ret res_done; }
         if (res_done.ok) {
             changed = true;
