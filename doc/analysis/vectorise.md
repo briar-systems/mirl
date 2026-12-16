@@ -156,7 +156,7 @@ narrowest level's vector never enters a level, so it gives exactly what the loop
 
 A loop no form takes, an outer loop of a nest among them, may still spend most trips doing nothing but test and
 step: a search such as a naive substring search, whose trip compares the first byte and steps on where it differs.
-the pass draws a search from such a loop (`draw`) and takes the search as any loop. the loop must step a parameter
+the pass extracts a search from such a loop (`search.extract`) and takes the search as any loop. the loop must step a parameter
 by one from a constant start while its header tests that parameter plus a constant against a constant bound,
 below it, at most it or other than it (`reach_of`), the values it takes on its trips the span, below 2^63 and
 never wrapping the sum the test reads. a walk of one trip (`trace`) follows the edges it decides from the header,
@@ -186,16 +186,22 @@ copies of what it reads (the stepping parameter for the loop's, the value the lo
 every trip passes back itself), and steps on while the parameter lies below the span's end and some test takes its
 edge back, the conditions of more than one test combined by `and` and `not` into one exit, else leaves for the
 header at the parameter it reached, so the header runs that trip and every trip after as before. a chain whose first
-test reads no memory the trips step through is not drawn: its condition is arithmetic on the stepping parameter and
+test reads no memory the trips step through is not extracted: its condition is arithmetic on the stepping parameter and
 what is fixed (a triangular nest's inner bound against its start), which a vector computes no faster than the
 scalar steps, and its search covers no stream of loads for the lanes to read at once. what does not change from
 trip to trip is computed ahead of the search where it runs anywhere without effect (a load of a global's bytes
 `mirl.pass.analysis.memory.spans` takes), since the trips the search runs write nothing. the search runs between
 two trips of the loop that did anything, so it reads memory as each trip it skips read it, and the trips it skips
 are those the loop would have run doing nothing. the search's own span is the loop's, which its loads are checked
-over as any early exit's are (`Drawn`). where the pass does not take the search, it is taken
+over as any early exit's are (`Search`). where the pass does not take the search, it is taken
 back and the function left as it was (`mirl.ir.body.rewind`). a function that requires constant time is left
 alone.
+
+The driver (`visit`) gives each loop one attempt (`attempt`): the loop taken in a vector form, or else a search
+extracted from it, and reports the outcome (`Outcome`) once: a take withdraws the loop's remark, and anything but
+`kept` ends the sweep so the analyses are read again. The extraction owns the analyses its edits invalidate: it
+drops them before it takes the search and again when it rewinds one, and notes the rewound loop's header so no
+search is extracted from it again. The driver drops them once more at the end of a sweep that took a loop.
 
 Rules: 1 to 6 of design section 5 are not relied on. the pass makes a branch on the arrays' addresses and changes
 how long the code takes, so it declares `Time.guards` and decides in a function that requires constant time what
@@ -222,4 +228,4 @@ access statements, the frame's extents, the public ranges of slots and the calle
 Cost: per loop one look at its header and latch and their uses, one walk of the memory analysis per stream
 of distinct bases, and a constant number of instructions made per stream of a loop it takes. it reads the loops, the
 inductions and the memory analysis of the function, and reads them again once per sweep that joins blocks
-(`straighten`), per loop taken and per search drawn. a walk of a trip enters at most a fixed number of blocks.
+(`straighten`), per loop taken and per search extracted. a walk of a trip enters at most a fixed number of blocks.

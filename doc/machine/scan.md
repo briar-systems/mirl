@@ -1,0 +1,111 @@
+# The scan
+
+`mirl.machine.alloc.scan` is one round's linear scan over the live intervals of the round's virtual form. It reads the
+form, its liveness (`alloc.live`) and the allowed locations (`alloc.allowed`), and gives a `scan.Result`: a location
+for every virtual register, or the spills and the halves given a value of their own that the next round's form
+must change ([alloc.md](alloc.md), "Inside allocation"). `alloc.allocate` runs the rounds and stops at the first whose
+result is `settled`.
+
+The scan's parts are modules under it, each working on the records of `scan.model`:
+
+| module | what it holds |
+|---|---|
+| `scan` | `run`, the order of its steps, and the result and storage the allocator holds across rounds |
+| `scan.model` | the records: the result, the storage kept across rounds, the view of it one scan works through (`Scan`), the states of a bundle in the walk |
+| `scan.bundle` | the bundles: ties joined, bundles formed, clashing ties split, each bundle described |
+| `scan.sets` | the active and inactive sets and the heaps that move a bundle between them |
+| `scan.candidate` | what is asked of a candidate location: its classes, whether it is free or held, the constraints it stands against, the saves it opens |
+| `scan.prefer` | the locations a bundle prefers: its copies' hint, its preference group's locations and claims, the locations its group is better kept out of |
+| `scan.place` | the walk: each bundle placed, evicting, split or spilled |
+
+## Bundles
+
+virtual registers a tie joins are one bundle, given one location: a bundle
+is the union of its members' segments, its weight their weights summed and
+its density that weight over the positions it covers. a tie whose two
+halves meet, or a bundle whose members meet, cannot be one location, so
+the round gives the source half of each such tie a value of its own, or the
+destination half when the source is already one, and stops there. so do
+members pinned to different locations, whose pins each get a value of
+their own.
+
+## The walk
+
+the bundles are walked in start order, the bundle number breaking a tie.
+the active set holds the assigned bundles live at the current position and
+the inactive set those in a hole, each kept per location as an intrusive
+list, with a count per location of the active bundles whose location shares
+its storage, and two heaps, keyed by the end of each active bundle's current
+segment and the start of each inactive bundle's next, that move a bundle
+between them as the position passes. a location is free for a bundle when
+no active bundle holds storage it shares, no inactive bundle holding such
+storage meets the bundle, and no value of the location's own or of another
+virtual register's pin holds such storage over the bundle.
+
+## Groups of registers
+
+a value of a group of registers, as a risc-v vector group under m2, is one
+virtual register of the group's tuple class, whose location is one tuple
+sharing storage with each of its members, so interference and eviction see
+the whole group through the locations' sharing, and it is evicted, split,
+untied and given values of its own as any other, since its class's moves,
+spills and reloads carry it whole. a list's first member is the one value
+of several locations: a bundle's span is the most registers any member's
+list covers, and at a location it holds the registers of its class its span
+covers from there, as a list of two from register 8 holds registers 8 and 9.
+each of them is then busy, free and held as the bundle's own location is. a
+location fits a bundle only when every register of its span exists, is
+allowed and is of its classes. a bundle of a span past one is never
+evicted, split, untied or given a value of its own, since no copy, spill or
+reload carries a list, and a round that would do so is refused by type.
+
+## Constraints
+
+a location also conflicts with a bundle when an instruction of its members
+would not stand against its row's register constraints with the bundle
+there, every other operand at its bundle's location, at its pin while it
+has none, or not chosen yet. a bundle no location of its class stands at is
+refused, naming the instruction and its breach.
+
+## The choice of a location
+
+a pinned bundle may take only its pin. any other takes the free location
+its copies name, the location whose copies weigh most in all first, then
+the earliest copy, then the lowest location. failing that it takes the location of a bundle of its
+preference group the round has placed, the heaviest such bundle first, then
+the lowest location: bundles a chain of copies joins form one group, which
+is never one bundle, so its members interfere and spill apart, but each
+prefers where the others went, so a copy whose ends are not adjacent in the
+chain still has the same location at both. failing that it takes the lowest
+location the group claims that no other bundle claims over it, so a value
+copied on to a register through a chain of copies is made there. otherwise it takes the free
+location of its class with the lowest number that costs the frame no save: one sharing storage with no
+register the convention preserves, or only with ones the round has already
+placed a bundle in, and among those one no bundle not yet placed claims
+first: a bundle claims a register a copy of its members names, as a return's
+value or a call's argument, and one it meets taking that register first
+would leave its copy to stay. a free location some bundle of its preference group
+is held from, as a call clobbers every register it does not preserve over a
+member live across it, ranks below every other free location that costs
+nothing and below the first that saves a preserved register the group may
+share, since the member cannot follow it there and the copies between them
+would stay. a free location that would make the frame save one more
+preserved register is taken only when no free one costs nothing, the lowest
+such first, but never for a bundle that is one value made again, a frame
+address every write of which forms one slot and displacement or a constant
+every write of it gives (`remade`), not pinned and not yet carried in pieces: carried in pieces it is formed
+anew at each run of its reads and no register holds it between them, so
+no preserved register is saved and restored only to keep it, as across a
+call that clobbers every other register. such a bundle is split instead,
+and its copies' location is taken only on the same terms. with none free,
+the location whose conflicting bundles are
+the least dense at their densest is found among those it stands at, the
+lowest number breaking a tie, and those bundles are evicted when the
+current one is denser, or when
+it is made only of values of a half's own, which are never carried any
+other way. otherwise the current bundle is split: a pinned one's pins get
+values of their own, and any other is spilled, carried in pieces in the
+next round. a bundle that can be neither placed nor split refuses the
+function. an evicted or spilled bundle holds nothing for the rest of the
+round, and the round's assignment stands only when nothing was spilled or
+given a value of its own.

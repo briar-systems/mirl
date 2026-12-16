@@ -1,5 +1,9 @@
 # Field load versioning
 
+The pass is `mirl.opt.fields` (`FIELDS`), which versions each loop it takes. `mirl.opt.fields.shape` reads whether a
+loop is one it takes and what its accesses are, `mirl.opt.fields.guard` judges whether the test is worth it and forms
+the values the guard compares, and the pass module makes the guard and the copy and moves the loads the guard proved.
+
 loop versioning on the records a loop reads its pointers, bound and fields from: a loop that stores through a buffer
 it reaches through a record, or into a record, and reloads what the record holds on every trip, since a store might
 land in it, is entered on a test that the bytes its stores reach share none with the bytes it reads that way, and the

@@ -1,0 +1,377 @@
+# the reductions a loop the pair form takes carries, which a pass of its copies keeps as one chain per copy and combines
+# where the loop leaves (doc/analysis/unroll.md, the reduction ring)
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mirl.build.builder;
+use mirl.build.remap;
+use mirl.build.remap.Remap;
+use mirl.ir.body;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.function;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Request;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use mirl.ir.value.Declaration;
+use mirl.ir.value.Def;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use mirl.transform.reduction;
+use mirl.transform.region;
+
+# a reduction a counted loop carries, which a pass of its copies keeps as one chain per copy: a header parameter, no
+# stepping one, whose one reader in the loop is an operation combining it with one other value that regroups
+# (`mirl.transform.reduction.reduction_of`), the operation's result read in the loop by nothing but the branch back,
+# passing it in the parameter's place, and either read otherwise only by edges leaving the loop. copy j of a pass
+# combines into chain j, a parameter of every copy's header, the first copy's chain the parameter itself and every
+# other one starting at the operation's identity, so the chains of trips one after another run side by side, and an
+# edge leaving the pass loop passes the chains combined where it passed one
+# ---
+# index:  the parameter's position among the header's
+# op:     the operation
+# reduce: the reduction of its partial results (`mirl.transform.reduction.reduction_of`)
+pub rec Chain {
+    index:  u32;
+    op:     Instruction;
+    reduce: Opcode;
+}
+
+# whether instruction `i` of the loop reads `v` only as an argument of edges leaving the loop
+fun leaves_with(x: *region.Run, i: Instruction, v: Value) bool {
+    val d: *InstructionData = ?region.body_of(x).instructions.data[i];
+    var k: usize            = 0;
+    for (k < d.operands.len) {
+        if (d.operands.data[k] == v) { ret false; }
+        k = k + 1;
+    }
+    var e: usize = 0;
+    for (e < d.edges.len) {
+        val to: Block = d.edges.data[e].block;
+        var a:  usize = 0;
+        for (a < d.edges.data[e].arguments.len) {
+            if (d.edges.data[e].arguments.data[a] == v && to::usize < x.inside.len && x.inside.data[to]) { ret false; }
+            a = a + 1;
+        }
+        e = e + 1;
+    }
+    ret true;
+}
+
+# whether the latch's branch `t` passes `r` along each edge to the header at position `k` and nowhere else into the
+# loop
+fun passes_back(x: *region.Run, t: Instruction, head: Block, r: Value, k: usize) bool {
+    val d:    *InstructionData = ?region.body_of(x).instructions.data[t];
+    var back: bool             = false;
+    var e:    usize            = 0;
+    for (e < d.edges.len) {
+        val to: Block = d.edges.data[e].block;
+        var a:  usize = 0;
+        for (a < d.edges.data[e].arguments.len) {
+            val here: bool = d.edges.data[e].arguments.data[a] == r;
+            if (to == head && (a == k) != here)                                      { ret false; }
+            if (to != head && here && to::usize < x.inside.len && x.inside.data[to]) { ret false; }
+            a = a + 1;
+        }
+        if (to == head) { back = true; }
+        e = e + 1;
+    }
+    ret back;
+}
+
+# the chains a loop the pair form takes carries (`Chain`), each read after the loop
+# ---
+# x:   the run over the function, the loop marked
+# l:   the function's loops
+# ind: their inductions
+# n:   the loop, which has one latch
+# out: the list the chains go on
+# ret: ok, or the allocator's refusal
+pub fun chains_of(x: *region.Run, l: *Loops, ind: *Inductions, n: u32, out: *vector.Vector[Chain]) err[allocator.Error] {
+    val b:     *Body                 = region.body_of(x);
+    val head:  Block                 = loops.loop(l, n).header;
+    val t:     Instruction           = b.blocks.data[loops.latches(l, n).data[0]].last;
+    val steps: Slice[induction.Step] = induction.steps(ind, n);
+    var k:     usize                 = 0;
+    for (k < b.blocks.data[head].parameters.len) {
+        var stepping: bool  = false;
+        var j:        usize = 0;
+        for (j < steps.size) {
+            if (steps.data[j].index::usize == k) { stepping = true; }
+            j = j + 1;
+        }
+        val pv: Value = b.blocks.data[head].parameters.data[k];
+        var r:  Value = pv;
+        var e:  usize = 0;
+        for (e < b.instructions.data[t].edges.len) {
+            if (b.instructions.data[t].edges.data[e].block == head) { r = b.instructions.data[t].edges.data[e].arguments.data[k]; }
+            e = e + 1;
+        }
+        val def: Def         = b.values.data[r].def;
+        var op:  Instruction = NO_INSTRUCTION;
+        if (sel def.result) { op = def.result.instruction; }
+        if (!stepping && op != NO_INSTRUCTION && passes_back(x, t, head, r, k) && (region.escapes(x, pv) || region.escapes(x, r))) {
+            val d:      *InstructionData = ?b.instructions.data[op];
+            var reduce: Opcode           = 0;
+            var ok:     bool             = region.within(x, op) && d.results.len == 1 && d.operands.len == 2;
+            if (ok) { ok = (d.operands.data[0] == pv) != (d.operands.data[1] == pv); }
+            if (ok) {
+                val opt_reduce: opt[Opcode] = reduction.reduction_of(function.relaxations(?x.c.m.functions.data[x.f].data, x.c.floats), d.opcode);
+                if (sel opt_reduce.some) { reduce = opt_reduce.some; }
+                ok = sel opt_reduce.some;
+            }
+            var u: usize = 0;
+            for (ok && u < b.values.data[pv].uses.len) {
+                val i: Instruction = b.values.data[pv].uses.data[u].instruction;
+                if (region.within(x, i) && i != op && !leaves_with(x, i, pv)) { ok = false; }
+                u = u + 1;
+            }
+            u = 0;
+            for (ok && u < b.values.data[r].uses.len) {
+                val i: Instruction = b.values.data[r].uses.data[u].instruction;
+                if (region.within(x, i) && i != t && !leaves_with(x, i, r)) { ok = false; }
+                u = u + 1;
+            }
+            if (ok) {
+                val res_pushed: res[usize, allocator.Error] = vector.push[Chain](out, Chain{index: k::u32, op: op, reduce: reduce});
+                if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+            }
+        }
+        k = k + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# one chain of a pass loop as the copy that keeps the test holds it: the values of the chains at its header, the
+# parameter first, and its own result
+# ---
+# held:   the chains' values at the kept copy's header, `ways` of them, the first the loop's own parameter
+# result: the kept copy's result, which replaced its chain's value
+# own:    the chain the kept copy combines into
+pub rec Held {
+    held:   Slice[Value];
+    result: Value;
+    own:    usize;
+}
+
+# split each chain of a pass loop into one per copy (`Chain`): every copy's header takes a parameter per chain but the
+# first, copy j's operation reads chain j in place of the parameter, and its branch on passes chain j its result and
+# every other chain on as it found it. the first copy's header is entered from outside the pass loop with each new
+# chain at the identity
+# ---
+# x:      the run over the function
+# chains: the chains the loop carries
+# head:   the loop's header
+# latch:  its one latch
+# maps:   the map of each copy, `ways` of them, the copies already joined in a ring
+# ways:   the copies a pass runs
+# keep:   the copy that keeps the test
+# held:   the list each chain's values at the kept copy go on, one per chain
+# starts: the list the new chains' starts go on, `ways - 1` per chain, in the order the first copy's header takes them
+# ret:    ok, or why it was refused
+pub fun split_chains(x: *region.Run, chains: *vector.Vector[Chain], head: Block, latch: Block, maps: *Remap, ways: usize, keep: usize, held: *vector.Vector[Held], starts: *vector.Vector[Value]) err[refusal.Error] {
+    var site: Site = emit.init(x.c.m, x.f, region.body_of(x), x.scratch);
+    fin { emit.dnit(?site); }
+    var c: usize = 0;
+    for (c < chains.len) {
+        val ch:           Chain                     = chains.data[c];
+        var b:            *Body                     = region.body_of(x);
+        val pv:           Value                     = b.blocks.data[head].parameters.data[ch.index];
+        val r:            Value                     = b.instructions.data[ch.op].results.data[0];
+        val res_identity: res[Value, refusal.Error] = reduction.identity(?site, ch.reduce, b.values.data[pv].type);
+        if (sel res_identity.err) { ret err[refusal.Error].err{res_identity.err}; }
+        val decl: Declaration = Declaration{type: b.values.data[pv].type, secret: b.values.data[pv].secret};
+
+        # the chains at each copy's header, row j for copy j, each new one at the identity along every edge for now
+        val res_rows: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, ways * ways + 1);
+        val res_ends: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, ways + 1);
+        if (sel res_rows.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_rows.err}}; }
+        if (sel res_ends.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_ends.err}}; }
+        val rows: *Value = res_rows.ok;
+        var j:    usize  = 0;
+        for (j < ways) {
+            val opt_h: opt[Block] = remap.block(?maps[j], head);
+            val opt_p: opt[Value] = remap.value(?maps[j], pv);
+            val opt_n: opt[Value] = remap.value(?maps[j], r);
+            if (sel opt_h.none) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.block{head}}}; }
+            if (sel opt_p.none) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.value{pv}}}; }
+            if (sel opt_n.none) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.value{r}}}; }
+            rows[j * ways] = opt_p.some;
+            res_ends.ok[j] = opt_n.some;
+            var i: usize = 1;
+            for (i < ways) {
+                b = region.body_of(x);
+                val preds:  usize                        = b.blocks.data[opt_h.some].predecessors.len;
+                val res_in: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, preds + 1);
+                if (sel res_in.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_in.err}}; }
+                var q: usize = 0;
+                for (q < preds) {
+                    res_in.ok[q] = res_identity.ok;
+                    q            = q + 1;
+                }
+                val res_q: res[Value, module.Error] = body.add_parameter(x.c.m, x.f, opt_h.some, decl, Slice[Value]{data: res_in.ok, size: preds});
+                if (sel res_q.err) { ret err[refusal.Error].err{refusal.Error.ir{res_q.err}}; }
+                rows[j * ways + i] = res_q.ok;
+                if (j == 0) {
+                    val res_start: res[usize, allocator.Error] = vector.push[Value](starts, res_identity.ok);
+                    if (sel res_start.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_start.err}}; }
+                }
+                i = i + 1;
+            }
+            j = j + 1;
+        }
+
+        # copy j's operation reads chain j, and its branch on passes chain j its result and every other chain on
+        j = 0;
+        for (j < ways) {
+            if (j != 0) {
+                val def: Def = region.body_of(x).values.data[res_ends.ok[j]].def;
+                if (!(sel def.result)) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.value{res_ends.ok[j]}}}; }
+                val err_read: err[refusal.Error] = edit(body.substitute(x.c.m, x.f, def.result.instruction, rows[j * ways], rows[j * ways + j]));
+                if (sel err_read.err) { ret err_read; }
+            }
+            val opt_l:    opt[Block] = remap.block(?maps[j], latch);
+            val opt_next: opt[Block] = remap.block(?maps[(j + 1) % ways], head);
+            if (sel opt_l.none)    { ret err[refusal.Error].err{refusal.Error.ir{module.Error.block{latch}}}; }
+            if (sel opt_next.none) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.block{head}}}; }
+            val t: Instruction = region.body_of(x).blocks.data[opt_l.some].last;
+            var e: usize       = 0;
+            for (e < region.body_of(x).instructions.data[t].edges.len) {
+                b = region.body_of(x);
+                if (b.instructions.data[t].edges.data[e].block == opt_next.some) {
+                    val count:    usize                        = b.instructions.data[t].edges.data[e].arguments.len;
+                    val res_args: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, count + 1);
+                    if (sel res_args.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_args.err}}; }
+                    var a: usize = 0;
+                    for (a < count) {
+                        res_args.ok[a] = b.instructions.data[t].edges.data[e].arguments.data[a];
+                        a              = a + 1;
+                    }
+                    # the chains this one adds are the last `ways - 1` parameters of the next header
+                    val base: usize = count - (ways - 1);
+                    var i:    usize = 0;
+                    for (i < ways) {
+                        var passed: Value = rows[j * ways + i];
+                        if (i == j) { passed = res_ends.ok[j]; }
+                        if (i == 0) { res_args.ok[ch.index] = passed; }
+                        or          { res_args.ok[base + i - 1] = passed; }
+                        i = i + 1;
+                    }
+                    val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, t, e::u32, opt_next.some, Slice[Value]{data: res_args.ok, size: count}));
+                    if (sel err_moved.err) { ret err_moved; }
+                }
+                e = e + 1;
+            }
+            j = j + 1;
+        }
+        val res_held: res[usize, allocator.Error] = vector.push[Held](held, Held{held: Slice[Value]{data: ?rows[keep * ways], size: ways}, result: res_ends.ok[keep], own: keep});
+        if (sel res_held.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_held.err}}; }
+        c = c + 1;
+    }
+    ret emit.done(?site);
+}
+
+# the chains of `h` combined where the kept copy's edge leaving the loop passes `v`: its chains as its header holds
+# them where `v` is the loop's own parameter there, and with its own result in place of the chain it combines into
+# where `v` is that result, false where `v` is neither
+fun combined(st: *Site, reduce: Opcode, h: *Held, v: Value, into: *Value) bool {
+    val whole: bool = v == h.held.data[0];
+    if (!whole && v != h.result) { ret false; }
+    var at: Value = 0;
+    var i:  usize = 0;
+    for (i < h.held.size) {
+        var each: Value = h.held.data[i];
+        if (!whole && i == h.own) { each = h.result; }
+        if (i == 0)               { at = each; }
+        or                        { at = reduction.combine(st, reduce, at, each); }
+        i = i + 1;
+    }
+    @into = at;
+    ret true;
+}
+
+# move each edge leaving the pass loop from the kept copy that passes a value of a chain through a block of its own
+# that combines the chains and passes the whole reduction on (`combined`)
+# ---
+# x:      the run over the function, the loop and its copies marked
+# chains: the chains the loop carries
+# held:   each chain as the kept copy holds it, from `split_chains`
+# kept:   the map of the copy that keeps the test
+# blocks: the loop's blocks
+# ret:    ok, or why it was refused
+pub fun combine_chains(x: *region.Run, chains: *vector.Vector[Chain], held: *vector.Vector[Held], kept: *Remap, blocks: Slice[u32]) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < blocks.size) {
+        val opt_copy: opt[Block] = remap.block(kept, blocks.data[k]);
+        if (sel opt_copy.none) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.block{blocks.data[k]}}}; }
+        val t: Instruction = region.body_of(x).blocks.data[opt_copy.some].last;
+        var e: usize       = 0;
+        for (e < region.body_of(x).instructions.data[t].edges.len) {
+            val b:     *Body = region.body_of(x);
+            val to:    Block = b.instructions.data[t].edges.data[e].block;
+            val count: usize = b.instructions.data[t].edges.data[e].arguments.len;
+            var hits:  bool  = false;
+            var a:     usize = 0;
+            for (a < count) {
+                val v: Value = b.instructions.data[t].edges.data[e].arguments.data[a];
+                var c: usize = 0;
+                for (c < held.len) {
+                    if (v == held.data[c].held.data[0] || v == held.data[c].result) { hits = true; }
+                    c = c + 1;
+                }
+                a = a + 1;
+            }
+            if (hits && !(to::usize < x.inside.len && x.inside.data[to])) {
+                val res_args: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, count + 1);
+                if (sel res_args.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_args.err}}; }
+                var st: Site = emit.init(x.c.m, x.f, b, x.scratch);
+                fin { emit.dnit(?st); }
+                val z: Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+                builder.at_end(?st.bld, z);
+                a = 0;
+                for (a < count) {
+                    val v: Value = region.body_of(x).instructions.data[t].edges.data[e].arguments.data[a];
+                    res_args.ok[a] = v;
+                    var c: usize = 0;
+                    for (c < held.len) {
+                        var whole: Value = v;
+                        if (combined(?st, chains.data[c].reduce, ?held.data[c], v, ?whole)) { res_args.ok[a] = whole; }
+                        c = c + 1;
+                    }
+                    a = a + 1;
+                }
+                var targets: [1]Branch = [1]Branch{Branch{block: to, arguments: Slice[Value]{data: res_args.ok, size: count}}};
+                builder.emit(?st.bld, Request{opcode: table.BR, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?targets[0], size: 1}});
+                val err_built: err[refusal.Error] = emit.done(?st);
+                if (sel err_built.err) { ret err_built; }
+                val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, t, e::u32, z, Slice[Value]{data: nil, size: 0}));
+                if (sel err_moved.err) { ret err_moved; }
+            }
+            e = e + 1;
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}

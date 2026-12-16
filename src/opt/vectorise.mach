@@ -1,4 +1,7 @@
-# vectorisation pass and loop traversal
+# loop vectorisation, the pass `VECTORISE`: `visit` sweeps a function's loops, and each loop gets one attempt
+# (`attempt`): the loop taken in a vector form (`mirl.opt.vectorise.loop.take`), or else a search extracted from it
+# and taken (`mirl.opt.vectorise.search.extract`), and its outcome is reported once. the forms, their plans and the
+# code they generate sit in the modules under `mirl.opt.vectorise`, and the design is in doc/analysis/vectorise.md
 
 use mirl.ir.body;
 use mirl.ir.cfg.loops;
@@ -12,11 +15,11 @@ use mirl.ir.opcode.table;
 use mirl.opt.vectorise.base.body_of;
 use mirl.opt.vectorise.choose.remark_of;
 use mirl.opt.vectorise.loop.take;
-use mirl.opt.vectorise.model.Drawing;
-use mirl.opt.vectorise.model.Drawn;
 use mirl.opt.vectorise.model.Frame;
+use mirl.opt.vectorise.model.Outcome;
 use mirl.opt.vectorise.model.Run;
-use mirl.opt.vectorise.search.draw;
+use mirl.opt.vectorise.model.Search;
+use mirl.opt.vectorise.search.extract;
 use mirl.opt.vectorise.shape.frame_of;
 use mirl.pass.analysis;
 use mirl.pass.analysis.induction.Inductions;
@@ -58,6 +61,165 @@ pub val VECTORISE: Pass = Pass{name: "vectorise", kind: Kind.optimise{}, scope: 
 # whether a target's addresses are numbers, so an element address is a byte offset from its base
 fun physical(g: *Ground) bool {
     ret sel g.t.caps.addressing.physical;
+}
+
+# take every loop of one function a form applies to, one attempt per loop (`attempt`), its outcome reported once. a
+# loop taken changes the graph, so the loops and inductions are read again before the next
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:      *Context      = u.context;
+    val stated: *FunctionData = ?c.m.functions.data[u.f].data;
+    if (sel stated.vectorising.never) { ret res[bool, refusal.Error].ok{false}; }
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+    val res_nans: res[Slice[Nans], refusal.Error] = number.rules(c, c.m.a);
+    if (sel res_nans.err) { ret res[bool, refusal.Error].err{res_nans.err}; }
+    fin { number.rules_free(c.m.a, res_nans.ok); }
+    var refused: vector.Vector[Block] = vector.init[Block](c.m.a);
+    fin { vector.dnit[Block](?refused); }
+    var taken: vector.Vector[Block] = vector.init[Block](c.m.a);
+    fin { vector.dnit[Block](?taken); }
+    val made:    usize = c.m.functions.data[u.f].body.blocks.len;
+    var changed: bool  = false;
+    var more:    bool  = true;
+    for (more) {
+        more = false;
+        arena.reset(?ar);
+        val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+        if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
+        var lp:            *Loops                          = res_loops_of.ok;
+        val res_ind_first: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
+        if (sel res_ind_first.err) { ret res[bool, refusal.Error].err{res_ind_first.err}; }
+
+        # the loops a form may take are straightened first, and the loops read again where any was
+        var y:          Run                      = Run{c: c, f: u.f, l: lp, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), mem: nil, a: ?scratch, nans: res_nans.ok, search: opt[Search].none{}};
+        val res_joined: res[bool, refusal.Error] = straighten_loops(?y, res_ind_first.ok);
+        if (sel res_joined.err) { ret res_joined; }
+        if (res_joined.ok) {
+            changed = true;
+            val err_forgot: err[allocator.Error] = cache.forget(c.cache, u.f);
+            if (sel err_forgot.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_forgot.err}}; }
+            val res_again: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+            if (sel res_again.err) { ret res[bool, refusal.Error].err{res_again.err}; }
+            lp = res_again.ok;
+        }
+
+        val res_inductions_of: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
+        if (sel res_inductions_of.err) { ret res[bool, refusal.Error].err{res_inductions_of.err}; }
+        val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(c.cache, u.f);
+        if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
+        var x: Run = Run{c: c, f: u.f, l: lp, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), mem: res_memory_of.ok, a: ?scratch, nans: res_nans.ok, search: opt[Search].none{}};
+        var n: u32 = 0;
+        for (!more && n < loops.count(x.l)) {
+            val head:         Block              = loops.loop(x.l, n).header;
+            val ends:         Instruction        = body_of(?x).blocks.data[head].last;
+            val err_remarked: err[refusal.Error] = remark_scalar(?x, res_inductions_of.ok, n, ?taken, made);
+            if (sel err_remarked.err) { ret res[bool, refusal.Error].err{err_remarked.err}; }
+            val res_attempted: res[Outcome, refusal.Error] = attempt(?x, res_inductions_of.ok, n, ?refused);
+            if (sel res_attempted.err) { ret res[bool, refusal.Error].err{res_attempted.err}; }
+            if (sel res_attempted.ok.taken) {
+                changed = true;
+                did(c, u.f, 1);
+                val err_reported: err[refusal.Error] = report_taken(?x, head, ends, ?taken);
+                if (sel err_reported.err) { ret res[bool, refusal.Error].err{err_reported.err}; }
+            }
+            # a take changed the graph and an undone search dropped the analyses the run read, so either way the
+            # sweep ends and they are read again
+            if (!(sel res_attempted.ok.kept)) { more = true; }
+            n = n + 1;
+        }
+
+        # the loop taken is entered from more than one place now, so it is no longer counted and is not taken again
+        if (more) {
+            val err_forgot: err[allocator.Error] = cache.forget(c.cache, u.f);
+            if (sel err_forgot.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_forgot.err}}; }
+        }
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
+
+# one attempt on a loop: the loop taken as it stands, or else a search extracted from it and taken
+# ---
+# x:       the pass's run over the function
+# ind:     the function's inductions
+# n:       the loop
+# refused: the headers of loops a search was extracted from and rewound, which `extract` leaves alone and adds to
+# ret:     what the attempt did, or why it was refused
+fun attempt(x: *Run, ind: *Inductions, n: u32, refused: *vector.Vector[Block]) res[Outcome, refusal.Error] {
+    val res_taken: res[bool, refusal.Error] = take(x, ind, n);
+    if (sel res_taken.err) { ret res[Outcome, refusal.Error].err{res_taken.err}; }
+    if (res_taken.ok)      { ret res[Outcome, refusal.Error].ok{Outcome.taken{}}; }
+    ret extract(x, ind, n, refused);
+}
+
+# report that the loop headed by `head`, which ended in `ends` before it was taken, was taken: its remark is
+# withdrawn, and its header, whose loop now runs only the trips the vector form leaves, is given none again this
+# visit. both are read before the attempt, which may drop the loops the run read
+fun report_taken(x: *Run, head: Block, ends: Instruction, taken: *vector.Vector[Block]) err[refusal.Error] {
+    withdrawn(x.c, remark.Missed.vectorise{}, x.f, ends);
+    val res_pushed: res[usize, allocator.Error] = vector.push[Block](taken, head);
+    if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret err[refusal.Error].ok{};
+}
+
+# the loop is not one the pass counts
+val UNCOUNTED: remark.Shape = remark.Shape{what: "the loop is not counted by an index stepping by one to a bound its header alone tests, with a single latch"};
+
+# the loop is counted, but no form the pass makes fits its body
+val UNFORMED: remark.Shape = remark.Shape{what: "no vector form the vectoriser makes fits the loop's body"};
+
+# give innermost loop `n` the remark it keeps where the attempt to take it gives none of its own, so every innermost
+# loop the pass leaves scalar has one: the loop's shape, which a load the loop keeps for want of a fact explains once
+# the run is done (`mirl.pass.driver`). a loop the pass took this visit, whose own instructions now run the trips its
+# vector form leaves, has none, and neither has a loop the pass made, whose blocks start at `made`. nothing where the
+# build asks for no remarks
+fun remark_scalar(x: *Run, ind: *Inductions, n: u32, taken: *vector.Vector[Block], made: usize) err[refusal.Error] {
+    if (!remarking(x.c) || loops.children(x.l, n).size != 0) { ret err[refusal.Error].ok{}; }
+    val head: Block = loops.loop(x.l, n).header;
+    if (head::usize >= made) { ret err[refusal.Error].ok{}; }
+    var k: usize = 0;
+    for (k < taken.len) {
+        if (taken.data[k] == head) { ret err[refusal.Error].ok{}; }
+        k = k + 1;
+    }
+    var cause: remark.Cause = remark.Cause.shape{UNFORMED};
+    val frame: opt[Frame]   = frame_of(x, ind, n);
+    if (sel frame.none) { cause = remark.Cause.shape{UNCOUNTED}; }
+    val err_given: err[allocator.Error] = remarked(x.c, remark_of(x, n, cause));
+    if (sel err_given.err) { ret err[refusal.Error].err{refusal.Error.alloc{err_given.err}}; }
+    ret err[refusal.Error].ok{};
+}
+
+# straighten every loop a form may take (`straighten`), only those `frame_of` accepts, so a loop the pass can never
+# take keeps its blocks and their order. the loops are read first and the joins made after, as a join leaves the
+# loops read true of the blocks left
+# ---
+# x:   the pass's run over the function, its memory analysis not read
+# ind: the function's inductions
+# ret: whether it joined any block, or why it was refused
+fun straighten_loops(x: *Run, ind: *Inductions) res[bool, refusal.Error] {
+    var framed: vector.Vector[u32] = vector.init[u32](x.a);
+    var j:      u32                = 0;
+    for (j < loops.count(x.l)) {
+        val opt_frame: opt[Frame] = frame_of(x, ind, j);
+        if (sel opt_frame.some) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[u32](?framed, j);
+            if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        }
+        j = j + 1;
+    }
+    var joined: bool  = false;
+    var f:      usize = 0;
+    for (f < framed.len) {
+        val res_joined: res[bool, refusal.Error] = straighten(x, framed.data[f]);
+        if (sel res_joined.err) { ret res_joined; }
+        joined = joined || res_joined.ok;
+        f      = f + 1;
+    }
+    ret res[bool, refusal.Error].ok{joined};
 }
 
 # join the blocks of loop `n` a `br` runs straight through: a block of the loop but its header whose `br` is the one
@@ -109,143 +271,4 @@ fun passes_own(b: *Body, jump: Instruction, k: Block) bool {
         i = i + 1;
     }
     ret false;
-}
-
-# the loop is not one the pass counts
-val UNCOUNTED: remark.Shape = remark.Shape{what: "the loop is not counted by an index stepping by one to a bound its header alone tests, with a single latch"};
-
-# the loop is counted, but no form the pass makes fits its body
-val UNFORMED: remark.Shape = remark.Shape{what: "no vector form the vectoriser makes fits the loop's body"};
-
-# give innermost loop `n` the remark it keeps where the attempt to take it gives none of its own, so every innermost
-# loop the pass leaves scalar has one: the loop's shape, which a load the loop keeps for want of a fact explains once
-# the run is done (`mirl.pass.driver`). a loop the pass took this visit, whose own instructions now run the trips its
-# vector form leaves, has none, and neither has a loop the pass made, whose blocks start at `made`. nothing where the
-# build asks for no remarks
-fun assumed(x: *Run, ind: *Inductions, n: u32, taken: *vector.Vector[Block], made: usize) err[refusal.Error] {
-    if (!remarking(x.c) || loops.children(x.l, n).size != 0) { ret err[refusal.Error].ok{}; }
-    val head: Block = loops.loop(x.l, n).header;
-    if (head::usize >= made) { ret err[refusal.Error].ok{}; }
-    var k: usize = 0;
-    for (k < taken.len) {
-        if (taken.data[k] == head) { ret err[refusal.Error].ok{}; }
-        k = k + 1;
-    }
-    var cause: remark.Cause = remark.Cause.shape{UNFORMED};
-    val frame: opt[Frame]   = frame_of(x, ind, n);
-    if (sel frame.none) { cause = remark.Cause.shape{UNCOUNTED}; }
-    val err_given: err[allocator.Error] = remarked(x.c, remark_of(x, n, cause));
-    if (sel err_given.err) { ret err[refusal.Error].err{refusal.Error.alloc{err_given.err}}; }
-    ret err[refusal.Error].ok{};
-}
-
-# note that the loop headed by `head`, which ended in `ends` before it was taken, was taken: its remark is withdrawn,
-# and its header, whose loop now runs only the trips the vector form leaves, is given none again this visit. both are
-# read before the take, which may drop the loops the run read
-fun vectorised(x: *Run, head: Block, ends: Instruction, taken: *vector.Vector[Block]) err[refusal.Error] {
-    withdrawn(x.c, remark.Missed.vectorise{}, x.f, ends);
-    val res_pushed: res[usize, allocator.Error] = vector.push[Block](taken, head);
-    if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
-    ret err[refusal.Error].ok{};
-}
-
-# take every loop of one function a form applies to. a loop taken changes the graph, so the loops and inductions
-# are read again before the next
-fun visit(u: *Unit) res[bool, refusal.Error] {
-    val c:      *Context      = u.context;
-    val stated: *FunctionData = ?c.m.functions.data[u.f].data;
-    if (sel stated.vectorising.never) { ret res[bool, refusal.Error].ok{false}; }
-    var ar:       arena.Arena;
-    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
-    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
-    fin { arena.dnit(?ar); }
-    var scratch: allocator.Allocator;
-    arena.allocator(?scratch, ?ar);
-    val res_nans: res[Slice[Nans], refusal.Error] = number.rules(c, c.m.a);
-    if (sel res_nans.err) { ret res[bool, refusal.Error].err{res_nans.err}; }
-    fin { number.rules_free(c.m.a, res_nans.ok); }
-    var refused: vector.Vector[Block] = vector.init[Block](c.m.a);
-    fin { vector.dnit[Block](?refused); }
-    var taken: vector.Vector[Block] = vector.init[Block](c.m.a);
-    fin { vector.dnit[Block](?taken); }
-    val made:    usize = c.m.functions.data[u.f].body.blocks.len;
-    var changed: bool  = false;
-    var more:    bool  = true;
-    for (more) {
-        more = false;
-        arena.reset(?ar);
-        val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
-        if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
-        var lp:            *Loops                          = res_loops_of.ok;
-        val res_ind_first: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
-        if (sel res_ind_first.err) { ret res[bool, refusal.Error].err{res_ind_first.err}; }
-        var y:      Run                = Run{c: c, f: u.f, l: lp, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), mem: nil, a: ?scratch, nans: res_nans.ok, drawn: opt[Drawn].none{}};
-        var framed: vector.Vector[u32] = vector.init[u32](?scratch);
-        var j:      u32                = 0;
-        for (j < loops.count(lp)) {
-            val opt_frame: opt[Frame] = frame_of(?y, res_ind_first.ok, j);
-            if (sel opt_frame.some) {
-                val res_pushed: res[usize, allocator.Error] = vector.push[u32](?framed, j);
-                if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
-            }
-            j = j + 1;
-        }
-        var joined: bool  = false;
-        var f:      usize = 0;
-        for (f < framed.len) {
-            val res_joined: res[bool, refusal.Error] = straighten(?y, framed.data[f]);
-            if (sel res_joined.err) { ret res_joined; }
-            joined = joined || res_joined.ok;
-            f      = f + 1;
-        }
-        if (joined) {
-            changed = true;
-            val err_forgot: err[allocator.Error] = cache.forget(c.cache, u.f);
-            if (sel err_forgot.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_forgot.err}}; }
-            val res_again: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
-            if (sel res_again.err) { ret res[bool, refusal.Error].err{res_again.err}; }
-            lp = res_again.ok;
-        }
-        val res_inductions_of: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
-        if (sel res_inductions_of.err) { ret res[bool, refusal.Error].err{res_inductions_of.err}; }
-        val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(c.cache, u.f);
-        if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
-        var x: Run = Run{c: c, f: u.f, l: lp, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), mem: res_memory_of.ok, a: ?scratch, nans: res_nans.ok, drawn: opt[Drawn].none{}};
-        var n: u32 = 0;
-        for (!more && n < loops.count(x.l)) {
-            val head:        Block              = loops.loop(x.l, n).header;
-            val ends:        Instruction        = body_of(?x).blocks.data[head].last;
-            val err_assumed: err[refusal.Error] = assumed(?x, res_inductions_of.ok, n, ?taken, made);
-            if (sel err_assumed.err) { ret res[bool, refusal.Error].err{err_assumed.err}; }
-            val res_taken: res[bool, refusal.Error] = take(?x, res_inductions_of.ok, n);
-            if (sel res_taken.err) { ret res_taken; }
-            if (res_taken.ok) {
-                changed = true;
-                more    = true;
-                did(c, u.f, 1);
-                val err_noted: err[refusal.Error] = vectorised(?x, head, ends, ?taken);
-                if (sel err_noted.err) { ret res[bool, refusal.Error].err{err_noted.err}; }
-            }
-            or {
-                val res_drawn: res[Drawing, refusal.Error] = draw(?x, res_inductions_of.ok, n, ?refused);
-                if (sel res_drawn.err) { ret res[bool, refusal.Error].err{res_drawn.err}; }
-                if (sel res_drawn.ok.taken) {
-                    changed = true;
-                    more    = true;
-                    did(c, u.f, 1);
-                    val err_noted: err[refusal.Error] = vectorised(?x, head, ends, ?taken);
-                    if (sel err_noted.err) { ret res[bool, refusal.Error].err{err_noted.err}; }
-                }
-                # the analyses the run read are dropped, so they are read again
-                if (sel res_drawn.ok.undone) { more = true; }
-            }
-            n = n + 1;
-        }
-        # the loop taken is entered from more than one place now, so it is no longer counted and is not taken again
-        if (more) {
-            val err_forgot: err[allocator.Error] = cache.forget(c.cache, u.f);
-            if (sel err_forgot.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_forgot.err}}; }
-        }
-    }
-    ret res[bool, refusal.Error].ok{changed};
 }

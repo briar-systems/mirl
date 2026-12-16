@@ -1,0 +1,372 @@
+# the bundles of a round: virtual registers a tie joins are one bundle, given one location, its segments its members'
+# merged, its weight their weights summed. a tie whose halves meet or a bundle whose members are pinned apart gives a
+# half a value of its own instead (doc/machine/scan.md)
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.sort;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mirl.base.fail.keep;
+use mirl.base.slice;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.graph.Lists;
+use mirl.machine.alloc.allowed;
+use mirl.machine.alloc.live;
+use mirl.machine.alloc.live.Segment;
+use mirl.machine.alloc.live.Site;
+use mirl.machine.alloc.live.Use;
+use mirl.machine.alloc.remade;
+use mirl.machine.alloc.scan.model.CLASH;
+use mirl.machine.alloc.scan.model.Error;
+use mirl.machine.alloc.scan.model.Half;
+use mirl.machine.alloc.scan.model.NONE;
+use mirl.machine.alloc.scan.model.Scan;
+use mirl.machine.alloc.scan.model.Stuck;
+use mirl.machine.alloc.scan.model.Trial;
+use mirl.machine.alloc.scan.model.alloc_err;
+use mirl.machine.alloc.scan.model.bundles;
+use mirl.machine.alloc.scan.model.members;
+use mirl.machine.alloc.scan.model.pushed;
+use mirl.machine.alloc.scan.model.segments;
+use mirl.machine.alloc.spill;
+use mirl.machine.class;
+use mirl.machine.class.Class;
+use costs: mirl.machine.cost;
+use mirl.machine.function;
+use mirl.machine.instruction;
+use mirl.machine.operand;
+use mirl.machine.operand.Operand;
+
+# the root of the tie union holding virtual register `v`, halving the path on the way
+fun find(s: *Scan, v: u32) u32 {
+    var x: u32 = v;
+    for (s.parent.data[x] != x) {
+        s.parent.data[x] = s.parent.data[s.parent.data[x]];
+        x                = s.parent.data[x];
+    }
+    ret x;
+}
+
+# join the tie unions of `x` and `y` under the lower root
+fun unite(s: *Scan, x: u32, y: u32) {
+    val rx: u32 = find(s, x);
+    val ry: u32 = find(s, y);
+    if (rx == ry) { ret; }
+    if (rx < ry)  { s.parent.data[ry] = rx; }
+    or            { s.parent.data[rx] = ry; }
+}
+
+# refused when a virtual register's value covers several registers, which no copy carries
+# ---
+# s:   the scan
+# v:   the virtual register
+# ret: ok for a value of one register, else `Error.grouped`
+pub fun whole(s: *Scan, v: u32) err[Error] {
+    if (live.span(s.l, v) > 1) { ret err[Error].err{Error.grouped{v}}; }
+    ret err[Error].ok{};
+}
+
+# give half `h` a value of its own
+fun own(s: *Scan, h: Half) err[Error] {
+    ret pushed(vector.push[Half](?s.out.own, h));
+}
+
+# the half of a tie to give its own value: the source, unless it already is one
+fun untie(s: *Scan, u: Use) err[Error] {
+    val err_carried: err[Error] = whole(s, u.tied);
+    if (sel err_carried.err) { ret err_carried; }
+    var write: bool = false;
+    if (s.kinds.data[u.tied] == spill.OWN) { write = true; }
+    s.owned.data[u.tied] = true;
+    val o: Operand = function.data(s.f, u.instruction).operands.data[u.operand];
+    if (sel o.virtual) { s.owned.data[o.virtual] = true; }
+    ret own(s, Half{instruction: u.instruction, operand: u.operand, write: write});
+}
+
+# join the halves of every tie that never meet in one tie union, and give a half of each that does a value of its own
+# ---
+# s:   the scan, every virtual register its own union
+# ret: ok, or why the round was refused
+pub fun join_ties(s: *Scan) err[Error] {
+    val count: u32 = s.f.virtuals.len::u32;
+    var v:     u32 = 0;
+    for (v < count) {
+        val us: Slice[Use] = live.uses(s.l, v);
+        var k:  usize      = 0;
+        for (k < us.size) {
+            val u: Use = us.data[k];
+            if (u.write && u.tied != live.NONE && u.tied != v) {
+                val opt_met: opt[u32] = live.overlap(s.l, v, u.tied);
+                if (sel opt_met.some) {
+                    val err_untie: err[Error] = untie(s, u);
+                    if (sel err_untie.err) { ret err_untie; }
+                }
+                or { unite(s, v, u.tied); }
+            }
+            k = k + 1;
+        }
+        v = v + 1;
+    }
+    ret err[Error].ok{};
+}
+
+# the order of two segments by their start
+fun by_from(a: *Segment, b: *Segment) i64 {
+    if (a.from < b.from) { ret -1; }
+    if (a.from > b.from) { ret 1; }
+    ret 0;
+}
+
+# form the bundles from the tie unions and the trials: each bundle's members and its segments, sorted with the
+# touching merged, the positions they cover, and whether any two of its members meet. a trial's bundle follows the
+# unions', its carrier's segments within the trial's loop
+# ---
+# s:   the scan, its ties joined
+# ret: ok, or the allocator's refusal
+pub fun form_bundles(s: *Scan) err[Error] {
+    val count:      u32                     = s.f.virtuals.len::u32;
+    val named:      *vector.Vector[u32]     = ?s.w.named;
+    val mkeys:      *vector.Vector[u32]     = ?s.w.mkeys;
+    val mvals:      *vector.Vector[u32]     = ?s.w.mvals;
+    val skeys:      *vector.Vector[u32]     = ?s.w.skeys;
+    val svals:      *vector.Vector[Segment] = ?s.w.svals;
+    var err_failed: err[allocator.Error]    = slice.fill[u32](named, count::usize, NONE);
+    keep(?err_failed, slice.fill[u32](s.of, count::usize, NONE));
+    keep(?err_failed, slice.fill[u32](mkeys, count::usize, 0));
+    keep(?err_failed, slice.fill[u32](mvals, count::usize, 0));
+    val total:       usize                       = s.l.segments.items.len;
+    val res_reserve: res[usize, allocator.Error] = vector.reserve[u32](skeys, total);
+    if (sel res_reserve.err) { keep(?err_failed, err[allocator.Error].err{res_reserve.err}); }
+    val res_reserve_svals: res[usize, allocator.Error] = vector.reserve[Segment](svals, total);
+    if (sel res_reserve_svals.err) { keep(?err_failed, err[allocator.Error].err{res_reserve_svals.err}); }
+    if (sel err_failed.err)        { ret alloc_err(err_failed.err); }
+    var bundles: u32   = 0;
+    var written: usize = 0;
+    var v:       u32   = 0;
+    for (v < count) {
+        val r: u32 = find(s, v);
+        if (named.data[r] == NONE) {
+            named.data[r] = bundles;
+            bundles       = bundles + 1;
+        }
+        s.of.data[v]  = named.data[r];
+        mkeys.data[v] = named.data[r];
+        mvals.data[v] = v;
+        val segs: Slice[Segment] = live.segments(s.l, v);
+        var k:    usize          = 0;
+        for (k < segs.size) {
+            skeys.data[written] = named.data[r];
+            svals.data[written] = segs.data[k];
+            written             = written + 1;
+            k                   = k + 1;
+        }
+        v = v + 1;
+    }
+    vector.commit[u32](skeys, written);
+    vector.commit[Segment](svals, written);
+    val real:  u32                  = bundles;
+    var err_t: err[allocator.Error] = slice.fill[u32](s.trial, (real::usize + s.trials.size), NONE);
+    keep(?err_t, slice.fill[bool](s.failed, s.trials.size, false));
+    if (sel err_t.err) { ret alloc_err(err_t.err); }
+    var t: usize = 0;
+    for (t < s.trials.size) {
+        val trial: Trial = s.trials.data[t];
+        s.trial.data[bundles] = t::u32;
+        val err_key: err[Error] = pushed(vector.push[u32](mkeys, bundles));
+        if (sel err_key.err) { ret err_key; }
+        val err_member: err[Error] = pushed(vector.push[u32](mvals, trial.value));
+        if (sel err_member.err) { ret err_member; }
+        val segs: Slice[Segment] = live.segments(s.l, trial.value);
+        var k:    usize          = 0;
+        for (k < segs.size) {
+            var seg: Segment = segs.data[k];
+            if (seg.from < trial.from) { seg.from = trial.from; }
+            if (seg.to > trial.to)     { seg.to = trial.to; }
+            if (seg.from < seg.to) {
+                val err_at: err[Error] = pushed(vector.push[u32](skeys, bundles));
+                if (sel err_at.err) { ret err_at; }
+                val err_seg: err[Error] = pushed(vector.push[Segment](svals, seg));
+                if (sel err_seg.err) { ret err_seg; }
+            }
+            k = k + 1;
+        }
+        bundles = bundles + 1;
+        t       = t + 1;
+    }
+    val err_made: err[allocator.Error] = graph.group[u32](s.members, bundles, Slice[u32]{data: mkeys.data, size: mkeys.len}, Slice[u32]{data: mvals.data, size: mvals.len});
+    if (sel err_made.err) { ret alloc_err(err_made.err); }
+    val grouped: *Lists[Segment]      = ?s.w.grouped;
+    val err_raw: err[allocator.Error] = graph.group[Segment](grouped, bundles, Slice[u32]{data: skeys.data, size: skeys.len}, Slice[Segment]{data: svals.data, size: svals.len});
+    if (sel err_raw.err) { ret alloc_err(err_raw.err); }
+    var err_room: err[allocator.Error] = slice.fill[bool](s.clashed, bundles::usize, false);
+    keep(?err_room, slice.fill[u64](s.size, bundles::usize, 0));
+    val res_reserve_first: res[usize, allocator.Error] = vector.reserve[u32](?s.segs.first, bundles::usize + 1);
+    if (sel res_reserve_first.err) { keep(?err_room, err[allocator.Error].err{res_reserve_first.err}); }
+    val res_reserve_items: res[usize, allocator.Error] = vector.reserve[Segment](?s.segs.items, svals.len);
+    if (sel res_reserve_items.err) { keep(?err_room, err[allocator.Error].err{res_reserve_items.err}); }
+    if (sel err_room.err)          { ret alloc_err(err_room.err); }
+    vector.push[u32](?s.segs.first, 0);
+    var b: u32 = 0;
+    for (b < bundles) {
+        val list: Slice[Segment] = graph.list[Segment](grouped, b);
+        if (list.size > 1) { sort.sort_by[Segment](list.data, list.size, by_from); }
+        val base: usize = s.segs.items.len;
+        var k:    usize = 0;
+        for (k < list.size) {
+            val seg: Segment = list.data[k];
+            val len: usize   = s.segs.items.len;
+            if (len > base && s.segs.items.data[len - 1].to > seg.from) { s.clashed.data[b] = true; }
+            if (len > base && s.segs.items.data[len - 1].to >= seg.from) {
+                if (seg.to > s.segs.items.data[len - 1].to) { s.segs.items.data[len - 1].to = seg.to; }
+            }
+            or { vector.push[Segment](?s.segs.items, seg); }
+            k = k + 1;
+        }
+        k = base;
+        for (k < s.segs.items.len) {
+            s.size.data[b] = s.size.data[b] + (s.segs.items.data[k].to - s.segs.items.data[k].from)::u64;
+            k              = k + 1;
+        }
+        vector.push[u32](?s.segs.first, s.segs.items.len::u32);
+        b = b + 1;
+    }
+    ret err[Error].ok{};
+}
+
+# give a half of every tie inside a bundle whose members meet a value of its own
+# ---
+# s:   the scan, its bundles formed
+# ret: ok, or why the round was refused
+pub fun split_clashes(s: *Scan) err[Error] {
+    var b: u32 = 0;
+    for (b < bundles(s)) {
+        if (s.clashed.data[b]) {
+            val ms: Slice[u32] = members(s, b);
+            var m:  usize      = 0;
+            for (m < ms.size) {
+                val us: Slice[Use] = live.uses(s.l, (ms.data[m]));
+                var k:  usize      = 0;
+                for (k < us.size) {
+                    val u: Use = us.data[k];
+                    if (u.write && u.tied != live.NONE && u.tied != ms.data[m]) {
+                        val err_untie: err[Error] = untie(s, u);
+                        if (sel err_untie.err) { ret err_untie; }
+                    }
+                    k = k + 1;
+                }
+                m = m + 1;
+            }
+        }
+        b = b + 1;
+    }
+    ret err[Error].ok{};
+}
+
+# give every pinned half of a bundle's members, but a half's own value, a value of its own
+# ---
+# s:   the scan
+# b:   the bundle
+# ret: whether there was any to give, or why the round was refused
+pub fun free_pins(s: *Scan, b: u32) res[bool, Error] {
+    var any: bool       = false;
+    val ms:  Slice[u32] = members(s, b);
+    var m:   usize      = 0;
+    for (m < ms.size) {
+        if (s.kinds.data[ms.data[m]] != spill.OWN) {
+            val us: Slice[Use] = live.uses(s.l, (ms.data[m]));
+            var k:  usize      = 0;
+            for (k < us.size) {
+                if (us.data[k].fixed != live.NONE) {
+                    val err_carried: err[Error] = whole(s, ms.data[m]);
+                    if (sel err_carried.err) { ret res[bool, Error].err{err_carried.err}; }
+                    s.owned.data[ms.data[m]] = true;
+                    val err_own: err[Error] = own(s, Half{instruction: us.data[k].instruction, operand: us.data[k].operand, write: us.data[k].write});
+                    if (sel err_own.err) { ret res[bool, Error].err{err_own.err}; }
+                    any = true;
+                }
+                k = k + 1;
+            }
+        }
+        m = m + 1;
+    }
+    ret res[bool, Error].ok{any};
+}
+
+# describe each bundle: its weight, its pin, its span, and whether it is only values of a half's own or holds members
+# of more than one class. a bundle whose members are pinned to different locations has its pins given values of their
+# own and holds no pin
+# ---
+# s:   the scan, its bundles formed
+# ret: ok, or why the round was refused, a pin the target lets no bundle take or a clash no pin can settle
+pub fun describe_bundles(s: *Scan) err[Error] {
+    val n:          usize                = bundles(s)::usize;
+    var err_failed: err[allocator.Error] = slice.fill[u64](s.weight, n, 0);
+    keep(?err_failed, slice.fill[u32](s.pin, n, NONE));
+    keep(?err_failed, slice.fill[bool](s.minimal, n, true));
+    keep(?err_failed, slice.fill[bool](s.mixed, n, false));
+    keep(?err_failed, slice.fill[u32](s.span, n, 1));
+    keep(?err_failed, slice.fill[bool](s.marked, n, false));
+    if (sel err_failed.err) { ret alloc_err(err_failed.err); }
+    s.widest = 1;
+    var b: u32 = 0;
+    for (b::usize < n) {
+        val ms:    Slice[u32] = members(s, b);
+        val first: Class      = function.class_of(s.f, (ms.data[0]));
+        var m:     usize      = 0;
+        for (m < ms.size) {
+            val v:    u32 = ms.data[m];
+            val wide: u32 = live.span(s.l, v);
+            if (wide > s.span.data[b])                         { s.span.data[b] = wide; }
+            if (wide > s.widest)                               { s.widest = wide; }
+            if (s.kinds.data[v] != spill.OWN)                  { s.minimal.data[b] = false; }
+            if (!class.same(function.class_of(s.f, v), first)) { s.mixed.data[b] = true; }
+            val us:     Slice[Use] = live.uses(s.l, v);
+            val remake: bool       = v::usize < s.remade.size && s.kinds.data[v] == spill.ORIGINAL && remade.made(s.remade.data[v]);
+            if (s.trial.data[b] != NONE) {
+                s.weight.data[b] = s.weight.data[b] + within(s, v, s.trials.data[s.trial.data[b]], remake);
+                m                = m + 1;
+                cnt;
+            }
+            var k: usize = 0;
+            for (k < us.size) {
+                s.weight.data[b] = s.weight.data[b] + costs.spill(us.data[k].weight, us.data[k].write, remake);
+                val pin: u32 = us.data[k].fixed;
+                if (pin != live.NONE) {
+                    if (!allowed.admits(s.allowed, pin)) { ret err[Error].err{Error.pinned{Site{instruction: us.data[k].instruction, operand: us.data[k].operand}}}; }
+                    if (s.pin.data[b] == NONE)           { s.pin.data[b] = pin; }
+                    or (s.pin.data[b] != pin)            { s.pin.data[b] = CLASH; }
+                }
+                k = k + 1;
+            }
+            m = m + 1;
+        }
+        if (s.pin.data[b] == CLASH) {
+            val res_freed: res[bool, Error] = free_pins(s, b);
+            if (sel res_freed.err) { ret err[Error].err{res_freed.err}; }
+            if (!res_freed.ok)     { ret err[Error].err{Error.stuck{Stuck{virtual: (ms.data[0]), position: segments(s, b).data[0].from}}}; }
+            s.pin.data[b] = NONE;
+        }
+        b = b + 1;
+    }
+    ret err[Error].ok{};
+}
+
+# the weight of the uses of virtual register `v` within trial `t`'s positions, which its trial bundle carries
+fun within(s: *Scan, v: u32, t: Trial, remake: bool) u64 {
+    val us:  Slice[Use] = live.uses(s.l, v);
+    var sum: u64        = 0;
+    var k:   usize      = 0;
+    for (k < us.size) {
+        if (us.data[k].position >= t.from && us.data[k].position < t.to) { sum = sum + costs.spill(us.data[k].weight, us.data[k].write, remake); }
+        k = k + 1;
+    }
+    ret sum;
+}

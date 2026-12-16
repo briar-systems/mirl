@@ -1,0 +1,425 @@
+# what one scan works on: the records a round's scan reads and fills, the storage it keeps across rounds, the view
+# of that storage one scan works through (`Scan`), and the questions every part of the scan asks of a bundle
+# (doc/machine/scan.md)
+
+use std.allocator;
+use std.collections.heap.Heap;
+use std.collections.heap.Min;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mo:         masc.core.operand;
+use core_state: masc.core.state;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.graph.Lists;
+use mirl.machine.alloc.allowed;
+use mirl.machine.alloc.allowed.Allowed;
+use mirl.machine.alloc.live.Live;
+use mirl.machine.alloc.live.Segment;
+use mirl.machine.alloc.live.Site;
+use mirl.machine.alloc.location;
+use mirl.machine.alloc.location.Locations;
+use mirl.machine.alloc.remade;
+use mirl.machine.constraint.Constrained;
+use mirl.machine.function.Function;
+use mirl.machine.instruction;
+use mirl.machine.operand;
+use mirl.machine.operand.Instruction;
+use mirl.machine.operand.Operand;
+use mirl.machine.operand.Virtual;
+
+# no location, bundle or virtual register
+pub val NONE: u32 = 0xffffffff;
+
+# the pin of a bundle whose members are pinned to different locations
+pub val CLASH: u32 = 0xfffffffe;
+
+# the state of a bundle in the walk, a table: waiting to be placed, active at its location over the current position,
+# inactive there in a hole of its segments, handled once its last segment ended, and spilled, evicted or split, which
+# holds nothing for the rest of the round
+pub val WAITING:  u8 = 0;
+pub val ACTIVE:   u8 = 1;
+pub val INACTIVE: u8 = 2;
+pub val HANDLED:  u8 = 3;
+pub val SPILLED:  u8 = 4;
+
+# a row of an instruction whose constraints or grouping a bundle's locations are asked against
+# ---
+# instruction: the instruction
+# row:         the row, among those it stands for, INLINE for an inline block
+pub rec Asked {
+    instruction: u32;
+    row:         u32;
+}
+
+# the row an `Asked` names for an inline block, whose operands are asked to lie within the registers masc settled
+# them at (`constraint.inline_unreached`)
+pub val INLINE: u32 = 0xffff_ffff;
+
+# one half of an operand of an instruction of the form
+# ---
+# instruction: the instruction
+# operand:     the operand position
+# write:       the write, or else the read
+pub rec Half {
+    instruction: Instruction;
+    operand:     u32;
+    write:       bool;
+}
+
+# a bundle no location can hold, which cannot be split
+# ---
+# virtual:  its first member
+# position: its first position
+pub rec Stuck {
+    virtual:  Virtual;
+    position: u32;
+}
+
+# why a round was refused
+# ---
+# alloc:       the allocator refused storage
+# pinned:      an operand pinned to a location the target does not let the allocator assign
+# stuck:       a bundle no location can hold and no split can help
+# unlocated:   a register a copy names that the locations refused, and why
+# constrained: a bundle no location of its class stands at, by the instruction
+#              its first location breaks and the breach
+# grouped:     a value of a list's registers that the round would carry
+#              other than whole in one location, which no copy, spill or
+#              reload carries
+pub tag Error: u8 {
+    alloc:       allocator.Error;
+    pinned:      Site;
+    stuck:       Stuck;
+    unlocated:   location.Unlocated;
+    constrained: Constrained;
+    grouped:     Virtual;
+}
+
+# what a round decided
+# ---
+# locations: each virtual register's location, NONE when it holds none
+# spilled:   the virtual registers to carry in pieces, ascending
+# own:       the halves to give a value of their own
+# dead:      the plan's loop ranges whose trial found no location
+pub rec Result {
+    locations: vector.Vector[u32];
+    spilled:   vector.Vector[u32];
+    own:       vector.Vector[Half];
+    dead:      vector.Vector[u32];
+}
+
+# a loop range tried in the round that spills the value carrying it there, which takes only a free location and never
+# evicts, since it stands for a value the next round may not make: the carrier's segments within the loop's
+# positions, placed as a bundle of its own once the carrier's bundle is spilled and the trial around it, if any, found
+# no location. so a range no location takes is refused with the spill and not a round later, and the ranges inside it
+# are tried in the same round
+# ---
+# value: the virtual register carrying the value across the loop this round, whole or a range's own around it
+# from:  the loop's first position
+# to:    the position past the loop's last
+# range: the plan's range
+# over:  the trial of the nearest range around it the same carrier carries, NONE for none
+pub rec Trial {
+    value: u32;
+    from:  u32;
+    to:    u32;
+    range: u32;
+    over:  u32;
+}
+
+# the operands and values breach derives for one row, kept for the whole
+# scan rather than made afresh for every row it asks
+# ---
+# stated: a loop's step's operands
+# held:   the operands with the bundle and its neighbours at their locations
+# values: the values masc reads of them
+pub rec Room {
+    stated: [mo.MAX_OPERANDS]Operand;
+    held:   [mo.MAX_OPERANDS]Operand;
+    values: [instruction.VALUES]mo.Value;
+}
+
+# the storage the scans of an allocation's rounds work in, which the caller
+# keeps across rounds and functions. it holds nothing from one scan to the
+# next: each empties every table it takes
+# ---
+# parent:    each virtual register's parent among those its ties join
+# of:        each virtual register's bundle
+# members:   each bundle's members
+# segs:      each bundle's segments, sorted with the touching merged
+# trial:     each bundle's trial, NONE for a bundle of the form's values
+# failed:    each trial, whether it found no location
+# owned:     each virtual register, whether the round gave a half of it or tied to it a value of its own
+# clashed:   whether any two of a bundle's members meet
+# weight:    each bundle's weight
+# size:      the positions each bundle covers
+# span:      each bundle's span
+# marked:    whether a bundle is listed as a conflict
+# pin:       each bundle's pin, NONE for none and CLASH for several
+# minimal:   whether a bundle is only values of a half's own
+# mixed:     whether a bundle holds members of more than one class
+# order:     the bundles in start order, each its start over its number
+# loc:       each bundle's location
+# state:     each bundle's state
+# cursor:    each bundle's current segment
+# key:       the position each bundle's entry in a heap is keyed by
+# next:      the next bundle on a location's list
+# prev:      the bundle before on a location's list
+# actives:   each location's active bundles, as a list
+# inactives: each location's inactive bundles, as a list
+# busy:      how many active bundles hold storage each location shares
+# opened:    each location, whether it is a preserved register the round has
+#            already placed a bundle sharing its storage in, so the frame
+#            saves it whatever else the round places there
+# prefer:    each bundle's parent in the union of its preference group
+# placed:    the next bundle of its group the round placed, as a list from
+#            the group's root
+# heads:     each group root's list of placed bundles
+# listed:    each bundle, whether it is on its group's list
+# spots:     the locations placed bundles of a group hold, each with the
+#            heaviest weight of one there, as lists from `firsts`
+# firsts:    each group root's first spot, NONE for none
+# hints:     the locations the copies of a bundle being placed name
+# claims:    each location's bundles a copy of whose members names it as a
+#            register, as a call's arguments and a return's value do, each
+#            its start over its number, ascending
+# wants:     each preference group root's claimed locations, its members'
+#            claims
+# kin:       each preference group root's bundles
+# shut:      each preference group root's bits, by location, of the locations
+#            held over some bundle of the group, valid where `seen` is set
+# seen:      each preference group root's bits, by location, of the
+#            locations `shut` has read
+# kkeys:     each bundle's group root, as keys
+# kvals:     the bundles
+# ckeys:     each claim's location, as keys
+# cvals:     each claim's bundle, its start over its number
+# gkeys:     each claim's group root, as keys
+# rising:    the active bundles by the end of their current segment
+# waking:    the inactive bundles by the start of their next segment
+# conflicts: the bundles a placement would meet
+# standing:  what place knows of each candidate location
+# asked:     the rows a bundle's locations are asked against
+# named:     each union's bundle, by its root
+# mkeys:     each virtual register's bundle, as keys
+# mvals:     the virtual registers
+# skeys:     each segment's bundle, as keys
+# svals:     the segments
+# grouped:   the segments grouped by bundle, unsorted
+pub rec Scratch {
+    parent:    vector.Vector[u32];
+    of:        vector.Vector[u32];
+    members:   Lists[u32];
+    segs:      Lists[Segment];
+    trial:     vector.Vector[u32];
+    failed:    vector.Vector[bool];
+    owned:     vector.Vector[bool];
+    clashed:   vector.Vector[bool];
+    weight:    vector.Vector[u64];
+    size:      vector.Vector[u64];
+    span:      vector.Vector[u32];
+    marked:    vector.Vector[bool];
+    pin:       vector.Vector[u32];
+    minimal:   vector.Vector[bool];
+    mixed:     vector.Vector[bool];
+    order:     vector.Vector[u64];
+    loc:       vector.Vector[u32];
+    state:     vector.Vector[u8];
+    cursor:    vector.Vector[u32];
+    key:       vector.Vector[u32];
+    next:      vector.Vector[u32];
+    prev:      vector.Vector[u32];
+    actives:   vector.Vector[u32];
+    inactives: vector.Vector[u32];
+    busy:      vector.Vector[u32];
+    opened:    vector.Vector[bool];
+    prefer:    vector.Vector[u32];
+    placed:    vector.Vector[u32];
+    heads:     vector.Vector[u32];
+    listed:    vector.Vector[bool];
+    spots:     vector.Vector[Spot];
+    firsts:    vector.Vector[u32];
+    hints:     vector.Vector[Hint];
+    claims:    Lists[u64];
+    wants:     Lists[u32];
+    kin:       Lists[u32];
+    shut:      vector.Vector[u64];
+    seen:      vector.Vector[u64];
+    kkeys:     vector.Vector[u32];
+    kvals:     vector.Vector[u32];
+    ckeys:     vector.Vector[u32];
+    cvals:     vector.Vector[u64];
+    gkeys:     vector.Vector[u32];
+    rising:    Heap[u64, Min];
+    waking:    Heap[u64, Min];
+    conflicts: vector.Vector[u32];
+    standing:  vector.Vector[u8];
+    asked:     vector.Vector[Asked];
+    named:     vector.Vector[u32];
+    mkeys:     vector.Vector[u32];
+    mvals:     vector.Vector[u32];
+    skeys:     vector.Vector[u32];
+    svals:     vector.Vector[Segment];
+    grouped:   Lists[Segment];
+}
+
+# a location a placed bundle of a preference group holds
+# ---
+# at:     the location, NONE once no placed bundle of the group holds it
+# weight: the heaviest weight of a placed bundle of the group there
+# next:   the group's next spot, NONE for none
+pub rec Spot {
+    at:     u32;
+    weight: u64;
+    next:   u32;
+}
+
+# a location copies of a bundle's members name
+# ---
+# at:     the location
+# weight: the weight of every such copy naming it, summed
+# first:  the earliest position of one
+pub rec Hint {
+    at:     u32;
+    weight: u64;
+    first:  u32;
+}
+
+# one scan: what it reads, the result it fills and the tables of the scratch it works in
+pub rec Scan {
+    f:         *Function;
+    ctx:       *core_state.Context;
+    l:         *Live;
+    at:        *Locations;
+    allowed:   *Allowed;
+    kinds:     Slice[u8];
+    remade:    Slice[remade.Made];
+    out:       *Result;
+    w:         *Scratch;
+    parent:    *vector.Vector[u32];
+    of:        *vector.Vector[u32];
+    members:   *Lists[u32];
+    segs:      *Lists[Segment];
+    trials:    Slice[Trial];
+    cuts:      Slice[bool];
+    joined:    Slice[bool];
+    trial:     *vector.Vector[u32];
+    failed:    *vector.Vector[bool];
+    owned:     *vector.Vector[bool];
+    clashed:   *vector.Vector[bool];
+    weight:    *vector.Vector[u64];
+    size:      *vector.Vector[u64];
+    span:      *vector.Vector[u32];
+    widest:    u32;
+    marked:    *vector.Vector[bool];
+    pin:       *vector.Vector[u32];
+    minimal:   *vector.Vector[bool];
+    mixed:     *vector.Vector[bool];
+    order:     *vector.Vector[u64];
+    loc:       *vector.Vector[u32];
+    state:     *vector.Vector[u8];
+    cursor:    *vector.Vector[u32];
+    key:       *vector.Vector[u32];
+    next:      *vector.Vector[u32];
+    prev:      *vector.Vector[u32];
+    actives:   *vector.Vector[u32];
+    inactives: *vector.Vector[u32];
+    busy:      *vector.Vector[u32];
+    opened:    *vector.Vector[bool];
+    prefer:    *vector.Vector[u32];
+    placed:    *vector.Vector[u32];
+    heads:     *vector.Vector[u32];
+    listed:    *vector.Vector[bool];
+    spots:     *vector.Vector[Spot];
+    firsts:    *vector.Vector[u32];
+    hints:     *vector.Vector[Hint];
+    claims:    *Lists[u64];
+    wants:     *Lists[u32];
+    kin:       *Lists[u32];
+    shut:      *vector.Vector[u64];
+    seen:      *vector.Vector[u64];
+    rising:    *Heap[u64, Min];
+    waking:    *Heap[u64, Min];
+    conflicts: *vector.Vector[u32];
+    standing:  *vector.Vector[u8];
+    asked:     *vector.Vector[Asked];
+    room:      *Room;
+}
+
+# the scan's refusal for the allocator's
+# ---
+# e:   the allocator's refusal
+# ret: it, as the scan's error
+pub fun alloc_err(e: allocator.Error) err[Error] {
+    ret err[Error].err{Error.alloc{e}};
+}
+
+# the outcome of a push as the scan's
+# ---
+# r:   what the push answered
+# ret: ok, or the allocator's refusal as the scan's
+pub fun pushed(r: res[usize, allocator.Error]) err[Error] {
+    if (sel r.err) { ret alloc_err(r.err); }
+    ret err[Error].ok{};
+}
+
+# the number of bundles of a scan, its tie unions and its trials, known once they are formed
+# ---
+# s:   the scan
+# ret: the count
+pub fun bundles(s: *Scan) u32 {
+    ret (s.segs.first.len - 1)::u32;
+}
+
+# the virtual registers of a bundle
+# ---
+# s:   the scan
+# b:   the bundle
+# ret: its members, a trial's bundle its carrier alone
+pub fun members(s: *Scan, b: u32) Slice[u32] {
+    ret graph.list[u32](s.members, b);
+}
+
+# the segments of a bundle, sorted, the touching merged
+# ---
+# s:   the scan
+# b:   the bundle
+# ret: its segments
+pub fun segments(s: *Scan, b: u32) Slice[Segment] {
+    ret graph.list[Segment](s.segs, b);
+}
+
+# the segments of a bundle from its cursor on, those not yet behind the walk
+# ---
+# s:   the scan
+# b:   the bundle
+# ret: its segments from its cursor on
+pub fun ahead(s: *Scan, b: u32) Slice[Segment] {
+    val all: Slice[Segment] = segments(s, b);
+    val c:   usize          = s.cursor.data[b]::usize;
+    ret Slice[Segment]{data: ?all.data[c], size: all.size - c};
+}
+
+# a heap or order key: a position over a bundle, so keys order by position and then by bundle
+# ---
+# position: the position, in the high 32 bits
+# b:        the bundle, in the low
+# ret:      the key
+pub fun entry(position: u32, b: u32) u64 {
+    ret (position::u64 << 32) | b::u64;
+}
+
+# whether a bundle holds the location it was placed at
+# ---
+# s:   the scan
+# w:   the bundle
+# ret: whether it is active, inactive or handled
+pub fun holding(s: *Scan, w: u32) bool {
+    val st: u8 = s.state.data[w];
+    ret st == ACTIVE || st == INACTIVE || st == HANDLED;
+}
