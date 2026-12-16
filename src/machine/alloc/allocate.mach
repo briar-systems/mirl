@@ -75,12 +75,18 @@ use mirl.machine.copy.move.Index;
 use mirl.machine.effects.Effects;
 use mirl.machine.function;
 use mirl.machine.function.Function;
+use mirl.machine.fuse;
+use mirl.machine.instruction.InstructionData;
+use mirl.machine.instruction.Opcode;
+use mirl.machine.isa.Joinings;
 use mirl.machine.operand.Instruction;
+use mirl.machine.operand.Operand;
 use mirl.machine.operand.Register;
 use mirl.machine.operand.Slot;
 use mirl.machine.operand.Virtual;
 use mirl.machine.point.Point;
 use mirl.machine.point.Reading;
+use mirl.machine.pseudo;
 use mirl.machine.shape;
 use mirl.machine.shape.Shape;
 
@@ -105,7 +111,9 @@ val NONE64: u64 = 0xffff_ffff_ffff_ffff;
 # scan:     the storage the scan works in
 # result:   what the round's scan decided
 # pieces:   by virtual register of the form, whether it is a piece spilled
-# cuttable: whole values that cross only cold calls and admit a spill
+# joined:   by instruction of the form, whether it is a copy the fuse stage joins with the row beside it
+# cuttable: by virtual register of the form, whether it crosses only cold calls and may be cut at them: a whole value
+#           that admits a spill, or a loop range's value of its own not cut yet
 # calls:    the round's calls, each the def slot of its clobber mark over its instruction, ascending
 # trials:   the round's loop ranges to try for the values it spills
 # tried:    each plan range's trial this round, NONE for none
@@ -122,6 +130,7 @@ pub rec Scratch {
     scan:     scan.Scratch;
     result:   scan.Result;
     pieces:   vector.Vector[bool];
+    joined:   vector.Vector[bool];
     cuttable: vector.Vector[bool];
     calls:    vector.Vector[u64];
     trials:   vector.Vector[scan.Trial];
@@ -143,6 +152,7 @@ pub fun scratch(a: *allocator.Allocator) Scratch {
         scan:     scan.scratch(a),
         result:   scan.init(a),
         pieces:   vector.init[bool](a),
+        joined:   vector.init[bool](a),
         cuttable: vector.init[bool](a),
         calls:    vector.init[u64](a),
         trials:   vector.init[scan.Trial](a),
@@ -164,6 +174,7 @@ pub fun scratch_dnit(s: *Scratch) err[allocator.Error] {
     keep(?err_failed, scan.scratch_dnit(?s.scan));
     keep(?err_failed, scan.dnit(?s.result));
     keep(?err_failed, vector.dnit[bool](?s.pieces));
+    keep(?err_failed, vector.dnit[bool](?s.joined));
     keep(?err_failed, vector.dnit[bool](?s.cuttable));
     keep(?err_failed, vector.dnit[u64](?s.calls));
     keep(?err_failed, vector.dnit[scan.Trial](?s.trials));
@@ -196,6 +207,7 @@ pub fun scratch_dnit(s: *Scratch) err[allocator.Error] {
 #            value only read in a loop may hold a range of its own there (`plan.reset`)
 # unset:     the locations that hold no value at the function's entry,
 #            ascending (`allowed.unset`)
+# joinings:  the joinings the function is fused by after allocation (`mirl.machine.fuse`)
 pub rec Request {
     scratch:   *Scratch;
     shape:     *Shape;
@@ -211,6 +223,7 @@ pub rec Request {
     checked:   bool;
     optimized: bool;
     unset:     Slice[u32];
+    joinings:  Joinings;
 }
 
 # an allocated function
@@ -294,6 +307,7 @@ rec Context {
     checked:   bool;
     optimized: bool;
     unset:     Slice[u32];
+    joinings:  Joinings;
     dropped:   *vector.Vector[bool];
 }
 
@@ -383,15 +397,15 @@ fun first_call(calls: *vector.Vector[u64], at: u32) usize {
     ret lo;
 }
 
-# whether whole value `v` is live across some call of the round and only across cold ones, whose blocks' frequency
-# is none (`shape.often`). a cut there costs a reload on a path that is rarely taken, where its pieces would reload it
-# in each block that reads it, so the value is cut at those calls in place of its pieces. a value live across a call
-# that is not cold is carried in pieces: a static frequency cannot tell a rare call from a frequent one, and a cut
-# there trades reloads it cannot weigh for the copies a caller-saved location costs around the call. a value made
-# again is left to its pieces, which make it again as cheaply as a cut would
+# whether value `v` of the form is live across some call of the round and only across cold ones, whose blocks'
+# frequency is none (`shape.often`). a cut there costs a reload on a path that is rarely taken, where its pieces would
+# reload it in each block that reads it, or a range refused would leave its loop to pieces, so the value is cut at
+# those calls. a value live across a call that is not cold is carried in pieces: a static frequency cannot tell a rare
+# call from a frequent one, and a cut there trades reloads it cannot weigh for the copies a caller-saved location
+# costs around the call
 fun cold_only(c: *Context, l: *Live, v: u32) bool {
     val calls: *vector.Vector[u64] = ?c.s.calls;
-    if (!c.optimized || calls.len == 0 || remade.made(c.p.remade.data[v])) { ret false; }
+    if (!c.optimized || calls.len == 0) { ret false; }
     val segs: Slice[Segment] = live.segments(l, v);
     var any:  bool           = false;
     var k:    usize          = 0;
@@ -407,7 +421,106 @@ fun cold_only(c: *Context, l: *Live, v: u32) bool {
     ret any;
 }
 
-# make cuts available to the scan before it opens a preserved register
+# the copies of form `f` the fuse stage joins with the row beside them wherever the two share no register, so the copy
+# costs nothing whichever location its value takes: a copy of a single value right after a joining's row, out of the
+# value that row writes, which is dead after the copy, or right before one, into the value that row reads and writes
+fun joined_copies(c: *Context, f: *Function, l: *Live) err[allocator.Error] {
+    val joined: *vector.Vector[bool] = ?c.s.joined;
+    vector.clear[bool](joined);
+    if (!c.optimized || c.joinings.len == 0) { ret err[allocator.Error].ok{}; }
+    val filled: err[allocator.Error] = slice.fill[bool](joined, f.instructions.len, false);
+    if (sel filled.err) { ret filled; }
+    var b: usize = 0;
+    for (b < f.blocks.len) {
+        val list: Slice[Instruction] = function.instructions(f, b::u32);
+        var k:    usize              = 1;
+        for (k < list.size) {
+            val first:  *InstructionData = function.data(f, list.data[k - 1]);
+            val second: *InstructionData = function.data(f, list.data[k]);
+            if (behind(c, l, first, list.data[k], second)) { joined.data[list.data[k]] = true; }
+            if (ahead(c, first, second))                   { joined.data[list.data[k - 1]] = true; }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# a value moved from one virtual register to another, by a copy or by a joining's row that reads and writes it
+# ---
+# from: the virtual register read
+# into: the virtual register written, NONE for a physical one
+rec Moved {
+    from: u32;
+    into: u32;
+}
+
+# what copy `d` moves, none for an instruction that is not a copy of one virtual register into one location: `into`
+# is NONE where the copy moves into a physical register
+fun copied(d: *InstructionData) opt[Moved] {
+    val op: Opcode = d.opcode;
+    if (d.operands.size != 2) { ret opt[Moved].none{}; }
+    if (sel op.pseudo) {
+        if (op.pseudo != pseudo.COPY && op.pseudo != pseudo.PARALLEL_COPY) { ret opt[Moved].none{}; }
+        val into: Operand = d.operands.data[0];
+        val from: Operand = d.operands.data[1];
+        if (sel from.virtual) {
+            if (sel into.virtual)  { ret opt[Moved].some{Moved{from: from.virtual, into: into.virtual}}; }
+            if (sel into.physical) { ret opt[Moved].some{Moved{from: from.virtual, into: scan.NONE}}; }
+        }
+    }
+    ret opt[Moved].none{};
+}
+
+# what a joining's row `d` reads and writes in place, none for any other instruction or one whose other operand is
+# either value
+fun rewritten(c: *Context, d: *InstructionData) opt[Moved] {
+    if (d.operands.size != 2 || !fuse.joins(c.joinings, d)) { ret opt[Moved].none{}; }
+    val o: Operand = d.operands.data[0];
+    if (!(sel o.tied)) { ret opt[Moved].none{}; }
+    val dest:   Register = o.tied.dest;
+    val source: Register = o.tied.source;
+    if (sel dest.virtual) {
+        if (sel source.virtual) {
+            val other: Operand = d.operands.data[1];
+            if (sel other.virtual) {
+                if (other.virtual == dest.virtual || other.virtual == source.virtual) { ret opt[Moved].none{}; }
+            }
+            ret opt[Moved].some{Moved{from: source.virtual, into: dest.virtual}};
+        }
+    }
+    ret opt[Moved].none{};
+}
+
+# whether copy `copy`, instruction `i`, moves what joining row `row` before it wrote, dead after the copy
+fun behind(c: *Context, l: *Live, row: *InstructionData, i: Instruction, copy: *InstructionData) bool {
+    val opt_row:  opt[Moved] = rewritten(c, row);
+    val opt_copy: opt[Moved] = copied(copy);
+    if (sel opt_row.none)                        { ret false; }
+    if (sel opt_copy.none)                       { ret false; }
+    if (opt_row.some.into != opt_copy.some.from) { ret false; }
+    val opt_def: opt[u32] = live.def_slot(l, i);
+    if (sel opt_def.none) { ret false; }
+    val segs: Slice[Segment] = live.segments(l, opt_copy.some.from);
+    var k:    usize          = 0;
+    for (k < segs.size) {
+        if (segs.data[k].from <= opt_def.some && opt_def.some < segs.data[k].to) { ret false; }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# whether copy `copy` moves into the value joining row `row` after it reads and writes
+fun ahead(c: *Context, copy: *InstructionData, row: *InstructionData) bool {
+    val opt_row:  opt[Moved] = rewritten(c, row);
+    val opt_copy: opt[Moved] = copied(copy);
+    if (sel opt_row.none)  { ret false; }
+    if (sel opt_copy.none) { ret false; }
+    ret opt_copy.some.into != scan.NONE && opt_row.some.from == opt_copy.some.into;
+}
+
+# make cuts available to the scan before it opens a preserved register: a whole value not made again, which its pieces
+# make as cheaply as a cut would, and a taken range's value of its own not yet cut, whose loop never writes the value
 fun prepare_cuts(c: *Context, form: *Form, l: *Live) err[allocator.Error] {
     val cuts: *vector.Vector[bool] = ?c.s.cuttable;
     vector.clear[bool](cuts);
@@ -423,12 +536,18 @@ fun prepare_cuts(c: *Context, form: *Form, l: *Live) err[allocator.Error] {
     }
     if (i == c.s.calls.len) { ret err[allocator.Error].ok{}; }
 
-    val filled: err[allocator.Error] = slice.fill[bool](cuts, c.f.virtuals.len, false);
+    val filled: err[allocator.Error] = slice.fill[bool](cuts, spill.function_of(form).virtuals.len, false);
     if (sel filled.err) { ret filled; }
     var v: u32 = 0;
     for (v::usize < cuts.len) {
-        if (plan.mode(c.p, v) == plan.WHOLE && !unspilled(c, function.class_of(c.f, v))) {
-            cuts.data[v] = cold_only(c, l, v);
+        val origin: u32 = form.origin.data[v];
+        if (spill.kind(form, v) == spill.ORIGINAL) {
+            if (plan.mode(c.p, v) == plan.WHOLE && !unspilled(c, function.class_of(c.f, v)) && !remade.made(c.p.remade.data[v])) {
+                cuts.data[v] = cold_only(c, l, v);
+            }
+        }
+        or (spill.kind(form, v) == spill.SPLIT && !plan.range(c.p, form.range.data[v]).cut) {
+            cuts.data[v] = !unspilled(c, function.class_of(c.f, origin)) && cold_only(c, l, v);
         }
         v = v + 1;
     }
@@ -441,14 +560,32 @@ fun cut_or_spill(c: *Context, form: *Form, l: *Live, v: u32) err[Error] {
         plan.spill(c.p, v);
         ret err[Error].ok{};
     }
+    ret cut_calls(c, form, l, v);
+}
+
+# cut the loop range form value `v` carries at every call it is live across where those are all cold, else refuse
+# the range and the ranges inside it
+fun cut_or_refuse(c: *Context, form: *Form, l: *Live, v: u32) err[Error] {
+    if (v::usize >= c.s.cuttable.len || !c.s.cuttable.data[v]) {
+        plan.refuse_nest(c.p, form.range.data[v]);
+        ret err[Error].ok{};
+    }
+    ret cut_calls(c, form, l, v);
+}
+
+# make a call boundary for form value `v` at every call it is live across: the whole value's own, or its range's
+fun cut_calls(c: *Context, form: *Form, l: *Live, v: u32) err[Error] {
     val calls: *vector.Vector[u64] = ?c.s.calls;
     val segs:  Slice[Segment]      = live.segments(l, v);
     var k:     usize               = 0;
     for (k < segs.size) {
         var at: usize = first_call(calls, segs.data[k].from);
         for (at < calls.len && (calls.data[at] >> 32)::u32 < segs.data[k].to) {
-            val err_cut: err[allocator.Error] = plan.cut(c.p, v, form.sources.data[(calls.data[at] & 0xffff_ffff)::u32]);
-            if (sel err_cut.err) { ret err[Error].err{Error.alloc{err_cut.err}}; }
+            val i:       Instruction          = form.sources.data[(calls.data[at] & 0xffff_ffff)::u32];
+            var err_cut: err[allocator.Error] = err[allocator.Error].ok{};
+            if (spill.kind(form, v) == spill.SPLIT) { err_cut = plan.cut_range(c.p, form.range.data[v], i); }
+            or                                      { err_cut = plan.cut(c.p, v, i); }
+            if (sel err_cut.err)                    { ret err[Error].err{Error.alloc{err_cut.err}}; }
             at = at + 1;
         }
         k = k + 1;
@@ -471,8 +608,11 @@ fun escalate(c: *Context, form: *Form, l: *Live, r: *scan.Result) err[Error] {
             if (sel err_decided.err) { ret err_decided; }
         }
         or (spill.kind(form, v) == spill.ORIGINAL) { plan.spill(c.p, v); }
-        or (spill.kind(form, v) == spill.SPLIT)    { plan.refuse_nest(c.p, form.range.data[v]); }
-        or                                         { pieces.data[v] = true; }
+        or (spill.kind(form, v) == spill.SPLIT) {
+            val err_decided: err[Error] = cut_or_refuse(c, form, l, v);
+            if (sel err_decided.err) { ret err_decided; }
+        }
+        or { pieces.data[v] = true; }
         i = i + 1;
     }
     i = 0;
@@ -724,8 +864,10 @@ fun rounds(c: *Context) res[Allocation, Error] {
         if (sel err_tried.err) { ret res[Allocation, Error].err{Error.alloc{err_tried.err}}; }
         val prepared: err[allocator.Error] = prepare_cuts(c, form, l);
         if (sel prepared.err) { ret res[Allocation, Error].err{Error.alloc{prepared.err}}; }
+        val err_joined: err[allocator.Error] = joined_copies(c, spill.function_of(form), l);
+        if (sel err_joined.err) { ret res[Allocation, Error].err{Error.alloc{err_joined.err}}; }
         val cuts:        Slice[bool]     = Slice[bool]{data: c.s.cuttable.data, size: c.s.cuttable.len};
-        val err_scanned: err[scan.Error] = scan.run(?c.s.scan, r, spill.function_of(form), c.ctx, l, c.at, c.x, Slice[u8]{data: form.kinds.data, size: form.kinds.len}, Slice[remade.Made]{data: c.p.remade.data, size: c.p.remade.len}, Slice[scan.Trial]{data: c.s.trials.data, size: c.s.trials.len}, cuts);
+        val err_scanned: err[scan.Error] = scan.run(?c.s.scan, r, spill.function_of(form), c.ctx, l, c.at, c.x, Slice[u8]{data: form.kinds.data, size: form.kinds.len}, Slice[remade.Made]{data: c.p.remade.data, size: c.p.remade.len}, Slice[scan.Trial]{data: c.s.trials.data, size: c.s.trials.len}, cuts, Slice[bool]{data: c.s.joined.data, size: c.s.joined.len});
         if (sel err_scanned.err) { ret res[Allocation, Error].err{Error.scan{err_scanned.err}}; }
         if (scan.settled(r))     { ret finish(c, form, l, r, count); }
         val err_more: err[Error] = escalate(c, form, l, r);
@@ -772,6 +914,7 @@ pub fun allocate(a: *allocator.Allocator, f: *Function, r: Request) res[Allocati
         checked:   r.checked,
         optimized: r.optimized,
         unset:     r.unset,
+        joinings:  r.joinings,
         dropped:   ?dropped,
     };
     val err_ready: err[Error] = prepare(?c, r);
