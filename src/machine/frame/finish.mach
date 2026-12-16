@@ -64,6 +64,8 @@ use mirl.machine.frame.record.Place;
 use mirl.machine.frame.record.Save;
 use mirl.machine.frame.record.Statement;
 use mirl.machine.frame.scavenge;
+use mirl.machine.frame.wrap;
+use mirl.machine.frame.wrap.Wrap;
 use mirl.machine.function;
 use mirl.machine.function.Function;
 use mirl.machine.inline.Inline;
@@ -130,7 +132,9 @@ pub fun starved(e: Error) opt[allocator.Error] {
 # ---
 # closing: whether an epilogue is being written
 # landing: what the function begins with ahead of its prologue
-# start:   entry for a shared frame or the only block using one
+# wrap:    where the frame is set up
+# framing: whether the block being written runs with the frame set up
+# copying: whether it is a copy of a block of the input
 rec Writer {
     src:     *Function;
     p:       *Plan;
@@ -138,7 +142,9 @@ rec Writer {
     out:     *Framed;
     closing: bool;
     landing: Emits;
-    start:   Block;
+    wrap:    *Wrap;
+    framing: bool;
+    copying: bool;
 }
 
 fun alloc_err(e: allocator.Error) err[Error] {
@@ -150,11 +156,13 @@ fun refused(r: err[code.Error]) err[Error] {
     ret err[Error].ok{};
 }
 
-# the origin of every instruction made since `from`
+# the origin of every instruction made since `from`, none in a copy of a block, which the frame wrote
 fun origins(w: *Writer, from: usize, origin: u32) err[Error] {
+    var held: u32 = origin;
+    if (w.copying) { held = record.NONE; }
     var i: usize = from;
     for (i < w.out.function.instructions.len) {
-        val res_pushed: res[usize, allocator.Error] = vector.push[u32](?w.out.origins, origin);
+        val res_pushed: res[usize, allocator.Error] = vector.push[u32](?w.out.origins, held);
         if (sel res_pushed.err) { ret alloc_err(res_pushed.err); }
         i = i + 1;
     }
@@ -605,10 +613,8 @@ fun close(w: *Writer, e: *Emit) err[Error] {
     # an epilogue scope's begin remembers the body's state, which masc restores past the return
     var begun: Statement = Statement.rule{frame.Rule.remember{}};
     if (p.scoped) { begun = Statement.begin{}; }
-    if (w.start == 0) {
-        val err_kept: err[Error] = fact(w, w.out.function.instructions.len::u32, false, begun);
-        if (sel err_kept.err) { ret err_kept; }
-    }
+    val err_kept: err[Error] = fact(w, w.out.function.instructions.len::u32, false, begun);
+    if (sel err_kept.err) { ret err_kept; }
     if (l.red != 0) {
         val err_done: err[Error] = restores(w, e, false, sp, entry, 0);
         if (sel err_done.err) { ret err_done; }
@@ -715,8 +721,40 @@ fun slot_address(w: *Writer, at: Instruction, s: Slot) res[Address, Error] {
     ret res[Address, Error].ok{pl.at};
 }
 
+# an instruction copied, a block it names that has a copy run with the frame set up named as that copy where the
+# frame is set up, and its operands its own in a copy of a block
 fun copy(w: *Writer, b: Block, d: *InstructionData) err[Error] {
-    val res_made: res[Instruction, function.Error] = function.carry_held(?w.out.function, b, d);
+    var retargets: bool = w.copying;
+    if (w.framing && w.wrap.count != 0) {
+        var k: usize = 0;
+        for (k < d.operands.size) {
+            val o: Operand = d.operands.data[k];
+            if (sel o.block) {
+                if (wrap.target(w.wrap, o.block) != o.block) { retargets = true; }
+            }
+            k = k + 1;
+        }
+    }
+    if (!retargets) {
+        val res_held: res[Instruction, function.Error] = function.carry_held(?w.out.function, b, d);
+        if (sel res_held.err) { ret err[Error].err{Error.made{res_held.err}}; }
+        ret err[Error].ok{};
+    }
+
+    var ops: vector.Vector[Operand] = vector.init[Operand](w.out.origins.a);
+    fin { vector.dnit[Operand](?ops); }
+    var k: usize = 0;
+    for (k < d.operands.size) {
+        val o:  Operand = d.operands.data[k];
+        var to: Operand = o;
+        if (w.framing) {
+            if (sel o.block) { to = Operand.block{wrap.target(w.wrap, o.block)}; }
+        }
+        val res_pushed: res[usize, allocator.Error] = vector.push[Operand](?ops, to);
+        if (sel res_pushed.err) { ret alloc_err(res_pushed.err); }
+        k = k + 1;
+    }
+    val res_made: res[Instruction, function.Error] = function.carry(?w.out.function, b, d, Slice[Operand]{data: ops.data, size: ops.len});
     if (sel res_made.err) { ret err[Error].err{Error.made{res_made.err}}; }
     ret err[Error].ok{};
 }
@@ -807,7 +845,7 @@ fun read_by(file: *rf.File, d: *InstructionData, reg: rf.Id) bool {
 fun instruction(w: *Writer, b: Block, id: Instruction, led: bool) err[Error] {
     val d:  *InstructionData = function.data(w.src, id);
     val op: Opcode           = d.opcode;
-    if (w.start != 0 && w.start != b) {
+    if (!w.framing) {
         val from:   usize      = w.out.function.instructions.len;
         val copied: err[Error] = copy(w, b, d);
         if (sel copied.err) { ret copied; }
@@ -872,14 +910,16 @@ fun instruction(w: *Writer, b: Block, id: Instruction, led: bool) err[Error] {
 # code:    the target's frame code bound to the build's selection
 # landing: what the function begins with ahead of its prologue, the target's
 #          entry landing or none
-# start:   entry for a shared frame or the only block using one
+# wrap:    where the frame is set up
 # ret:     the framed function, or why it was refused
-pub fun finish(a: *allocator.Allocator, f: *Function, p: *Plan, code: *Admitted, landing: Emits, start: Block) res[Framed, Error] {
+pub fun finish(a: *allocator.Allocator, f: *Function, p: *Plan, code: *Admitted, landing: Emits, wrap: *Wrap) res[Framed, Error] {
     var out: Framed = Framed{function: function.init(a, f.set, f.checked), layout: p.layout, facts: vector.init[Fact](a), origins: vector.init[u32](a)};
     p.layout.slots    = vector.init[Place](a);
     p.layout.saves    = vector.init[record.Save](a);
     p.layout.reserved = vector.init[record.Emergency](a);
-    var w:        Writer     = Writer{src: f, p: p, code: code, out: ?out, closing: false, landing: landing, start: start};
+    p.layout.enter    = vector.init[frame.Rule](a);
+    p.layout.leave    = vector.init[frame.Rule](a);
+    var w:        Writer     = Writer{src: f, p: p, code: code, out: ?out, closing: false, landing: landing, wrap: wrap, framing: true, copying: false};
     val err_done: err[Error] = write(?w);
     if (sel err_done.err) {
         record.dnit(?out);
@@ -921,7 +961,7 @@ fun write(w: *Writer) err[Error] {
         i = i + 1;
     }
     i = 0;
-    for (i < f.blocks.len) {
+    for (i < f.blocks.len + w.wrap.count::usize) {
         val res_made: res[Block, function.Error] = function.block(?w.out.function);
         if (sel res_made.err) { ret err[Error].err{Error.made{res_made.err}}; }
         i = i + 1;
@@ -939,14 +979,11 @@ fun write(w: *Writer) err[Error] {
             val carried: err[Error] = origins(w, entry, record.NONE);
             if (sel carried.err) { ret carried; }
         }
-        if (b == w.start) {
-            var e:    Emit  = Emit{admitted: w.code, f: ?w.out.function, block: b, metadata: md, stack: w.out.layout.stack, scratches: w.p.scratches, scratch: opt[rf.Id].none{}};
-            val from: usize = w.out.function.instructions.len;
-            if (b != 0) {
-                # restore the entry unwind state after this block in any layout order
-                val saved: err[Error] = fact(w, from::u32, false, Statement.rule{frame.Rule.remember{}});
-                if (sel saved.err) { ret saved; }
-            }
+        w.framing = wrap.framed(w.wrap, b);
+        if (b == w.wrap.start) {
+            var e:        Emit       = Emit{admitted: w.code, f: ?w.out.function, block: b, metadata: md, stack: w.out.layout.stack, scratches: w.p.scratches, scratch: opt[rf.Id].none{}};
+            val from:     usize      = w.out.function.instructions.len;
+            val ruled:    usize      = w.out.facts.len;
             val err_done: err[Error] = prologue(w, ?e);
             if (sel err_done.err) { ret err_done; }
             if (w.p.bounded) {
@@ -957,15 +994,66 @@ fun write(w: *Writer) err[Error] {
             if (sel err_aligned.err) { ret err_aligned; }
             val err_origins: err[Error] = origins(w, from, record.NONE);
             if (sel err_origins.err) { ret err_origins; }
+            if (b != 0) {
+                val err_stated: err[Error] = states(w, ruled);
+                if (sel err_stated.err) { ret err_stated; }
+            }
         }
-        val list: Slice[Instruction] = function.instructions(f, b);
-        var k:    usize              = 0;
-        for (k < list.size) {
-            val err_done: err[Error] = instruction(w, b, list.data[k], k > 0 && w.p.facts.leads.data[list.data[k - 1]]);
-            if (sel err_done.err) { ret err_done; }
-            k = k + 1;
+        val err_written: err[Error] = body(w, b, b);
+        if (sel err_written.err) { ret err_written; }
+        i = i + 1;
+    }
+    w.framing = true;
+    w.copying = true;
+    i         = 0;
+    for (i < f.blocks.len && w.wrap.count != 0) {
+        val c: Block = wrap.target(w.wrap, i::u32);
+        if (c != i::u32) {
+            val err_copied: err[Error] = body(w, i::u32, c);
+            if (sel err_copied.err) { ret err_copied; }
         }
         i = i + 1;
     }
+    ret err[Error].ok{};
+}
+
+# the instructions of block `b` of the input written to block `to`
+fun body(w: *Writer, b: Block, to: Block) err[Error] {
+    val list: Slice[Instruction] = function.instructions(w.src, b);
+    var k:    usize              = 0;
+    for (k < list.size) {
+        val err_done: err[Error] = instruction(w, to, list.data[k], k > 0 && w.p.facts.leads.data[list.data[k - 1]]);
+        if (sel err_done.err) { ret err_done; }
+        k = k + 1;
+    }
+    ret err[Error].ok{};
+}
+
+# the rules a prologue set up past the entry stated from fact `ruled` on, kept so layout states the frame where code
+# with it set up follows code without it, and the rules that state the frame as at the entry: the canonical frame
+# address the stack pointer plus the bytes of the entry, each register a rule saved at its own value
+fun states(w: *Writer, ruled: usize) err[Error] {
+    val l: *Layout = ?w.out.layout;
+    l.start = w.wrap.start;
+    var k: usize = ruled;
+    for (k < w.out.facts.len) {
+        val s: Statement = w.out.facts.data[k].stated;
+        if (sel s.rule) {
+            val r:          frame.Rule                  = s.rule;
+            val res_pushed: res[usize, allocator.Error] = vector.push[frame.Rule](?l.enter, r);
+            if (sel res_pushed.err) { ret alloc_err(res_pushed.err); }
+            if (sel r.offset) {
+                val res_back: res[usize, allocator.Error] = vector.push[frame.Rule](?l.leave, frame.Rule.restore{r.offset.reg});
+                if (sel res_back.err) { ret alloc_err(res_back.err); }
+            }
+        }
+        k = k + 1;
+    }
+    if (l.enter.len == 0) { ret err[Error].ok{}; }
+
+    val res_at: res[frame.Offset, Error] = at_register(w, l.stack, fixed(l.entry::i64));
+    if (sel res_at.err) { ret err[Error].err{res_at.err}; }
+    val res_pushed: res[usize, allocator.Error] = vector.push[frame.Rule](?l.leave, frame.Rule.def_cfa{res_at.ok});
+    if (sel res_pushed.err) { ret alloc_err(res_pushed.err); }
     ret err[Error].ok{};
 }
