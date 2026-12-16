@@ -1,4 +1,5 @@
-# loop unrolling: a small innermost loop is copied, so each trip around the copied loop runs its body twice
+# loop unrolling: a small innermost loop is copied, so each trip around the copied loop runs its body twice, or four
+# times where it carries a reduction
 #
 # a counted loop (`mirl.pass.analysis.induction`) runs as pairs of trips with one test per pair. its count is known
 # before it runs where it stays while its stepping parameter differs from the bound, stepping by a power of two the
@@ -31,6 +32,15 @@
 # parameter goes. a value of the loop that code after it reads is read there through a new parameter of the block
 # the loop leaves to, which the loop's exit edge passes the value and the pair loop's passes its copy, and a debug
 # record after the loop that read it reads the parameter.
+#
+# a counted loop that carries a reduction (`Chain`): a parameter combined each trip by an operation that regroups
+# exactly, or a float sum or product where the build permits float reassociation (`mirl.transform.reduction`), runs
+# passes of WAYS trips the same way, WAYS copies in a ring, every test but one going: the gate reads the trips left
+# modulo a pass, and the loop itself runs trips ahead, its back edge entering the gate, until they are a whole number
+# of passes. each copy combines into a chain of its own, a parameter of every copy's header that starts at the operation's
+# identity, so the partial results of trips one after another are computed side by side, and an edge leaving the
+# pass loop passes the chains combined where it passed the one. the chains keep exactly the result of the one where
+# the operation regroups exactly, which is what the relaxation grants a float sum.
 #
 # any other loop is copied once. every back edge of the loop then enters the copy's header and every back edge of
 # the copy enters the loop's header, so a trip runs the loop's body and then the copy's. each copy keeps every exit
@@ -115,6 +125,7 @@ use mirl.ir.instruction.InstructionData;
 use mirl.ir.instruction.Request;
 use mirl.ir.module;
 use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Opcode;
 use mirl.ir.opcode.table;
 use mirl.ir.point;
 use type_table: mirl.ir.type.table;
@@ -143,6 +154,7 @@ use mirl.target.layout.Layout;
 use address_steps: mirl.target.steps;
 use mirl.transform.emit;
 use mirl.transform.emit.Site;
+use mirl.transform.reduction;
 use mirl.transform.region;
 
 # the pass: it adds blocks and moves edges, so it keeps no analysis
@@ -260,14 +272,16 @@ fun wrapped(v: u64, bits: u32) u64 {
     ret v & ((1::u64 << bits::u64) - 1);
 }
 
-# a counted loop the pass runs as pairs of trips
+# a counted loop the pass runs as passes of trips
 # ---
 # ct:      its count
 # st:      its stepping parameter
 # latch:   its one latch
 # entries: every edge into its header from outside it
-# bit:     the bit of the distance from the start to the bound that is the trips' parity, as a power of two
-# bottom:  the header is the latch, so the second copy keeps its test
+# bit:     the size of its step, a power of two, the lowest bit of the distance from the start to the bound the trips
+#          are read from
+# bottom:  the header is the latch, so the last copy keeps its test
+# ways:    the copies a pass runs, a power of two: two, or `WAYS` where the loop carries a reduction (`Chain`)
 rec Paired {
     ct:      Counted;
     st:      induction.Step;
@@ -275,6 +289,7 @@ rec Paired {
     entries: vector.Vector[Source];
     bit:     u64;
     bottom:  bool;
+    ways:    u64;
 }
 
 # the pair form of loop `n`, none where the loop is not one the form takes
@@ -345,7 +360,7 @@ fun paired_of(x: *region.Run, l: *Loops, ind: *Inductions, n: u32) opt[Paired] {
         q = q + 1;
     }
     if (entries.len == 0) { ret opt[Paired].none{}; }
-    ret opt[Paired].some{Paired{ct: ct, st: st, latch: latch, entries: entries, bit: bit, bottom: bottom}};
+    ret opt[Paired].some{Paired{ct: ct, st: st, latch: latch, entries: entries, bit: bit, bottom: bottom, ways: 2}};
 }
 
 # turn the branch ending block `k` into a jump along its edge into a block the copies made, from block `first` on
@@ -382,39 +397,47 @@ fun along(x: *region.Run, k: Block, e: usize) err[refusal.Error] {
     ret err[refusal.Error].ok{};
 }
 
-# make a stepping parameter of the second copy's header go: the second copy reads the sum the first copy's latch
-# passes it, and its own sum becomes the first copy's parameter plus twice the step. a parameter some edge into the
-# header passes anything else stays as it is
-fun collapse(x: *region.Run, r1: *Remap, r2: *Remap, h2: Block, sp: induction.Step) err[refusal.Error] {
-    val opt_p1: opt[Value] = remap.value(r1, sp.value);
-    val opt_p2: opt[Value] = remap.value(r2, sp.value);
-    val opt_n1: opt[Value] = remap.value(r1, sp.next);
-    val opt_n2: opt[Value] = remap.value(r2, sp.next);
-    if (sel opt_p1.none) { ret err[refusal.Error].ok{}; }
-    if (sel opt_p2.none) { ret err[refusal.Error].ok{}; }
-    if (sel opt_n1.none) { ret err[refusal.Error].ok{}; }
-    if (sel opt_n2.none) { ret err[refusal.Error].ok{}; }
-    val p1: Value = opt_p1.some;
-    val p2: Value = opt_p2.some;
-    val n1: Value = opt_n1.some;
+# the copies a pass of a loop carrying a reduction runs, where they fit `SIZE` twice over as a pair does: one chain of a
+# reduction per copy, so as many partial results are in flight as an add of a few cycles' latency issued a few times
+# a cycle keeps busy
+val WAYS: u64 = 4;
+
+# make stepping parameter `sp` of the header `hj` of copy `j` of a pass go, `j` from one: copy j reads the first
+# copy's parameter plus j steps, the sum the first copy's latch passes where j is one and a sum made ahead of `jump`,
+# the branch into `hj`, otherwise, and the last copy's own sum becomes the first copy's parameter plus as many steps as
+# the pass runs copies, which wraps where the steps did: a pass advances the parameter once. a parameter some edge
+# into the header passes anything but the sum of the copy before stays as it is
+fun restep(x: *region.Run, r0: *Remap, rp: *Remap, rj: *Remap, hj: Block, jump: Instruction, sp: induction.Step, j: u64, ways: u64) err[refusal.Error] {
+    val opt_p0: opt[Value] = remap.value(r0, sp.value);
+    val opt_pj: opt[Value] = remap.value(rj, sp.value);
+    val opt_n0: opt[Value] = remap.value(r0, sp.next);
+    val opt_np: opt[Value] = remap.value(rp, sp.next);
+    val opt_nj: opt[Value] = remap.value(rj, sp.next);
+    if (sel opt_p0.none) { ret err[refusal.Error].ok{}; }
+    if (sel opt_pj.none) { ret err[refusal.Error].ok{}; }
+    if (sel opt_n0.none) { ret err[refusal.Error].ok{}; }
+    if (sel opt_np.none) { ret err[refusal.Error].ok{}; }
+    if (sel opt_nj.none) { ret err[refusal.Error].ok{}; }
+    val p0: Value = opt_p0.some;
+    val pj: Value = opt_pj.some;
     val b:  *Body = region.body_of(x);
     var k:  usize = 0;
-    for (k < b.blocks.data[h2].parameters.len && b.blocks.data[h2].parameters.data[k] != p2) { k = k + 1; }
-    if (k == b.blocks.data[h2].parameters.len) { ret err[refusal.Error].ok{}; }
+    for (k < b.blocks.data[hj].parameters.len && b.blocks.data[hj].parameters.data[k] != pj) { k = k + 1; }
+    if (k == b.blocks.data[hj].parameters.len) { ret err[refusal.Error].ok{}; }
     var q: usize = 0;
-    for (q < b.blocks.data[h2].predecessors.len) {
-        val d: *InstructionData = ?b.instructions.data[b.blocks.data[h2].predecessors.data[q].instruction];
+    for (q < b.blocks.data[hj].predecessors.len) {
+        val d: *InstructionData = ?b.instructions.data[b.blocks.data[hj].predecessors.data[q].instruction];
         var e: usize            = 0;
         for (e < d.edges.len) {
-            if (d.edges.data[e].block == h2 && d.edges.data[e].arguments.data[k] != n1) { ret err[refusal.Error].ok{}; }
+            if (d.edges.data[e].block == hj && d.edges.data[e].arguments.data[k] != opt_np.some) { ret err[refusal.Error].ok{}; }
             e = e + 1;
         }
         q = q + 1;
     }
-    val opt_made: opt[*InstructionData] = read.made(b, opt_n2.some);
+    val opt_made: opt[*InstructionData] = read.made(b, opt_nj.some);
     if (sel opt_made.none) { ret err[refusal.Error].ok{}; }
     val d: *InstructionData = opt_made.some;
-    if (d.operands.len != 2 || d.operands.data[0] != p2)                             { ret err[refusal.Error].ok{}; }
+    if (d.operands.len != 2 || d.operands.data[0] != pj)                             { ret err[refusal.Error].ok{}; }
     if (d.opcode != table.ADD && d.opcode != table.SUB && d.opcode != table.PTR_ADD) { ret err[refusal.Error].ok{}; }
     val opt_by: opt[i64] = constants.constant_of(x.c.m, b, d.operands.data[1]);
     if (sel opt_by.none) { ret err[refusal.Error].ok{}; }
@@ -422,35 +445,57 @@ fun collapse(x: *region.Run, r1: *Remap, r2: *Remap, h2: Block, sp: induction.St
     val by_bits: u32  = integer_bits(x, by_type);
     if (by_bits == 0) { ret err[refusal.Error].ok{}; }
     val code: u32 = d.opcode;
-    val def:  Def = b.values.data[opt_n2.some].def;
+    val def:  Def = b.values.data[opt_nj.some].def;
     if (!(sel def.result)) { ret err[refusal.Error].ok{}; }
     val i: Instruction = def.result.instruction;
 
     var st: Site = emit.init(x.c.m, x.f, b, x.scratch);
     fin { emit.dnit(?st); }
-    val res_twice: res[Value, refusal.Error] = emit.word_constant(?st, by_type, wrapped(opt_by.some::u64 * 2, by_bits));
-    if (sel res_twice.err) { ret err[refusal.Error].err{res_twice.err}; }
-    emit.begin(?st, i);
-    emit.end(?st, i);
-    emit.binary(?st, code, p1, res_twice.ok);
+    var at: Value = opt_n0.some;
+    if (j > 1) {
+        val res_by: res[Value, refusal.Error] = emit.word_constant(?st, by_type, wrapped(opt_by.some::u64 * j, by_bits));
+        if (sel res_by.err) { ret err[refusal.Error].err{res_by.err}; }
+        emit.begin(?st, jump);
+        at = emit.binary(?st, code, p0, res_by.ok);
+    }
+    if (j + 1 == ways) {
+        val res_all: res[Value, refusal.Error] = emit.word_constant(?st, by_type, wrapped(opt_by.some::u64 * ways, by_bits));
+        if (sel res_all.err) { ret err[refusal.Error].err{res_all.err}; }
+        emit.begin(?st, i);
+        emit.end(?st, i);
+        emit.binary(?st, code, p0, res_all.ok);
+    }
     val err_built: err[refusal.Error] = emit.done(?st);
     if (sel err_built.err) { ret err_built; }
-    val err_moved: err[refusal.Error] = edit(body.replace(x.c.m, x.f, p2, n1, Records.follow{}));
+    val err_moved: err[refusal.Error] = edit(body.replace(x.c.m, x.f, pj, at, Records.follow{}));
     if (sel err_moved.err) { ret err_moved; }
-    ret edit(body.remove_parameter(x.c.m, x.f, h2, k::u32));
+    ret edit(body.remove_parameter(x.c.m, x.f, hj, k::u32));
 }
 
-# the block each edge into a paired loop enters: the loop itself, which runs one trip ahead of the pair loop, where
-# the parity of the tests that stay is wrong for the pair loop, else the pair loop. an edge whose start and the bound
-# are constants enters its block directly, and every other edge enters a block that tests the parity bit of what it
-# passes and goes on to one or the other, passing it on. where none enters the loop itself, its `blocks` go
-fun enter_pairs(x: *region.Run, p: *Paired, head: Block, h1: Block, blocks: Slice[u32]) err[refusal.Error] {
-    # the first copy keeps the test where the stays before the leaving one are even, the second where they are odd,
-    # and they are the trips, or one fewer where the test reads the latch's sum
-    val odd_peels: bool     = p.ct.next == p.bottom;
+# the trips left, modulo a pass, at which the pass loop is entered: its kept test stays as many times as the trips, or
+# one fewer where the test reads the sum the latch passes, and it must leave at the first copy's test of a pass, or at
+# the last copy's where the header is the latch
+fun entered_at(p: *Paired) u64 {
+    var r: u64 = 0;
+    if (p.ct.next) { r = 1; }
+    if (p.bottom)  { r = r + p.ways - 1; }
+    ret r & (p.ways - 1);
+}
+
+# the distance from stepping parameter `at` to the bound in the direction the loop steps
+fun ahead(st: *Site, p: *Paired, at: Value) Value {
+    if (p.st.step < 0) { ret emit.binary(st, table.SUB, at, p.ct.bound); }
+    ret emit.binary(st, table.SUB, p.ct.bound, at);
+}
+
+# the block each edge into a pass loop enters: the loop itself, which runs a trip ahead of the pass loop, where the
+# trips left are not the pass loop's residue (`entered_at`), else the pass loop. an edge whose start and the bound are
+# constants enters its block directly, and every other edge enters the gate (`gated`). where none enters the loop
+# itself, its `blocks` go. `extra` are the starts of the pass loop's own parameters, which an edge into it passes after
+# the header's
+fun enter_pairs(x: *region.Run, p: *Paired, head: Block, h1: Block, blocks: Slice[u32], extra: Slice[Value], gate: Block) err[refusal.Error] {
     val opt_bound: opt[i64] = constants.constant_of(x.c.m, region.body_of(x), p.ct.bound);
-    var gate:      Block    = graph.NONE;
-    var peeled:    bool     = false;
+    var peeled:    bool     = gate != graph.NONE;
     var k:         usize    = 0;
     for (k < p.entries.len) {
         val src:    Source                       = p.entries.data[k];
@@ -469,21 +514,30 @@ fun enter_pairs(x: *region.Run, p: *Paired, head: Block, h1: Block, blocks: Slic
         var distance:  opt[u64]     = opt[u64].none{};
         if (passed.data[p.st.index] == p.ct.bound) { distance = opt[u64].some{0}; }
         if (sel opt_start.some) {
-            if (sel opt_bound.some) { distance = opt[u64].some{opt_bound.some::u64 - opt_start.some::u64}; }
+            if (sel opt_bound.some) {
+                if (p.st.step < 0) { distance = opt[u64].some{opt_start.some::u64 - opt_bound.some::u64}; }
+                or                 { distance = opt[u64].some{opt_bound.some::u64 - opt_start.some::u64}; }
+            }
         }
         if (sel distance.some) {
-            into = h1;
-            if (((distance.some & p.bit) != 0) == odd_peels) { into = head; }
+            into = head;
+            if (((distance.some - entered_at(p) * p.bit) & (p.ways * p.bit - 1)) == 0) { into = h1; }
         }
         if (into == graph.NONE) {
             if (gate == graph.NONE) {
-                val res_gate: res[Block, refusal.Error] = gated(x, p, head, h1, odd_peels);
+                val res_gate: res[Block, refusal.Error] = gated(x, p, head, h1, extra);
                 if (sel res_gate.err) { ret err[refusal.Error].err{res_gate.err}; }
                 gate = res_gate.ok;
             }
             into = gate;
         }
-        if (into != head) {
+        if (into == h1) {
+            val res_joined: res[Slice[Value], refusal.Error] = joined(x, passed, extra);
+            if (sel res_joined.err) { ret err[refusal.Error].err{res_joined.err}; }
+            val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, src.branch, src.edge, into, res_joined.ok));
+            if (sel err_moved.err) { ret err_moved; }
+        }
+        or (into != head) {
             val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, src.branch, src.edge, into, passed));
             if (sel err_moved.err) { ret err_moved; }
         }
@@ -494,9 +548,23 @@ fun enter_pairs(x: *region.Run, p: *Paired, head: Block, h1: Block, blocks: Slic
     ret edit(body.erase_unreached(x.c.m, x.f, Slice[Block]{data: blocks.data, size: blocks.size}));
 }
 
-# a block taking the header's parameters that enters the loop itself where the parity bit of the distance from the
-# stepping parameter it takes to the bound says one trip runs ahead, else the pair loop, passing its parameters on
-fun gated(x: *region.Run, p: *Paired, head: Block, h1: Block, odd_peels: bool) res[Block, refusal.Error] {
+# what an edge into the header passes followed by `extra`, the starts of the pass loop's own parameters
+fun joined(x: *region.Run, passed: Slice[Value], extra: Slice[Value]) res[Slice[Value], refusal.Error] {
+    val res_all: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, passed.size + extra.size + 1);
+    if (sel res_all.err) { ret region.refused[Slice[Value]](res_all.err); }
+    var k: usize = 0;
+    for (k < passed.size + extra.size) {
+        if (k < passed.size) { res_all.ok[k] = passed.data[k]; }
+        or                   { res_all.ok[k] = extra.data[k - passed.size]; }
+        k = k + 1;
+    }
+    ret res[Slice[Value], refusal.Error].ok{Slice[Value]{data: res_all.ok, size: passed.size + extra.size}};
+}
+
+# a block taking the header's parameters that enters the pass loop where the trips left from the stepping parameter
+# it takes are the pass loop's residue (`entered_at`), read off the distance to the bound, and the loop itself otherwise,
+# which runs a trip ahead, passing its parameters on and to the pass loop the starts of its own parameters (`extra`)
+fun gated(x: *region.Run, p: *Paired, head: Block, h1: Block, extra: Slice[Value]) res[Block, refusal.Error] {
     val b:         *Body                              = region.body_of(x);
     val params:    usize                              = b.blocks.data[head].parameters.len;
     val res_decls: res[*Declaration, allocator.Error] = allocator.zallocate[Declaration](x.scratch, params + 1);
@@ -512,10 +580,12 @@ fun gated(x: *region.Run, p: *Paired, head: Block, h1: Block, odd_peels: bool) r
     val word: Type = b.values.data[p.st.value].type;
     var st:   Site = emit.init(x.c.m, x.f, b, x.scratch);
     fin { emit.dnit(?st); }
-    val res_bit:  res[Value, refusal.Error] = emit.word_constant(?st, word, p.bit);
-    val res_zero: res[Value, refusal.Error] = emit.word_constant(?st, word, 0);
-    if (sel res_bit.err)  { ret res[Block, refusal.Error].err{res_bit.err}; }
-    if (sel res_zero.err) { ret res[Block, refusal.Error].err{res_zero.err}; }
+    val res_mask:  res[Value, refusal.Error] = emit.word_constant(?st, word, p.ways * p.bit - 1);
+    val res_shift: res[Value, refusal.Error] = emit.word_constant(?st, word, entered_at(p) * p.bit);
+    val res_zero:  res[Value, refusal.Error] = emit.word_constant(?st, word, 0);
+    if (sel res_mask.err)  { ret res[Block, refusal.Error].err{res_mask.err}; }
+    if (sel res_shift.err) { ret res[Block, refusal.Error].err{res_shift.err}; }
+    if (sel res_zero.err)  { ret res[Block, refusal.Error].err{res_zero.err}; }
     val gate: Block = builder.block(?st.bld, Slice[Declaration]{data: res_decls.ok, size: params});
     k = 0;
     for (k < params) {
@@ -523,18 +593,23 @@ fun gated(x: *region.Run, p: *Paired, head: Block, h1: Block, odd_peels: bool) r
         k              = k + 1;
     }
     builder.at_end(?st.bld, gate);
-    val held: Value = emit.binary(?st, table.AND, emit.binary(?st, table.SUB, p.ct.bound, res_args.ok[p.st.index]), res_bit.ok);
-    var code: u32   = table.EQ;
-    if (odd_peels) { code = table.NE; }
-    fork(?st, emit.binary(?st, code, held, res_zero.ok), head, h1, Slice[Value]{data: res_args.ok, size: params});
+    var left: Value = ahead(?st, p, res_args.ok[p.st.index]);
+    if (entered_at(p) != 0) { left = emit.binary(?st, table.SUB, left, res_shift.ok); }
+    val held:       Value                            = emit.binary(?st, table.AND, left, res_mask.ok);
+    val passed:     Slice[Value]                     = Slice[Value]{data: res_args.ok, size: params};
+    val res_joined: res[Slice[Value], refusal.Error] = joined(x, passed, extra);
+    if (sel res_joined.err) { ret res[Block, refusal.Error].err{res_joined.err}; }
+    var ops:     [1]Value  = [1]Value{emit.binary(?st, table.NE, held, res_zero.ok)};
+    var targets: [2]Branch = [2]Branch{Branch{block: head, arguments: passed}, Branch{block: h1, arguments: res_joined.ok}};
+    builder.emit(?st.bld, Request{opcode: table.CBR, operands: Slice[Value]{data: ?ops[0], size: 1}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?targets[0], size: 2}});
     val err_built: err[refusal.Error] = emit.done(?st);
     if (sel err_built.err) { ret res[Block, refusal.Error].err{err_built.err}; }
     ret res[Block, refusal.Error].ok{gate};
 }
 
-# merge into block `k` each block of the second copy its jump alone enters, so the pair's trips run in one block where
-# the loop's body is one
-fun merge(x: *region.Run, k: Block, r2: *Remap, blocks: Slice[u32]) err[refusal.Error] {
+# merge into block `k` each block of copy `r` its jump alone enters, so a pass's trips run in one block where the
+# loop's body is one
+fun merge(x: *region.Run, k: Block, r: *Remap, blocks: Slice[u32]) err[refusal.Error] {
     for {
         val b: *Body            = region.body_of(x);
         val t: Instruction      = b.blocks.data[k].last;
@@ -545,7 +620,7 @@ fun merge(x: *region.Run, k: Block, r2: *Remap, blocks: Slice[u32]) err[refusal.
         var ours: bool  = false;
         var j:    usize = 0;
         for (j < blocks.size) {
-            val opt_copy: opt[Block] = remap.block(r2, blocks.data[j]);
+            val opt_copy: opt[Block] = remap.block(r, blocks.data[j]);
             if (sel opt_copy.some) {
                 if (opt_copy.some == to) { ours = true; }
             }
@@ -558,70 +633,454 @@ fun merge(x: *region.Run, k: Block, r2: *Remap, blocks: Slice[u32]) err[refusal.
     ret err[refusal.Error].ok{};
 }
 
-# run a counted loop as pairs of trips: two copies of it make the pair loop, one copy's test going, and the loop
-# itself runs one trip ahead of them where the parity needs it
-fun pair(x: *region.Run, l: *Loops, ind: *Inductions, n: u32, p: *Paired, blocks: Slice[u32], exit: u32, out: *vector.Vector[Value]) res[bool, refusal.Error] {
-    val head:  Block = loops.loop(l, n).header;
-    val first: usize = region.body_of(x).blocks.len;
-    var r1:    Remap = remap.init(x.c.m.a);
-    fin { remap.dnit(?r1); }
-    var r2: Remap = remap.init(x.c.m.a);
-    fin { remap.dnit(?r2); }
-    val err_one: err[Error] = copy.region(x.c.m, x.f, x.f, Slice[Block]{data: blocks.data, size: blocks.size}, ?r1);
-    if (sel err_one.err) { ret res[bool, refusal.Error].err{refusal.Error.cfg{err_one.err}}; }
-    val err_two: err[Error] = copy.region(x.c.m, x.f, x.f, Slice[Block]{data: blocks.data, size: blocks.size}, ?r2);
-    if (sel err_two.err) { ret res[bool, refusal.Error].err{refusal.Error.cfg{err_two.err}}; }
-    val opt_h1: opt[Block] = remap.block(?r1, head);
-    val opt_h2: opt[Block] = remap.block(?r2, head);
-    val opt_l1: opt[Block] = remap.block(?r1, p.latch);
-    val opt_l2: opt[Block] = remap.block(?r2, p.latch);
-    if (sel opt_h1.none) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.block{head}}}; }
-    if (sel opt_h2.none) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.block{head}}}; }
-    if (sel opt_l1.none) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.block{p.latch}}}; }
-    if (sel opt_l2.none) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.block{p.latch}}}; }
-    val h1: Block = opt_h1.some;
-    val h2: Block = opt_h2.some;
+# a reduction a counted loop carries, which the pass form keeps as one chain per copy: a header parameter, no stepping
+# one, whose one reader in the loop is an operation combining it with one other value that regroups
+# (`mirl.transform.reduction.reduction_of`), the operation's result read in the loop by nothing but the branch back,
+# passing it in the parameter's place, and either read otherwise only by edges leaving the loop. copy j of a pass
+# combines into chain j, a parameter of every copy's header, the first copy's chain the parameter itself and every
+# other one starting at the operation's identity, so the chains of trips one after another run side by side, and an
+# edge leaving the pass loop passes the chains combined where it passed one
+# ---
+# index:  the parameter's position among the header's
+# op:     the operation
+# reduce: the reduction of its partial results (`mirl.transform.reduction.reduction_of`)
+rec Chain {
+    index:  u32;
+    op:     Instruction;
+    reduce: Opcode;
+}
 
-    var err_back: err[refusal.Error] = region.redirect(x, region.body_of(x).blocks.data[opt_l1.some].last, h1, h2);
-    if (!(sel err_back.err)) { err_back = region.redirect(x, region.body_of(x).blocks.data[opt_l2.some].last, h2, h1); }
-    if (!(sel err_back.err)) { err_back = region.redirect(x, region.body_of(x).blocks.data[p.latch].last, head, h1); }
-    if (sel err_back.err)    { ret res[bool, refusal.Error].err{err_back.err}; }
-    var dropped: Block  = h2;
-    var kept:    *Remap = ?r1;
-    if (p.bottom) {
-        dropped = h1;
-        kept    = ?r2;
+# whether instruction `i` of the loop reads `v` only as an argument of edges leaving the loop
+fun leaves_with(x: *region.Run, i: Instruction, v: Value) bool {
+    val d: *InstructionData = ?region.body_of(x).instructions.data[i];
+    var k: usize            = 0;
+    for (k < d.operands.len) {
+        if (d.operands.data[k] == v) { ret false; }
+        k = k + 1;
     }
-    val followed: err[refusal.Error] = region.follow(x, blocks, kept);
-    if (sel followed.err) { ret res[bool, refusal.Error].err{followed.err}; }
-    val err_dropped: err[refusal.Error] = drop_test(x, dropped, first);
-    if (sel err_dropped.err) { ret res[bool, refusal.Error].err{err_dropped.err}; }
+    var e: usize = 0;
+    for (e < d.edges.len) {
+        val to: Block = d.edges.data[e].block;
+        var a:  usize = 0;
+        for (a < d.edges.data[e].arguments.len) {
+            if (d.edges.data[e].arguments.data[a] == v && to::usize < x.inside.len && x.inside.data[to]) { ret false; }
+            a = a + 1;
+        }
+        e = e + 1;
+    }
+    ret true;
+}
 
-    var err_marked: err[allocator.Error] = region.mark_copies(x, blocks, ?r1);
-    if (!(sel err_marked.err)) { err_marked = region.mark_copies(x, blocks, ?r2); }
-    if (sel err_marked.err)    { ret region.refused[bool](err_marked.err); }
+# whether the latch's branch `t` passes `r` along each edge to the header at position `k` and nowhere else into the
+# loop
+fun passes_back(x: *region.Run, t: Instruction, head: Block, r: Value, k: usize) bool {
+    val d:    *InstructionData = ?region.body_of(x).instructions.data[t];
+    var back: bool             = false;
+    var e:    usize            = 0;
+    for (e < d.edges.len) {
+        val to: Block = d.edges.data[e].block;
+        var a:  usize = 0;
+        for (a < d.edges.data[e].arguments.len) {
+            val here: bool = d.edges.data[e].arguments.data[a] == r;
+            if (to == head && (a == k) != here)                                      { ret false; }
+            if (to != head && here && to::usize < x.inside.len && x.inside.data[to]) { ret false; }
+            a = a + 1;
+        }
+        if (to == head) { back = true; }
+        e = e + 1;
+    }
+    ret back;
+}
+
+# the chains loop `n`, which the pass form takes, carries (`Chain`), each read after the loop
+fun chains_of(x: *region.Run, l: *Loops, ind: *Inductions, n: u32, p: *Paired, out: *vector.Vector[Chain]) err[allocator.Error] {
+    val b:     *Body                 = region.body_of(x);
+    val head:  Block                 = loops.loop(l, n).header;
+    val t:     Instruction           = b.blocks.data[p.latch].last;
+    val steps: Slice[induction.Step] = induction.steps(ind, n);
+    var k:     usize                 = 0;
+    for (k < b.blocks.data[head].parameters.len) {
+        var stepping: bool  = false;
+        var j:        usize = 0;
+        for (j < steps.size) {
+            if (steps.data[j].index::usize == k) { stepping = true; }
+            j = j + 1;
+        }
+        val pv: Value = b.blocks.data[head].parameters.data[k];
+        var r:  Value = pv;
+        var e:  usize = 0;
+        for (e < b.instructions.data[t].edges.len) {
+            if (b.instructions.data[t].edges.data[e].block == head) { r = b.instructions.data[t].edges.data[e].arguments.data[k]; }
+            e = e + 1;
+        }
+        val def: Def         = b.values.data[r].def;
+        var op:  Instruction = NO_INSTRUCTION;
+        if (sel def.result) { op = def.result.instruction; }
+        if (!stepping && op != NO_INSTRUCTION && passes_back(x, t, head, r, k) && (region.escapes(x, pv) || region.escapes(x, r))) {
+            val d:      *InstructionData = ?b.instructions.data[op];
+            var reduce: Opcode           = 0;
+            var ok:     bool             = region.within(x, op) && d.results.len == 1 && d.operands.len == 2;
+            if (ok) { ok = (d.operands.data[0] == pv) != (d.operands.data[1] == pv); }
+            if (ok) {
+                val opt_reduce: opt[Opcode] = reduction.reduction_of(x.c.floats, d.opcode);
+                if (sel opt_reduce.some) { reduce = opt_reduce.some; }
+                ok = sel opt_reduce.some;
+            }
+            var u: usize = 0;
+            for (ok && u < b.values.data[pv].uses.len) {
+                val i: Instruction = b.values.data[pv].uses.data[u].instruction;
+                if (region.within(x, i) && i != op && !leaves_with(x, i, pv)) { ok = false; }
+                u = u + 1;
+            }
+            u = 0;
+            for (ok && u < b.values.data[r].uses.len) {
+                val i: Instruction = b.values.data[r].uses.data[u].instruction;
+                if (region.within(x, i) && i != t && !leaves_with(x, i, r)) { ok = false; }
+                u = u + 1;
+            }
+            if (ok) {
+                val res_pushed: res[usize, allocator.Error] = vector.push[Chain](out, Chain{index: k::u32, op: op, reduce: reduce});
+                if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+            }
+        }
+        k = k + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# one chain of a pass loop as the copy that keeps the test holds it: the values of the chains at its header, the
+# parameter first, and its own result
+# ---
+# held:   the chains' values at the kept copy's header, `ways` of them, the first the loop's own parameter
+# result: the kept copy's result, which replaced its chain's value
+# own:    the chain the kept copy combines into
+rec Held {
+    held:   Slice[Value];
+    result: Value;
+    own:    usize;
+}
+
+# split each chain of a pass loop into one per copy (`Chain`): every copy's header takes a parameter per chain but the
+# first, copy j's operation reads chain j in place of the parameter and its branch on passes chain j its result and
+# every other chain on as it found it. the first copy's header is entered from outside the pass loop with each new
+# chain at the identity, into `starts`
+fun split(x: *region.Run, chains: *vector.Vector[Chain], head: Block, latch: Block, maps: *Remap, ways: usize, keep: usize, held: *vector.Vector[Held], starts: *vector.Vector[Value]) err[refusal.Error] {
+    var site: Site = emit.init(x.c.m, x.f, region.body_of(x), x.scratch);
+    fin { emit.dnit(?site); }
+    var c: usize = 0;
+    for (c < chains.len) {
+        val ch:           Chain                     = chains.data[c];
+        var b:            *Body                     = region.body_of(x);
+        val pv:           Value                     = b.blocks.data[head].parameters.data[ch.index];
+        val r:            Value                     = b.instructions.data[ch.op].results.data[0];
+        val res_identity: res[Value, refusal.Error] = reduction.identity(?site, ch.reduce, b.values.data[pv].type);
+        if (sel res_identity.err) { ret err[refusal.Error].err{res_identity.err}; }
+        val decl: Declaration = Declaration{type: b.values.data[pv].type, secret: b.values.data[pv].secret};
+
+        # the chains at each copy's header, row j for copy j, each new one at the identity along every edge for now
+        val res_rows: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, ways * ways + 1);
+        val res_ends: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, ways + 1);
+        if (sel res_rows.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_rows.err}}; }
+        if (sel res_ends.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_ends.err}}; }
+        val rows: *Value = res_rows.ok;
+        var j:    usize  = 0;
+        for (j < ways) {
+            val opt_h: opt[Block] = remap.block(?maps[j], head);
+            val opt_p: opt[Value] = remap.value(?maps[j], pv);
+            val opt_n: opt[Value] = remap.value(?maps[j], r);
+            if (sel opt_h.none) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.block{head}}}; }
+            if (sel opt_p.none) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.value{pv}}}; }
+            if (sel opt_n.none) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.value{r}}}; }
+            rows[j * ways] = opt_p.some;
+            res_ends.ok[j] = opt_n.some;
+            var i: usize = 1;
+            for (i < ways) {
+                b = region.body_of(x);
+                val preds:  usize                        = b.blocks.data[opt_h.some].predecessors.len;
+                val res_in: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, preds + 1);
+                if (sel res_in.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_in.err}}; }
+                var q: usize = 0;
+                for (q < preds) {
+                    res_in.ok[q] = res_identity.ok;
+                    q            = q + 1;
+                }
+                val res_q: res[Value, module.Error] = body.add_parameter(x.c.m, x.f, opt_h.some, decl, Slice[Value]{data: res_in.ok, size: preds});
+                if (sel res_q.err) { ret err[refusal.Error].err{refusal.Error.ir{res_q.err}}; }
+                rows[j * ways + i] = res_q.ok;
+                if (j == 0) {
+                    val res_start: res[usize, allocator.Error] = vector.push[Value](starts, res_identity.ok);
+                    if (sel res_start.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_start.err}}; }
+                }
+                i = i + 1;
+            }
+            j = j + 1;
+        }
+
+        # copy j's operation reads chain j, and its branch on passes chain j its result and every other chain on
+        j = 0;
+        for (j < ways) {
+            if (j != 0) {
+                val def: Def = region.body_of(x).values.data[res_ends.ok[j]].def;
+                if (!(sel def.result)) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.value{res_ends.ok[j]}}}; }
+                val err_read: err[refusal.Error] = edit(body.substitute(x.c.m, x.f, def.result.instruction, rows[j * ways], rows[j * ways + j]));
+                if (sel err_read.err) { ret err_read; }
+            }
+            val opt_l:    opt[Block] = remap.block(?maps[j], latch);
+            val opt_next: opt[Block] = remap.block(?maps[(j + 1) % ways], head);
+            if (sel opt_l.none)    { ret err[refusal.Error].err{refusal.Error.ir{module.Error.block{latch}}}; }
+            if (sel opt_next.none) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.block{head}}}; }
+            val t: Instruction = region.body_of(x).blocks.data[opt_l.some].last;
+            var e: usize       = 0;
+            for (e < region.body_of(x).instructions.data[t].edges.len) {
+                b = region.body_of(x);
+                if (b.instructions.data[t].edges.data[e].block == opt_next.some) {
+                    val count:    usize                        = b.instructions.data[t].edges.data[e].arguments.len;
+                    val res_args: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, count + 1);
+                    if (sel res_args.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_args.err}}; }
+                    var a: usize = 0;
+                    for (a < count) {
+                        res_args.ok[a] = b.instructions.data[t].edges.data[e].arguments.data[a];
+                        a              = a + 1;
+                    }
+                    # the chains this one adds are the last `ways - 1` parameters of the next header
+                    val base: usize = count - (ways - 1);
+                    var i:    usize = 0;
+                    for (i < ways) {
+                        var passed: Value = rows[j * ways + i];
+                        if (i == j) { passed = res_ends.ok[j]; }
+                        if (i == 0) { res_args.ok[ch.index] = passed; }
+                        or          { res_args.ok[base + i - 1] = passed; }
+                        i = i + 1;
+                    }
+                    val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, t, e::u32, opt_next.some, Slice[Value]{data: res_args.ok, size: count}));
+                    if (sel err_moved.err) { ret err_moved; }
+                }
+                e = e + 1;
+            }
+            j = j + 1;
+        }
+        val res_held: res[usize, allocator.Error] = vector.push[Held](held, Held{held: Slice[Value]{data: ?rows[keep * ways], size: ways}, result: res_ends.ok[keep], own: keep});
+        if (sel res_held.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_held.err}}; }
+        c = c + 1;
+    }
+    ret emit.done(?site);
+}
+
+# the chains of `h` combined where the kept copy's edge leaving the loop passes `v`: its chains as its header holds
+# them where `v` is the loop's own parameter there, and with its own result in place of the chain it combines into
+# where `v` is that result, false where `v` is neither
+fun combined(st: *Site, reduce: Opcode, h: *Held, v: Value, into: *Value) bool {
+    val whole: bool = v == h.held.data[0];
+    if (!whole && v != h.result) { ret false; }
+    var at: Value = 0;
+    var i:  usize = 0;
+    for (i < h.held.size) {
+        var each: Value = h.held.data[i];
+        if (!whole && i == h.own) { each = h.result; }
+        if (i == 0)               { at = each; }
+        or                        { at = reduction.combine(st, reduce, at, each); }
+        i = i + 1;
+    }
+    @into = at;
+    ret true;
+}
+
+# move each edge leaving the pass loop from the kept copy that passes a value of a chain through a block of its own
+# that combines the chains and passes the whole reduction on (`combined`)
+fun combine(x: *region.Run, chains: *vector.Vector[Chain], held: *vector.Vector[Held], kept: *Remap, blocks: Slice[u32]) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < blocks.size) {
+        val opt_copy: opt[Block] = remap.block(kept, blocks.data[k]);
+        if (sel opt_copy.none) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.block{blocks.data[k]}}}; }
+        val t: Instruction = region.body_of(x).blocks.data[opt_copy.some].last;
+        var e: usize       = 0;
+        for (e < region.body_of(x).instructions.data[t].edges.len) {
+            val b:     *Body = region.body_of(x);
+            val to:    Block = b.instructions.data[t].edges.data[e].block;
+            val count: usize = b.instructions.data[t].edges.data[e].arguments.len;
+            var hits:  bool  = false;
+            var a:     usize = 0;
+            for (a < count) {
+                val v: Value = b.instructions.data[t].edges.data[e].arguments.data[a];
+                var c: usize = 0;
+                for (c < held.len) {
+                    if (v == held.data[c].held.data[0] || v == held.data[c].result) { hits = true; }
+                    c = c + 1;
+                }
+                a = a + 1;
+            }
+            if (hits && !(to::usize < x.inside.len && x.inside.data[to])) {
+                val res_args: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, count + 1);
+                if (sel res_args.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_args.err}}; }
+                var st: Site = emit.init(x.c.m, x.f, b, x.scratch);
+                fin { emit.dnit(?st); }
+                val z: Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+                builder.at_end(?st.bld, z);
+                a = 0;
+                for (a < count) {
+                    val v: Value = region.body_of(x).instructions.data[t].edges.data[e].arguments.data[a];
+                    res_args.ok[a] = v;
+                    var c: usize = 0;
+                    for (c < held.len) {
+                        var whole: Value = v;
+                        if (combined(?st, chains.data[c].reduce, ?held.data[c], v, ?whole)) { res_args.ok[a] = whole; }
+                        c = c + 1;
+                    }
+                    a = a + 1;
+                }
+                var targets: [1]Branch = [1]Branch{Branch{block: to, arguments: Slice[Value]{data: res_args.ok, size: count}}};
+                builder.emit(?st.bld, Request{opcode: table.BR, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?targets[0], size: 1}});
+                val err_built: err[refusal.Error] = emit.done(?st);
+                if (sel err_built.err) { ret err_built; }
+                val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, t, e::u32, z, Slice[Value]{data: nil, size: 0}));
+                if (sel err_moved.err) { ret err_moved; }
+            }
+            e = e + 1;
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# run a counted loop as passes of `ways` trips: as many copies of it make the pass loop, every copy's test but one going,
+# and the loop itself runs a trip ahead of them where the trips left are not a whole number of passes, entering the
+# pass loop at once where it runs pairs, as a trip ahead makes the count even, and through the gate otherwise
+fun pair(x: *region.Run, l: *Loops, ind: *Inductions, n: u32, p: *Paired, blocks: Slice[u32], exit: u32, out: *vector.Vector[Value], chains: *vector.Vector[Chain]) res[bool, refusal.Error] {
+    val head:     Block                        = loops.loop(l, n).header;
+    val first:    usize                        = region.body_of(x).blocks.len;
+    val ways:     usize                        = p.ways::usize;
+    val res_maps: res[*Remap, allocator.Error] = allocator.zallocate[Remap](x.scratch, ways);
+    if (sel res_maps.err) { ret region.refused[bool](res_maps.err); }
+    val maps: *Remap = res_maps.ok;
+    var made: usize  = 0;
+    fin {
+        var m: usize = 0;
+        for (m < made) {
+            remap.dnit(?maps[m]);
+            m = m + 1;
+        }
+    }
+    for (made < ways) {
+        maps[made] = remap.init(x.c.m.a);
+        made       = made + 1;
+        val err_copied: err[Error] = copy.region(x.c.m, x.f, x.f, Slice[Block]{data: blocks.data, size: blocks.size}, ?maps[made - 1]);
+        if (sel err_copied.err) { ret res[bool, refusal.Error].err{refusal.Error.cfg{err_copied.err}}; }
+    }
+    val res_h1: res[Block, refusal.Error] = copied(?maps[0], head);
+    if (sel res_h1.err) { ret res[bool, refusal.Error].err{res_h1.err}; }
+    val h1: Block = res_h1.ok;
+
+    # each copy's latch enters the next copy, the last the first, and the loop's own the pass loop, through the gate
+    # where one trip ahead does not settle the count
     var j: usize = 0;
-    for (j < out.len) {
-        val v:        Value      = out.data[j];
-        val opt_copy: opt[Value] = remap.value(kept, v);
+    for (j < ways) {
+        val res_head:  res[Block, refusal.Error] = copied(?maps[j], head);
+        val res_latch: res[Block, refusal.Error] = copied(?maps[j], p.latch);
+        val res_next:  res[Block, refusal.Error] = copied(?maps[(j + 1) % ways], head);
+        if (sel res_head.err)  { ret res[bool, refusal.Error].err{res_head.err}; }
+        if (sel res_latch.err) { ret res[bool, refusal.Error].err{res_latch.err}; }
+        if (sel res_next.err)  { ret res[bool, refusal.Error].err{res_next.err}; }
+        val err_back: err[refusal.Error] = region.redirect(x, region.body_of(x).blocks.data[res_latch.ok].last, res_head.ok, res_next.ok);
+        if (sel err_back.err) { ret res[bool, refusal.Error].err{err_back.err}; }
+        j = j + 1;
+    }
+    var keep: usize = 0;
+    if (p.bottom) { keep = ways - 1; }
+    val followed: err[refusal.Error] = region.follow(x, blocks, ?maps[keep]);
+    if (sel followed.err) { ret res[bool, refusal.Error].err{followed.err}; }
+    j = 0;
+    for (j < ways) {
+        if (j != keep) {
+            val res_head: res[Block, refusal.Error] = copied(?maps[j], head);
+            if (sel res_head.err) { ret res[bool, refusal.Error].err{res_head.err}; }
+            val err_dropped: err[refusal.Error] = drop_test(x, res_head.ok, first);
+            if (sel err_dropped.err) { ret res[bool, refusal.Error].err{err_dropped.err}; }
+        }
+        val err_marked: err[allocator.Error] = region.mark_copies(x, blocks, ?maps[j]);
+        if (sel err_marked.err) { ret region.refused[bool](err_marked.err); }
+        j = j + 1;
+    }
+    var k: usize = 0;
+    for (k < out.len) {
+        val v:        Value      = out.data[k];
+        val opt_copy: opt[Value] = remap.value(?maps[keep], v);
         if (sel opt_copy.none) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.value{v}}}; }
         val res_param: res[Value, refusal.Error] = route(x, exit, first, v, opt_copy.some);
         if (sel res_param.err) { ret res[bool, refusal.Error].err{res_param.err}; }
         val err_moved: err[refusal.Error] = region.reroute(x, v, res_param.ok);
         if (sel err_moved.err) { ret res[bool, refusal.Error].err{err_moved.err}; }
+        k = k + 1;
+    }
+
+    var held:      vector.Vector[Held]  = vector.init[Held](x.scratch);
+    var starts:    vector.Vector[Value] = vector.init[Value](x.scratch);
+    val err_split: err[refusal.Error]   = split(x, chains, head, p.latch, maps, ways, keep, ?held, ?starts);
+    if (sel err_split.err) { ret res[bool, refusal.Error].err{err_split.err}; }
+    val err_combined: err[refusal.Error] = combine(x, chains, ?held, ?maps[keep], blocks);
+    if (sel err_combined.err) { ret res[bool, refusal.Error].err{err_combined.err}; }
+    val extra: Slice[Value] = Slice[Value]{data: starts.data, size: starts.len};
+
+    val steps: Slice[induction.Step] = induction.steps(ind, n);
+    j = 1;
+    for (j < ways) {
+        val res_head:  res[Block, refusal.Error] = copied(?maps[j], head);
+        val res_latch: res[Block, refusal.Error] = copied(?maps[j - 1], p.latch);
+        if (sel res_head.err)  { ret res[bool, refusal.Error].err{res_head.err}; }
+        if (sel res_latch.err) { ret res[bool, refusal.Error].err{res_latch.err}; }
+        k = 0;
+        for (k < steps.size) {
+            val err_restepped: err[refusal.Error] = restep(x, ?maps[0], ?maps[j - 1], ?maps[j], res_head.ok, region.body_of(x).blocks.data[res_latch.ok].last, steps.data[k], j::u64, p.ways);
+            if (sel err_restepped.err) { ret res[bool, refusal.Error].err{err_restepped.err}; }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    val res_l1: res[Block, refusal.Error] = copied(?maps[0], p.latch);
+    if (sel res_l1.err) { ret res[bool, refusal.Error].err{res_l1.err}; }
+    var at: Block = res_l1.ok;
+    j = 1;
+    for (j < ways) {
+        val err_merged: err[refusal.Error] = merge(x, at, ?maps[j], blocks);
+        if (sel err_merged.err) { ret res[bool, refusal.Error].err{err_merged.err}; }
+        val res_latch: res[Block, refusal.Error] = copied(?maps[j], p.latch);
+        if (sel res_latch.err)                                   { ret res[bool, refusal.Error].err{res_latch.err}; }
+        if (!region.body_of(x).blocks.data[res_latch.ok].erased) { at = res_latch.ok; }
         j = j + 1;
     }
 
-    val steps: Slice[induction.Step] = induction.steps(ind, n);
-    var k:     usize                 = 0;
-    for (k < steps.size) {
-        val err_collapsed: err[refusal.Error] = collapse(x, ?r1, ?r2, h2, steps.data[k]);
-        if (sel err_collapsed.err) { ret res[bool, refusal.Error].err{err_collapsed.err}; }
-        k = k + 1;
+    # the loop's own latch enters the pass loop after a trip ahead where that settles the count, else the gate
+    var gate: Block = graph.NONE;
+    if (ways > 2) {
+        val res_gate: res[Block, refusal.Error] = gated(x, p, head, h1, extra);
+        if (sel res_gate.err) { ret res[bool, refusal.Error].err{res_gate.err}; }
+        gate = res_gate.ok;
+        val err_back: err[refusal.Error] = region.redirect(x, region.body_of(x).blocks.data[p.latch].last, head, gate);
+        if (sel err_back.err) { ret res[bool, refusal.Error].err{err_back.err}; }
     }
-    val err_merged: err[refusal.Error] = merge(x, opt_l1.some, ?r2, blocks);
-    if (sel err_merged.err) { ret res[bool, refusal.Error].err{err_merged.err}; }
-    val err_entered: err[refusal.Error] = enter_pairs(x, p, head, h1, blocks);
+    or {
+        val b: *Body       = region.body_of(x);
+        val t: Instruction = b.blocks.data[p.latch].last;
+        var e: usize       = 0;
+        for (e < b.instructions.data[t].edges.len) {
+            val d: *InstructionData = ?region.body_of(x).instructions.data[t];
+            if (d.edges.data[e].block == head) {
+                val count:  usize                        = d.edges.data[e].arguments.len;
+                val res_at: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, count + 1);
+                if (sel res_at.err) { ret region.refused[bool](res_at.err); }
+                var a: usize = 0;
+                for (a < count) {
+                    res_at.ok[a] = d.edges.data[e].arguments.data[a];
+                    a            = a + 1;
+                }
+                val res_joined: res[Slice[Value], refusal.Error] = joined(x, Slice[Value]{data: res_at.ok, size: count}, extra);
+                if (sel res_joined.err) { ret res[bool, refusal.Error].err{res_joined.err}; }
+                val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, t, e::u32, h1, res_joined.ok));
+                if (sel err_moved.err) { ret res[bool, refusal.Error].err{err_moved.err}; }
+            }
+            e = e + 1;
+        }
+    }
+    val err_entered: err[refusal.Error] = enter_pairs(x, p, head, h1, blocks, extra, gate);
     if (sel err_entered.err) { ret res[bool, refusal.Error].err{err_entered.err}; }
     ret res[bool, refusal.Error].ok{true};
 }
@@ -1424,7 +1883,14 @@ fun unroll(x: *region.Run, l: *Loops, ind: *Inductions, n: u32) res[bool, refusa
     if (sel err_listed.err)                { ret region.refused[bool](err_listed.err); }
     if (out.len > 0 && exit == graph.NONE) { ret res[bool, refusal.Error].ok{false}; }
     var opt_paired: opt[Paired] = paired_of(x, l, ind, n);
-    if (sel opt_paired.some) { ret pair(x, l, ind, n, ?opt_paired.some, blocks, exit, ?out); }
+    if (sel opt_paired.some) {
+        var chains:     vector.Vector[Chain] = vector.init[Chain](x.scratch);
+        val err_chains: err[allocator.Error] = chains_of(x, l, ind, n, ?opt_paired.some, ?chains);
+        if (sel err_chains.err) { ret region.refused[bool](err_chains.err); }
+        val opt_fits: opt[usize] = region.count(x, blocks, 2 * SIZE / WAYS::usize);
+        if (chains.len > 0 && sel opt_fits.some) { opt_paired.some.ways = WAYS; }
+        ret pair(x, l, ind, n, ?opt_paired.some, blocks, exit, ?out, ?chains);
+    }
 
     val first: usize = region.body_of(x).blocks.len;
     var r:     Remap = remap.init(x.c.m.a);
