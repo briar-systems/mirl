@@ -9,6 +9,23 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-16
+
+### Added
+
+- A new pass, `pack`, packs isomorphic operations of one block on adjacent fields or elements of one object into vector operations, where the target's vector form costs fewer instructions. Float results are bit-identical. mach-bench `rec_update` runs in 14.2 us, from 18.6 us (#1342).
+- A new pass, `overflow`, rewrites `lt.u(add(a, b), a)` into one `add.ov.u`, and selection treats the flag of the overflow-checked operations as a clean truth, so a carry costs no zero extension (#1344).
+- A new machine step, `shrinkwrap`, moves a function's whole frame setup to the nearest block that needs it and runs at most once, so early returns touch no frame. It applies where the object writes call frame information, and a profile turns it off with `shrinkwrap = false`, listed under a new `Scope.machine` (#748).
+- x86-64 selects `ADD(MUL(x, m*2^k), y)` with m in 3, 5 or 9 as a pair of `lea` instructions in place of `imul` and `add` (#1341).
+
+### Changed
+
+- Compares and branches fold by the facts the range analysis already has. `range.compared` answers whether a compare holds, fails or is open at a block or on an edge, from the operands' ranges and every dominating test of the same values. Jump threading moves an edge past a compare and branch its facts decide. Signed shifts, quotients and remainders of values that are never negative take the unsigned ranges, and a stack slot's address is never zero. mach-bench `binsearch` runs in 6.7 ms, from 8.6 ms (#1339, #1236, #1337).
+- If-conversion joins a short-circuit chain of two branches into one branch on their and or or where the two compares test one window together, so the window rule makes them one compare. A front end's `||` that reaches its next test through a block parameter is left to if-conversion too. Window reading moves from `mirl.opt.algebraic` to `mirl.opt.windows` (#1340, #1354, #1356).
+- A copy or fill of a length not known moves by classes of its length, in pieces of the target's own units, so no length of at least two moves a byte at a time (#1338).
+- The allocator ties the operand that dies round a back edge, so a two-address operation in a loop needs no copy (#1343).
+- The unroller is split by form (`mirl.opt.unroll.full`, `pair`, `chain`, `once`, `spread`) and the lane pass moves to `mirl.opt.lanes`. The allocator's scan and the field pass are split into their parts, and the vectoriser's driver reads as one attempt per loop. Generated code is unchanged (#1346).
+
 ## [0.26.0] - 2026-12-16
 
 mirl takes masc `^0.9.5` and mink `^0.10.6`.
