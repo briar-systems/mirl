@@ -131,9 +131,18 @@ alone. or the branch back passes a select, by a comparison of the latch, between
 or or exclusive or with one other value, read by nothing else: the trip combines `select(c, v, 0)`, zero being the
 operation's identity, which the vector loop forms as `and(v, m)` of the comparison's mask sign extended to v's lanes,
 all ones where c holds and zero where it does not (`accumulated`), so a lane whose condition fails combines the
-identity and is not skipped. a loop may then store nothing. each level carries a vector of partial values per
-accumulator, every lane starting at the operation's identity (a float sum's negative zero, so a sum of negative zeros
-stays negative), and after it the lanes are reduced (`reduce.add` and the rest, `reduce.fadd.any` for a float sum)
+identity and is not skipped. or the branch back passes a select of the integer parameter and a value the select's
+comparison, read by nothing else, orders the parameter against, so the select keeps the greater or the lesser of the
+two, a maximum or minimum by the comparison's signedness (`mirl.transform.reduction.extreme_of`). the vector loop
+forms the comparison's mask and the select as `e ^ ((e ^ t) & m)`, and reduces the lanes after it by `reduce.smax`
+and the rest (`extremed`). where an unsigned comparison is computed packed only as the signed one of its operands
+with their sign bits flipped, as quadwords are on avx2, the vector holds its lanes flipped, so only the trip's value
+is flipped each trip, and the signed reduction of the flipped lanes, flipped back, is the unsigned one. a float
+minimum or maximum is left alone: a select by an ordered comparison keeps the first of two zeros of either sign, and
+lanes cut the trips apart, so which zero the lanes would keep is not the loop's. a loop may then store nothing. each
+level carries a vector of partial values per
+accumulator, every lane starting at its reduction's identity (a float sum's negative zero, so a sum of negative zeros
+stays negative, and a maximum's least value), and after it the lanes are reduced (`reduce.add` and the rest, `reduce.fadd.any` for a float sum)
 and combined with what the accumulator held before the level, which the next level and at last the header take. an integer sum of a narrower lane
 extended to the accumulator's width, its extension read by nothing else, is formed as the unit's widening sums
 (`ext.sum.u`, `ext.sum.s`) where a unit states them, directly or through intermediate widths (`sum_route`), so the
