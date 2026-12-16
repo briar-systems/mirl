@@ -33,7 +33,7 @@ value the outer loop does not define, touches the bytes of that offset from the 
 the start and bound of each parameter give, and any other access at a stack slot or a global touches at most the
 object's bytes. a part narrower than an address stands alone in the offset, extended to the address's width, and is
 a parameter only where it steps by one and its compare reads it as the extension does, so it never wraps and its
-extension runs from the extension of its least value to that of its greatest. a pair a run is not known for is refused, and so is one
+extension runs from the extension of its least value to that of its greatest. the strides between the least and the greatest sum are each parameter's run, the outer one's times the magnitude of its multiplier, summed in the guard with checks that no product or sum wraps the word, and the guard enters the unchanged copy where one does, since a count that wrapped reads as a short run. a pair a run is not known for is refused, and so is one
 where a run is a whole object the other lies in, which no test tells apart. the runs are compared as numbers
 (`mirl.transform.overlap.meets`), so the test is made only where the target's addresses are numbers, in a block ahead
 of the outer loop's header that enters the fused loop where no two runs of a pair share a byte and an unchanged copy
