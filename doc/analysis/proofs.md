@@ -70,6 +70,6 @@ A side must sit on an instruction whose row states a memory access, and must nam
 Proofs print in the IR text, so tests can state them. holds.
 
 - `#[proofs(fast, _, param(0), carried(), ...)]` on a function names each proof in the table's order: a guard's by its entry block, `_` for a proof that holds nowhere, its entry erased or taken back, `param(k)` for the proof of the promise of parameter `k`, and `carried()` for a promise an expansion carried, entered at the entry block. The list is read once the body's blocks are made, since it names blocks the body defines after it.
-- `#[param(0, apart)]` on a function is the declaration's promise, which the proof of `param(0)` stands for.
+- `#[param(0, apart)]` on a function is the declaration's promise, which the proof of `param(0)` stands for. `#[param(0, mut, 8)]` and `#[param(0, ref, 8)]` promise apart and more, so each has the proof too (ir.md 6.8).
 - `#[sides(a0, b2)]` on an access lists its sides: `a` for a proof's first side and `b` for its second, then the proof's place in the table.
 - The verifier refuses a proof entered at a block the body does not hold, a side of a proof the table does not hold or of a promise's, and a promise's proof its declaration does not make. The text comparison reads both, so a round trip through `mirl fmt` keeps them.
