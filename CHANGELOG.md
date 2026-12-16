@@ -9,6 +9,32 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-16
+
+mirl takes masc `^0.9.5` and mink `^0.10.6`.
+
+### Added
+
+- A function's facts are one record read through one query. `pure` joins `apart` and `fresh` as a stated promise: calls of a pure function state no reads or writes, so common subexpression elimination merges equal ones, loop invariant motion hoists them, and the new `reuse` pass peels a loop's first trip so a pure call repeating an earlier trip's operands reads that trip's result. A defined function that states `pure` and writes memory is refused (`refusal.Error.impure`). `mut` and `ref` parameters imply `apart` and are faultless within their bytes, so a field of one stays in a register and stores once on every exit, and `--checks` traps on entry for a nil one and tests each write against each `ref`'s span. Float relaxations can be stated per function, joined with the build's (#1315).
+- **Breaking:** remarks name their cause. Each is one record (`mirl.target.remark.Remark`) naming the optimization missed (`hoist`, `vectorise`, `divide`), its subject, and why: a missing fact with the access, value, entry parameter and instruction standing against it, a loop shape no pass handles, or the cost model's scalar and vector estimates. The vectoriser gives a remark for every innermost loop it leaves scalar. `FunctionData.scalar` becomes `vectorising` (`unstated`, `never`, `required`), written `#[vectorise(never|require)]`, and a function that requires vectorisation is refused with `Error.unvectorised` and the loop's remark when a loop stays scalar (#1314).
+- An unsigned division or remainder by a value proved a power of two becomes a shift or a mask. The proof reads the divisor's definition or a test of it the range analysis narrows, such as `n & (n - 1) == 0` or `popcnt(n) == 1`, and a secret divisor keeps its division (#1312).
+- A counted loop with a small constant trip bound and early exits is unrolled in full, each copy's step a constant and each early exit kept as a branch out. LangArena HuffDecode runs in 0.75 s, from 0.96 s (#1331).
+
+### Changed
+
+- A loop whose pointers, bound and fields are loaded from a record is versioned on one range test, and fields the loop updates stay in registers with one store on each exit. A carried place that does not move sinks its stores to the loop's exits (#1311).
+- The vectoriser uses the full AVX2 width for float sum and product reductions and for integer min and max reductions, carries a reduction in four interleaved accumulators, and turns a conditional integer min or max into a reduction. Float min and max stay scalar, so their result for equal zeros and NaN is unchanged. A dot product under `float-reassoc` takes a third of the time, and a hand-written tally loop runs within 5% of C (#1313).
+- If-conversion turns two arms that each load from one object at one base into one load of the selected address, so a tree walk's `n = n.left` or `n = n.right` takes no branch. Each path still loads only from the address it loaded from before (#1332).
+- The allocator cuts a loop value at the loop's cold calls and reloads it after each, so it keeps its register on the hot path. A copy the fuse stage joins adds no weight to a register choice, so a recursive return folds its final add again (#1330, #1333).
+- Scoped access proofs are shared by loop fusion and the vectoriser. Possible origins and argument effects are inferred through direct calls, and `apart` survives inlining at a single call site. The vectoriser weighs trip counts and widths, spills are priced by block frequency, cold returns are shrink-wrapped, and hot dispatch loops are aligned (#1310).
+- One layout query, `mirl.target.layout.address_bits`, gives the width of an address in a space, in place of a dozen private copies (#1327).
+
+### Fixed
+
+- Loop fusion refuses its fused copy where a run's count of strides wraps the word, which let `src[k * m + j]` with a large `m` pass the overlap test and miscompile. A run whose length would pass half the word is refused as well (#1323, #1322).
+- Versioning or sinking a loop no longer reads an analysis its own preheader had dropped. mirl crashed in `loops.within` optimizing mach's own source (#1324).
+- The `fields` range test is formed at the address width of its space, not the loop counter's width. A loop counted by a 32-bit value compared only the low half of each address on x86-64 and was refused by selection on AArch64 (#1327).
+
 ## [0.25.0] - 2026-12-15
 
 ### Added
