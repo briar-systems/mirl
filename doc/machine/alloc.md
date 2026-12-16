@@ -125,6 +125,7 @@ Two invariants every home and transition keeps, for constant-time code:
 | #1238 HuffEncode | a call boundary around the rarely taken `vector.reserve`. The boundary holds at cold calls. `vector.reserve` is not stated cold, and costing the cut by static frequency there made HuffEncode 3.7% slower, so it waits on a stated source marking the growth path | open, on a stated source |
 | #1238 regex DFA, json scan | a loop boundary at the inner, call-free loop. Measured on the regex DFA: the inner loop has a preheader, and the outer loop's failed ranges were never tried inward | holds |
 | #1330 LangArena DFS | a call boundary on a loop range: the values a push loop reads stay in registers, reloaded only after `vector.grow` | holds |
+| #1333 binary_trees | a copy the fuse stage joins with the row beside it (a joining of `isa.Joinings`) costs nothing wherever its value lands, so it adds no weight to the copy hints of `scan.hinted`, and an add's result before a return keeps the register the loop gave it, joined with the return's copy into one `lea` | holds |
 | #820 | a stored slot home | open |
 | #1077 item 2 | slot naming before the value map | open |
 | #1077 item 3 | a join boundary, and a call boundary letting a parameter keep its arguments' caller-saved register up to the call | open |
