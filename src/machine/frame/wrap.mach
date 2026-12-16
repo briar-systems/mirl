@@ -1,0 +1,536 @@
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use masc.core.effect;
+use masc.core.query;
+use rf: masc.core.register;
+use mink.model.frame;
+
+use mirl.base.fail.keep;
+use mirl.base.slice;
+use mirl.ir.cfg.dominance;
+use mirl.ir.cfg.dominance.Dominance;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.graph.Graph;
+use mirl.machine.alloc.location;
+use mirl.machine.alloc.location.Locations;
+use mirl.machine.class.Physical;
+use mirl.machine.effects;
+use mirl.machine.frame.code;
+use mirl.machine.frame.code.Step;
+use mirl.machine.frame.lay.Plan;
+use mirl.machine.frame.lay.Request;
+use mirl.machine.frame.lay.Spot;
+use mirl.machine.frame.record;
+use mirl.machine.frame.record.Fact;
+use mirl.machine.frame.record.Framed;
+use mirl.machine.frame.record.Statement;
+use mirl.machine.frame.scan;
+use mirl.machine.function;
+use mirl.machine.function.Function;
+use mirl.machine.instruction;
+use mirl.machine.instruction.InstructionData;
+use mirl.machine.operand.Block;
+use mirl.machine.operand.Instruction;
+use mirl.machine.operand.Operand;
+use mirl.machine.point.Point;
+use mirl.pass.cache;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.target.abi.convention.Stack;
+use mirl.target.abi.convention.Unwind;
+
+# the step's record, by which a build turns it on or off
+pub val WRAP: Pass = Pass{name: "shrinkwrap", kind: Kind.optimise{}, scope: Scope.machine{}, needs: 0, preserves: cache.NONE, time: Time.breaks{}, counts: nil};
+
+# no copy of a block
+pub val NONE: u32 = 0xffffffff;
+
+# where a frame is set up
+# ---
+# start:  the block the prologue opens, 0 for the entry
+# framed: by block, whether the frame is set up in it: the start and every block it dominates, empty where the start
+#         is the entry
+# copies: by block, the block a copy of it run with the frame set up is written as, NONE for a block with none
+# count:  how many copies there are
+pub rec Wrap {
+    start:  Block;
+    framed: vector.Vector[bool];
+    copies: vector.Vector[u32];
+    count:  u32;
+}
+
+# a frame set up at the entry
+# ---
+# a:   the allocator its lists take
+# ret: the wrap, which `dnit` gives back
+pub fun entry(a: *allocator.Allocator) Wrap {
+    ret Wrap{start: 0, framed: vector.init[bool](a), copies: vector.init[u32](a), count: 0};
+}
+
+# give back a wrap's lists
+# ---
+# w:   the wrap
+# ret: ok, or the allocator's refusal
+pub fun dnit(w: *Wrap) err[allocator.Error] {
+    var err_failed: err[allocator.Error] = vector.dnit[bool](?w.framed);
+    keep(?err_failed, vector.dnit[u32](?w.copies));
+    ret err_failed;
+}
+
+# whether the frame is set up in a block
+# ---
+# w:   the wrap
+# b:   a block of the allocated function
+# ret: whether it runs with the frame set up
+pub fun framed(w: *Wrap, b: Block) bool {
+    if (w.start == 0) { ret true; }
+    ret w.framed.data[b];
+}
+
+# the block a block with the frame set up goes to in place of `b`: its copy where it has one
+# ---
+# w:   the wrap
+# b:   a block of the allocated function
+# ret: the block to go to
+pub fun target(w: *Wrap, b: Block) Block {
+    if (w.count == 0) { ret b; }
+    val c: u32 = w.copies.data[b];
+    if (c == NONE) { ret b; }
+    ret c;
+}
+
+# whether the prologue at a block past the entry would need no scratch, since no register is known free there
+fun direct(p: *Plan, x: *code.Admitted) bool {
+    val sp:     rf.Id = p.layout.stack;
+    val size:   i64   = (p.top + p.locals)::i64;
+    val adjust: Step  = Step.add{code.Add{dest: sp, src: sp, by: record.bytes(p.layout.entry::i64 - size)}};
+    if (!x.code.scratchless(x, sp, adjust)) { ret false; }
+
+    var i: usize = 0;
+    for (i < p.spots.len) {
+        val s:    Spot          = p.spots.data[i];
+        val at:   record.Offset = record.bytes(size - s.depth::i64);
+        val save: Step          = Step.store{code.Access{register: s.register, base: sp, at: at, size: record.size_of(p.added.data[s.slot])}};
+        if (!x.code.scratchless(x, sp, save)) { ret false; }
+        if (p.paired && i + 1 < p.spots.len) {
+            val n:    Spot = p.spots.data[i + 1];
+            var low:  Spot = s;
+            var high: Spot = n;
+            if (n.depth > s.depth) {
+                low  = n;
+                high = s;
+            }
+            val pair: Step = Step.store_pair{code.Paired{lower: low.register, upper: high.register, base: sp, at: record.bytes(size - low.depth::i64), size: record.size_of(p.added.data[s.slot])}};
+            if (!x.code.scratchless(x, sp, pair)) { ret false; }
+        }
+        i = i + 1;
+    }
+    if (p.layout.pointer == rf.NONE) { ret true; }
+
+    val set: Step = Step.add{code.Add{dest: p.layout.pointer, src: sp, by: record.bytes(size + p.layout.at)}};
+    ret x.code.scratchless(x, sp, set);
+}
+
+# whether a frame's shape lets its setup move past the entry: an unwind table that states a frame set up anywhere, as
+# call frame information does and windows' unwind codes do not, and a prologue that is one stack move and stores
+fun movable(p: *Plan, r: Request) bool {
+    if (p.empty || r.coded || p.bounded || p.scoped || sel p.exit.some || sel p.layout.probe.some) { ret false; }
+    if (p.layout.base != rf.NONE || p.layout.realign != 0 || p.layout.reserved.len != 0)           { ret false; }
+    if (p.facts.dynamic || p.facts.moves || p.apart || p.pushed != 0 || p.per != 0 || p.out != 0)  { ret false; }
+    if (p.layout.red != 0)                                                                         { ret false; }
+    val stack: Stack = r.convention.row.stack;
+    if (!(sel stack.memory)) { ret false; }
+    val unwind: Unwind = stack.memory.prologue.unwind;
+    ret sel unwind.dwarf || sel unwind.none;
+}
+
+# whether an operand reaches the frame: a slot, or an address off one
+fun reaches(o: Operand) bool {
+    if (sel o.slot) { ret true; }
+    if (sel o.address) {
+        val opt_frame: opt[u32] = o.address.frame;
+        ret sel opt_frame.some;
+    }
+    ret false;
+}
+
+# by block, whether it needs the frame: an instruction of it reaches a slot, calls, is an inline block or writes any
+# part of a register the frame saves, or a value binding record at it reads a slot
+fun needs(f: *Function, p: *Plan, x: *code.Admitted, at: *Locations, out: *vector.Vector[bool]) res[bool, allocator.Error] {
+    val n:      usize                = f.blocks.len;
+    val filled: err[allocator.Error] = slice.fill[bool](out, n, false);
+    if (sel filled.err) { ret res[bool, allocator.Error].err{filled.err}; }
+    var home: vector.Vector[u32] = vector.init[u32](f.a);
+    var hot:  scan.Facts         = scan.none(f.a);
+    fin {
+        vector.dnit[u32](?home);
+        scan.dnit(?hot);
+    }
+    val placed: err[allocator.Error] = slice.fill[u32](?home, f.instructions.len, NONE);
+    if (sel placed.err) { ret res[bool, allocator.Error].err{placed.err}; }
+    val read: res[effects.Effects, effects.Error] = effects.read(f.a, f, x.context);
+    if (sel read.err) { ret res[bool, allocator.Error].ok{false}; }
+    var fx: effects.Effects = read.ok;
+    fin { effects.dnit(?fx); }
+    val file: *rf.File = function.file(f);
+
+    var b: usize = 0;
+    for (b < n) {
+        vector.clear[u64](?hot.direct);
+        val cleared: err[allocator.Error] = slice.fill[u64](?hot.direct, p.facts.direct.len, 0);
+        if (sel cleared.err) { ret res[bool, allocator.Error].err{cleared.err}; }
+        val list: Slice[Instruction] = function.instructions(f, b::u32);
+        var k:    usize              = 0;
+        for (k < list.size) {
+            val id: Instruction      = list.data[k];
+            val d:  *InstructionData = function.data(f, id);
+            home.data[id] = b::u32;
+            if (sel d.opcode.inline) { out.data[b] = true; }
+            val answer: query.Answer[effect.Control] = instruction.transfer(file, d);
+            if (sel answer.undecided)                   { ret res[bool, allocator.Error].ok{false}; }
+            if (answer.decided.transfer == effect.CALL) { out.data[b] = true; }
+            var o: usize = 0;
+            for (o < d.operands.size) {
+                if (reaches(d.operands.data[o])) { out.data[b] = true; }
+                o = o + 1;
+            }
+            val wrote: err[scan.Error] = scan.writes(f, ?fx, at, id, ?hot.direct);
+            if (sel wrote.err) { ret res[bool, allocator.Error].ok{false}; }
+            k = k + 1;
+        }
+        var s: usize = 0;
+        for (s < p.spots.len) {
+            val row: res[u32, location.Unlocated] = location.locate(at, Physical.register{p.spots.data[s].register});
+            if (sel row.err)                    { ret res[bool, allocator.Error].ok{false}; }
+            if (scan.written(?hot, at, row.ok)) { out.data[b] = true; }
+            s = s + 1;
+        }
+        b = b + 1;
+    }
+
+    var i: usize = 0;
+    for (i < f.points.len) {
+        val pt: *Point = ?f.points.data[i];
+        if (sel pt.reads.slot && pt.at::usize < home.len && home.data[pt.at] != NONE) { out.data[home.data[pt.at]] = true; }
+        i = i + 1;
+    }
+    ret res[bool, allocator.Error].ok{true};
+}
+
+# whether an instruction names block `to` as an operand
+fun names(d: *InstructionData, to: Block) bool {
+    var o: usize = 0;
+    for (o < d.operands.size) {
+        val op: Operand = d.operands.data[o];
+        if (sel op.block) {
+            if (op.block == to) { ret true; }
+        }
+        o = o + 1;
+    }
+    ret false;
+}
+
+# the blocks past the framed ones that a framed block goes to, and every block they go to, marked in `copied`, so each
+# is copied to run with the frame set up. false where they hold more than `most` instructions, an instruction with a
+# label, or a framed block names one of them from an inline block, which keeps its targets
+fun joins(f: *Function, g: *Graph, framed: Slice[bool], most: u32, copied: *vector.Vector[bool], work: *vector.Vector[u32]) res[bool, allocator.Error] {
+    vector.clear[bool](copied);
+    val filled: err[allocator.Error] = slice.fill[bool](copied, f.blocks.len, false);
+    if (sel filled.err) { ret res[bool, allocator.Error].err{filled.err}; }
+    vector.clear[u32](work);
+    var b: usize = 0;
+    for (b < f.blocks.len) {
+        if (framed.data[b]) {
+            val next: Slice[u32] = graph.successors(g, b::u32);
+            var k:    usize      = 0;
+            for (k < next.size) {
+                val to: u32 = next.data[k];
+                if (!framed.data[to] && !copied.data[to]) {
+                    copied.data[to] = true;
+                    val pushed: res[usize, allocator.Error] = vector.push[u32](work, to);
+                    if (sel pushed.err) { ret res[bool, allocator.Error].err{pushed.err}; }
+                }
+                if (!framed.data[to]) {
+                    val list: Slice[Instruction] = function.instructions(f, b::u32);
+                    var i:    usize              = 0;
+                    for (i < list.size) {
+                        val d: *InstructionData = function.data(f, list.data[i]);
+                        if (sel d.opcode.inline && names(d, to)) { ret res[bool, allocator.Error].ok{false}; }
+                        i = i + 1;
+                    }
+                }
+                k = k + 1;
+            }
+        }
+        b = b + 1;
+    }
+
+    var held: u32 = 0;
+    for (work.len > 0) {
+        val at: u32 = work.data[work.len - 1];
+        vector.truncate[u32](work, work.len - 1);
+        val list: Slice[Instruction] = function.instructions(f, at);
+        held = held + list.size::u32;
+        if (held > most) { ret res[bool, allocator.Error].ok{false}; }
+        var i: usize = 0;
+        for (i < list.size) {
+            if (function.data(f, list.data[i]).label != instruction.NO_LABEL) { ret res[bool, allocator.Error].ok{false}; }
+            i = i + 1;
+        }
+        val next: Slice[u32] = graph.successors(g, at);
+        var k:    usize      = 0;
+        for (k < next.size) {
+            val to: u32 = next.data[k];
+            if (!copied.data[to]) {
+                copied.data[to] = true;
+                val pushed: res[usize, allocator.Error] = vector.push[u32](work, to);
+                if (sel pushed.err) { ret res[bool, allocator.Error].err{pushed.err}; }
+            }
+            k = k + 1;
+        }
+    }
+    ret res[bool, allocator.Error].ok{true};
+}
+
+# whether a block the frame is not set up in leaves the function
+fun bare_exit(f: *Function, p: *Plan, framed: Slice[bool], d: *Dominance) bool {
+    var b: usize = 0;
+    for (b < f.blocks.len) {
+        if (!framed.data[b] && dominance.reachable(d, b::u32)) {
+            val list: Slice[Instruction] = function.instructions(f, b::u32);
+            var i:    usize              = 0;
+            for (i < list.size) {
+                if (p.facts.exits.data[list.data[i]]) { ret true; }
+                i = i + 1;
+            }
+        }
+        b = b + 1;
+    }
+    ret false;
+}
+
+# the nearest block that dominates every block that needs the frame, none where no reached block needs it
+fun nearest(d: *Dominance, need: Slice[bool]) opt[u32] {
+    var found: bool  = false;
+    var at:    u32   = 0;
+    var b:     usize = 0;
+    for (b < need.size) {
+        if (need.data[b] && dominance.reachable(d, b::u32)) {
+            if (!found) {
+                at    = b::u32;
+                found = true;
+            }
+            for (!dominance.dominates(d, at, b::u32)) {
+                val up: opt[u32] = dominance.idom(d, at);
+                if (sel up.none) { ret opt[u32].some{0}; }
+                at = up.some;
+            }
+        }
+        b = b + 1;
+    }
+    if (!found) { ret opt[u32].none{}; }
+    ret opt[u32].some{at};
+}
+
+# choose where a frame is set up: at the nearest block that dominates every block needing the frame and runs at most
+# once, so a path that needs none leaves before the setup, or at the entry
+# ---
+# a:    the allocator the wrap takes
+# f:    the allocated function
+# p:    the final layout and saves
+# x:    the target's frame code
+# r:    the convention and locations
+# most: the most instructions the blocks past the framed ones that a framed block goes to may hold, as they are copied
+#       to run with the frame set up
+# ret:  the wrap, which `dnit` gives back, or the allocator's refusal
+pub fun place(a: *allocator.Allocator, f: *Function, p: *Plan, x: *code.Admitted, r: Request, most: u32) res[Wrap, allocator.Error] {
+    var w: Wrap = entry(a);
+    if (f.blocks.len < 2 || !movable(p, r) || !direct(p, x)) { ret res[Wrap, allocator.Error].ok{w}; }
+
+    var need:   vector.Vector[bool] = vector.init[bool](a);
+    var copied: vector.Vector[bool] = vector.init[bool](a);
+    var work:   vector.Vector[u32]  = vector.init[u32](a);
+    fin {
+        vector.dnit[bool](?need);
+        vector.dnit[bool](?copied);
+        vector.dnit[u32](?work);
+    }
+    val res_read: res[bool, allocator.Error] = needs(f, p, x, r.at, ?need);
+    if (sel res_read.err) { ret res[Wrap, allocator.Error].err{res_read.err}; }
+    if (!res_read.ok)     { ret res[Wrap, allocator.Error].ok{w}; }
+    val res_graph: res[Graph, allocator.Error] = function.graph_of(f);
+    if (sel res_graph.err) { ret res[Wrap, allocator.Error].err{res_graph.err}; }
+    var g: Graph = res_graph.ok;
+    fin { graph.dnit(?g); }
+    val res_dom: res[Dominance, allocator.Error] = dominance.compute(a, ?g);
+    if (sel res_dom.err) { ret res[Wrap, allocator.Error].err{res_dom.err}; }
+    var d: Dominance = res_dom.ok;
+    fin { dominance.dnit(?d); }
+    val opt_near: opt[u32] = nearest(?d, Slice[bool]{data: need.data, size: need.len});
+    if (sel opt_near.none) { ret res[Wrap, allocator.Error].ok{w}; }
+
+    var start: u32 = opt_near.some;
+    for (start != 0) {
+        var fits:      bool                       = false;
+        val res_again: res[bool, allocator.Error] = graph.repeats(a, ?g, start);
+        if (sel res_again.err) {
+            dnit(?w);
+            ret res[Wrap, allocator.Error].err{res_again.err};
+        }
+        if (!res_again.ok) {
+            vector.clear[bool](?w.framed);
+            val filled: err[allocator.Error] = slice.fill[bool](?w.framed, f.blocks.len, false);
+            if (sel filled.err) {
+                dnit(?w);
+                ret res[Wrap, allocator.Error].err{filled.err};
+            }
+            var b: usize = 0;
+            for (b < f.blocks.len) {
+                w.framed.data[b] = dominance.dominates(?d, start, b::u32);
+                b                = b + 1;
+            }
+            val framed: Slice[bool] = Slice[bool]{data: w.framed.data, size: w.framed.len};
+            if (!bare_exit(f, p, framed, ?d)) { start = 0; }
+            or {
+                val res_joined: res[bool, allocator.Error] = joins(f, ?g, framed, most, ?copied, ?work);
+                if (sel res_joined.err) {
+                    dnit(?w);
+                    ret res[Wrap, allocator.Error].err{res_joined.err};
+                }
+                fits = res_joined.ok;
+            }
+        }
+        if (fits) { brk; }
+        if (start != 0) {
+            val up: opt[u32] = dominance.idom(?d, start);
+            start = 0;
+            if (sel up.some) { start = up.some; }
+        }
+    }
+    if (start == 0) {
+        vector.clear[bool](?w.framed);
+        ret res[Wrap, allocator.Error].ok{w};
+    }
+
+    w.start = start;
+    val filled: err[allocator.Error] = slice.fill[u32](?w.copies, f.blocks.len, NONE);
+    if (sel filled.err) {
+        dnit(?w);
+        ret res[Wrap, allocator.Error].err{filled.err};
+    }
+    var b: usize = 0;
+    for (b < f.blocks.len) {
+        if (copied.data[b]) {
+            w.copies.data[b] = f.blocks.len::u32 + w.count;
+            w.count          = w.count + 1;
+        }
+        b = b + 1;
+    }
+    ret res[Wrap, allocator.Error].ok{w};
+}
+
+# by block, whether it runs with the frame set up: every block reached from the start but the start, read before
+# layout drops the jumps to the blocks that follow
+# ---
+# a:   the allocator the walk takes
+# x:   the framed function
+# out: by block, whether it runs with the frame set up, filled where the frame is set up past the entry
+# ret: ok, or the allocator's refusal
+pub fun reached(a: *allocator.Allocator, x: *Framed, out: *vector.Vector[bool]) err[allocator.Error] {
+    val l: *record.Layout = ?x.layout;
+    if (l.start == 0 || l.enter.len == 0) { ret err[allocator.Error].ok{}; }
+
+    val f:    *Function          = ?x.function;
+    var work: vector.Vector[u32] = vector.init[u32](a);
+    fin { vector.dnit[u32](?work); }
+    val res_graph: res[Graph, allocator.Error] = function.graph_of(f);
+    if (sel res_graph.err) { ret err[allocator.Error].err{res_graph.err}; }
+    var g: Graph = res_graph.ok;
+    fin { graph.dnit(?g); }
+    vector.clear[bool](out);
+    val err_filled: err[allocator.Error] = slice.fill[bool](out, f.blocks.len, false);
+    if (sel err_filled.err) { ret err_filled; }
+
+    val res_first: res[usize, allocator.Error] = vector.push[u32](?work, l.start);
+    if (sel res_first.err) { ret err[allocator.Error].err{res_first.err}; }
+    for (work.len > 0) {
+        val at: u32 = work.data[work.len - 1];
+        vector.truncate[u32](?work, work.len - 1);
+        val next: Slice[u32] = graph.successors(?g, at);
+        var k:    usize      = 0;
+        for (k < next.size) {
+            if (!out.data[next.data[k]] && next.data[k] != l.start) {
+                out.data[next.data[k]] = true;
+                val res_pushed: res[usize, allocator.Error] = vector.push[u32](?work, next.data[k]);
+                if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+            }
+            k = k + 1;
+        }
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# state the frame where laid out code passes between blocks that run with it set up and blocks that run without it,
+# so the unwind rules hold in any block order: the rules of `enter` ahead of a framed block that follows one without
+# the frame, those of `leave` ahead of one without it that follows a framed one. the entry is laid first and runs
+# without the frame, and the start opens without it and ends with it
+# ---
+# a:      the allocator the facts take
+# x:      the framed function, its blocks laid out
+# framed: by block, whether it runs with the frame set up, as `reached` read it
+# order:  the blocks in the order they are emitted
+# ret:    ok, or the allocator's refusal
+pub fun bridge(a: *allocator.Allocator, x: *Framed, framed: Slice[bool], order: Slice[Block]) err[allocator.Error] {
+    val l: *record.Layout = ?x.layout;
+    if (l.start == 0 || l.enter.len == 0) { ret err[allocator.Error].ok{}; }
+
+    val f:      *Function           = ?x.function;
+    var stated: vector.Vector[Fact] = vector.init[Fact](a);
+    fin { vector.dnit[Fact](?stated); }
+
+    var set: bool  = false;
+    var i:   usize = 0;
+    for (i < order.size) {
+        val b:    Block              = order.data[i];
+        val list: Slice[Instruction] = function.instructions(f, b);
+        if (list.size != 0) {
+            val wants: bool = framed.data[b];
+            if (wants != set) {
+                var rules: *vector.Vector[frame.Rule] = ?l.leave;
+                if (wants) { rules = ?l.enter; }
+                var k: usize = 0;
+                for (k < rules.len) {
+                    val res_pushed: res[usize, allocator.Error] = vector.push[Fact](?stated, Fact{at: list.data[0], after: false, stated: Statement.rule{rules.data[k]}});
+                    if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+                    k = k + 1;
+                }
+            }
+            set = wants || b == l.start;
+        }
+        i = i + 1;
+    }
+    if (stated.len == 0) { ret err[allocator.Error].ok{}; }
+
+    # a block's own rules ahead of its first instruction follow the state it opens in
+    var k: usize = 0;
+    for (k < x.facts.len) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[Fact](?stated, x.facts.data[k]);
+        if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+        k = k + 1;
+    }
+    var old: vector.Vector[Fact] = x.facts;
+    x.facts = stated;
+    stated  = old;
+    ret err[allocator.Error].ok{};
+}
