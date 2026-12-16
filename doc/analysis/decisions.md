@@ -29,3 +29,7 @@ These are facts of the range analysis that the decisions lean on. Each is sound 
 
 - **algebraic simplification** (`mirl.opt.algebraic`) makes a scalar integer compare the facts at its block decide its constant truth, and folding makes a branch on it a jump.
 - **jump threading** (`mirl.opt.thread`) moves an edge into a block that only compares and branches, past it to the target the compare takes, where the facts on the edge decide the compare of the values the edge passes. The compare's operands are the block's parameters, members of them, or values that stand above the block. A compare of a truth or its widening is left alone, since if-conversion makes the join of truths a front end passes for `&&` and `||` the logic of its compares.
+
+## Neighbours
+
+If-conversion also joins a short-circuit chain (`mirl.opt.ifconvert.chain`): a branch on a compare of one value against a constant that enters a block holding only movable instructions and a branch on another such compare of the same value, the two leaving for one block with the same arguments on the same side, becomes one branch on the and (or the or) of the two. The window rule of algebraic simplification then makes the two one compare of a sum. The join is held to one value, since two compares of different values would compute both on every path and leave no window, and would hide from the range analysis the test of each alone.
