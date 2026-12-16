@@ -1,0 +1,150 @@
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.collections.slice.Slice;
+
+use mirl.build.builder;
+use mirl.build.builder.Builder;
+use mirl.build.failure;
+use mirl.ir.body;
+use mirl.ir.body.Records;
+use mirl.ir.function.Body;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Request;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.value.Def;
+use mirl.pass.analysis;
+use mirl.pass.record.Context;
+use mirl.pass.record.Frames;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.target.capability;
+
+# the pass: it puts an instruction ahead of an add and never touches an edge or a block (doc/analysis/overflow.md)
+pub val OVERFLOW: Pass = Pass{name: "overflow", kind: Kind.optimise{}, scope: Scope.function{visit}, preserves: analysis.FLOW, time: Time.keeps{}, counts: "carries read from their sums", frames: Frames.kept{}};
+
+# one visit
+# ---
+# c:      the run's context
+# f:      the visited function
+# b:      its body
+# widest: the widest integer the target's arithmetic holds, in bits
+rec Work {
+    c:      *Context;
+    f:      Function;
+    b:      *Body;
+    widest: u32;
+}
+
+# the add, or carried add, whose wrapped sum `v` is and one of whose operands is `x`, none for any other
+fun sum_of(w: *Work, v: Value, x: Value) opt[Instruction] {
+    val def: *Def = ?w.b.values.data[v].def;
+    if (!(sel def.result)) { ret opt[Instruction].none{}; }
+    val d: *InstructionData = ?w.b.instructions.data[def.result.instruction];
+    if (d.opcode != table.ADD && d.opcode != table.ADD_OV_U) { ret opt[Instruction].none{}; }
+    if (d.metadata.flags.volatile || d.operands.len != 2)    { ret opt[Instruction].none{}; }
+    if (d.results.data[0] != v)                              { ret opt[Instruction].none{}; }
+    if (d.operands.data[0] != x && d.operands.data[1] != x)  { ret opt[Instruction].none{}; }
+    ret opt[Instruction].some{def.result.instruction};
+}
+
+# whether a type is a scalar integer from a byte up to the widest the target's arithmetic holds
+fun held(w: *Work, v: Value) bool {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?w.c.m.types, w.b.values.data[v].type);
+    if (sel res_shape.err)           { ret false; }
+    if (!(sel res_shape.ok.integer)) { ret false; }
+    val width: u32 = res_shape.ok.integer.width;
+    ret width >= 8 && width <= w.widest;
+}
+
+# make the compare `i`, an unsigned `s < x` of a sum `s` of `x` and another, the carry of that sum, answering whether it
+# did: an add becomes one carried add ahead of it whose first result takes the add's uses, and the compare's uses take
+# its second
+fun rewrite(w: *Work, bld: *Builder, i: Instruction) res[bool, refusal.Error] {
+    val d: *InstructionData = ?w.b.instructions.data[i];
+    if (d.opcode != table.LT_U || d.operands.len != 2 || d.metadata.flags.volatile) { ret res[bool, refusal.Error].ok{false}; }
+    val s:       Value            = d.operands.data[0];
+    val cmp:     Value            = d.results.data[0];
+    val opt_add: opt[Instruction] = sum_of(w, s, d.operands.data[1]);
+    if (sel opt_add.none)                                         { ret res[bool, refusal.Error].ok{false}; }
+    if (!held(w, s))                                              { ret res[bool, refusal.Error].ok{false}; }
+    if (w.b.values.data[s].secret != w.b.values.data[cmp].secret) { ret res[bool, refusal.Error].ok{false}; }
+
+    val add:   Instruction      = opt_add.some;
+    val a:     *InstructionData = ?w.b.instructions.data[add];
+    var carry: Value            = 0;
+    if (a.opcode == table.ADD_OV_U) { carry = a.results.data[1]; }
+    or {
+        var ops: [2]Value = [2]Value{a.operands.data[0], a.operands.data[1]};
+        builder.derive(bld, add);
+        builder.secret(bld, w.b.values.data[s].secret);
+        builder.before(bld, add);
+        val made:      Instruction        = builder.emit(bld, Request{opcode: table.ADD_OV_U, operands: Slice[Value]{data: ?ops[0], size: 2}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: nil, size: 0}});
+        val err_built: err[failure.Error] = builder.done(bld);
+        if (sel err_built.err) { ret res[bool, refusal.Error].err{refusal.Error.build{err_built.err}}; }
+        val sum: Value = w.b.instructions.data[made].results.data[0];
+        carry = w.b.instructions.data[made].results.data[1];
+        val err_sum: err[refusal.Error] = refusal.edit(body.replace(w.c.m, w.f, s, sum, Records.follow{}));
+        if (sel err_sum.err) { ret res[bool, refusal.Error].err{err_sum.err}; }
+        val err_add: err[refusal.Error] = refusal.edit(body.erase(w.c.m, w.f, add));
+        if (sel err_add.err) { ret res[bool, refusal.Error].err{err_add.err}; }
+    }
+
+    val err_carry: err[refusal.Error] = refusal.edit(body.replace(w.c.m, w.f, cmp, carry, Records.follow{}));
+    if (sel err_carry.err) { ret res[bool, refusal.Error].err{err_carry.err}; }
+    val err_cmp: err[refusal.Error] = refusal.edit(body.erase(w.c.m, w.f, i));
+    if (sel err_cmp.err) { ret res[bool, refusal.Error].err{err_cmp.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# read the carries of the sums one function compares against their operands
+# ---
+# u:   the unit, one function
+# ret: whether it changed the function, or why it was refused
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:          *Context                 = u.context;
+    val res_body:   res[*Body, module.Error] = module.body(c.m, u.f);
+    val opt_widest: opt[u32]                 = capability.widest(?c.t.caps);
+    if (sel res_body.err)    { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    if (sel opt_widest.none) { ret res[bool, refusal.Error].ok{false}; }
+    var w: Work = Work{c: c, f: u.f, b: res_body.ok, widest: opt_widest.some};
+
+    var bld: Builder = builder.make(c.m);
+    builder.enter(?bld, u.f);
+    var count: u64   = 0;
+    var k:     usize = 0;
+    for (k < w.b.blocks.len) {
+        if (!w.b.blocks.data[k].erased) {
+            var n: Instruction = w.b.blocks.data[k].first;
+            for (n != NO_INSTRUCTION) {
+                val i: Instruction = n;
+                n = w.b.instructions.data[i].next;
+                val res_done: res[bool, refusal.Error] = rewrite(?w, ?bld, i);
+                if (sel res_done.err) { ret res_done; }
+                if (res_done.ok)      { count = count + 1; }
+            }
+        }
+        k = k + 1;
+    }
+
+    did(c, u.f, count);
+    ret res[bool, refusal.Error].ok{count != 0};
+}
