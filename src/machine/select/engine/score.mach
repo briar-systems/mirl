@@ -1,0 +1,311 @@
+use mirl.ir.cfg.dominance;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.cfg.view;
+use mirl.ir.id;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use opcode_row: mirl.ir.opcode.row;
+use mirl.ir.pool.Growing;
+use mirl.ir.value.Use;
+use mirl.ir.value.ValueData;
+use mirl.machine.cost;
+use mirl.machine.select.candidates;
+use mirl.machine.select.engine.api.Error;
+use mirl.machine.select.engine.api.Operation;
+use mirl.machine.select.engine.base.instruction;
+use mirl.machine.select.engine.base.pure;
+use mirl.machine.select.engine.base.stop;
+use mirl.machine.select.engine.base.value;
+use mirl.machine.select.engine.expansion.guard;
+use mirl.machine.select.engine.inputs.constants_of;
+use mirl.machine.select.engine.model.Choice;
+use mirl.machine.select.engine.model.State;
+use mirl.machine.select.engine.pattern.consumes;
+use mirl.machine.select.engine.pattern.fuses_declassify;
+use mirl.machine.select.engine.pattern.key_atom;
+use mirl.machine.select.engine.pattern.leaks;
+use mirl.machine.select.engine.pattern.matches;
+use mirl.machine.select.engine.pattern.shape;
+use mirl.machine.select.engine.pattern.unmatched_of;
+use mirl.machine.select.engine.pattern.written_of;
+use mirl.machine.select.match;
+use mirl.machine.select.rule;
+use mirl.machine.select.rule.Match;
+use mirl.machine.select.rule.Rule;
+use std.allocator;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# the block value `v` is made in, by an instruction placed there or as its parameter, none for a constant
+fun made_in(st: *State, v: id.Value) opt[id.Block] {
+    val d: *ValueData = value(st, v);
+    if (sel d.def.parameter) { ret opt[id.Block].some{d.def.parameter.block}; }
+    if (!(sel d.def.result)) { ret opt[id.Block].none{}; }
+    val made: *InstructionData = instruction(st, d.def.result.instruction);
+    if (!(sel made.place.placed)) { ret opt[id.Block].none{}; }
+    ret opt[id.Block].some{made.place.placed};
+}
+
+# whether instruction `d` is placed in block `home`
+fun placed_in(d: *InstructionData, home: id.Block) bool {
+    ret sel d.place.placed && d.place.placed == home;
+}
+
+# the function's loops, made the first time they are asked for
+fun nest_of(st: *State) res[*Loops, *Error] {
+    if (st.nested) { ret res[*Loops, *Error].ok{?st.nest}; }
+    val res_graph: res[graph.Graph, module.Error] = view.of(st.m, st.f);
+    if (sel res_graph.err) { ret res[*Loops, *Error].err{stop(st, Error.module{res_graph.err})}; }
+    var g: graph.Graph = res_graph.ok;
+    fin { graph.dnit(?g); }
+    val res_dom: res[dominance.Dominance, allocator.Error] = dominance.compute(st.s.a, ?g);
+    if (sel res_dom.err) { ret res[*Loops, *Error].err{stop(st, Error.alloc{res_dom.err})}; }
+    var d: dominance.Dominance = res_dom.ok;
+    fin { dominance.dnit(?d); }
+    val res_nest: res[Loops, allocator.Error] = loops.compute(st.s.a, ?g, ?d);
+    if (sel res_nest.err) { ret res[*Loops, *Error].err{stop(st, Error.alloc{res_nest.err})}; }
+    st.nest   = res_nest.ok;
+    st.nested = true;
+    ret res[*Loops, *Error].ok{?st.nest};
+}
+
+# whether value `v` is read after instruction `i` of block `home`: by an instruction after it in the block, or on
+# every turn of a loop round `home` that `v` is made outside, so it lives through the loop. a value read on another
+# path only, or made inside the loop and carried round it, is not
+fun lives_past(st: *State, v: id.Value, i: id.Instruction, home: id.Block) res[bool, *Error] {
+    val uses: *Growing[Use] = ?value(st, v).uses;
+    val at:   u32           = st.position.data[i];
+    var k:    usize         = 0;
+    for (k < uses.len) {
+        val by: id.Instruction = uses.data[k].instruction;
+        if (by != i && placed_in(instruction(st, by), home) && st.position.data[by] > at) { ret res[bool, *Error].ok{true}; }
+        k = k + 1;
+    }
+    val opt_made: opt[id.Block] = made_in(st, v);
+    if (sel opt_made.none)     { ret res[bool, *Error].ok{false}; }
+    if (opt_made.some == home) { ret res[bool, *Error].ok{false}; }
+    val res_nest: res[*Loops, *Error] = nest_of(st);
+    if (sel res_nest.err) { ret res[bool, *Error].err{res_nest.err}; }
+    val opt_loop: opt[u32] = loops.innermost(res_nest.ok, home::u32);
+    if (sel opt_loop.none) { ret res[bool, *Error].ok{false}; }
+    ret res[bool, *Error].ok{!loops.contains(res_nest.ok, opt_loop.some, opt_made.some::u32)};
+}
+
+# count the tied operands that need copies before their results overwrite them
+fun copy_cost(st: *State, r: *Rule, mt: *Match, i: id.Instruction, home: id.Block) res[u64, *Error] {
+    var moves: u64 = 0;
+    var e:     u32 = 0;
+    for (e < r.expansion.len) {
+        val ops: rule.Sources = r.expansion.at[e].operands;
+        var k:   u32          = 0;
+        for (k < ops.len) {
+            val s: rule.Source = ops.at[k];
+            if (sel s.tied) {
+                val opt_v: opt[id.Value] = match.operand(mt, s.tied.value);
+                if (sel opt_v.some) {
+                    val tied: *ValueData = value(st, opt_v.some);
+                    if (sel tied.def.constant) { moves = moves + cost.MOVE; }
+                    or {
+                        val past: res[bool, *Error] = lives_past(st, opt_v.some, i, home);
+                        if (sel past.err) { ret res[u64, *Error].err{past.err}; }
+                        if (past.ok)      { moves = moves + cost.MOVE; }
+                    }
+                }
+            }
+            k = k + 1;
+        }
+        e = e + 1;
+    }
+    ret res[u64, *Error].ok{moves};
+}
+
+# whether two choices cover the same instructions and consume the same of them, so they are two forms of one
+# operation and their costs measure the same work
+fun same_cover(a: *Choice, b: *Choice) bool {
+    if (a.found.count != b.found.count || a.consumes != b.consumes) { ret false; }
+    var n: u32 = 0;
+    for (n < a.found.count) {
+        if (a.found.nodes[n] != b.found.nodes[n]) { ret false; }
+        n = n + 1;
+    }
+    ret true;
+}
+
+# whether a rule ties a value its root reads, so `copy_cost` has anything to ask
+fun ties(r: *Rule) bool {
+    var e: u32 = 0;
+    for (e < r.expansion.len) {
+        val ops: rule.Sources = r.expansion.at[e].operands;
+        var k:   u32          = 0;
+        for (k < ops.len) {
+            if (sel ops.at[k].tied) { ret true; }
+            k = k + 1;
+        }
+        e = e + 1;
+    }
+    ret false;
+}
+
+# whether a rule of cost `cost` stands in the list after position `k`, before `end`, or the rule at `k` has a way
+# round it has not tried, so a choice that copies has another of its cost to give way to
+fun rivalled(st: *State, cs: *candidates.Candidates, k: u32, end: u32, cost: u32, more: bool) bool {
+    if (more) { ret true; }
+    var n: u32 = k + 1;
+    for (n < end) {
+        if (st.s.index.instances.rules.data[cs.rules.data[n]].cost == cost) { ret true; }
+        n = n + 1;
+    }
+    ret false;
+}
+
+# whether node `n` of a choice is idle: covered but not consumed, a pure instruction a chosen later pattern already
+# reads in a register, so it is emitted whatever this choice covers and covering it saves nothing
+fun idle(st: *State, r: *Rule, c: *Choice, n: u32) bool {
+    if (n == 0 || ((c.consumes >> n) & 1) != 0) { ret false; }
+    val opt_written: opt[rule.Written] = written_of(r, n::u8);
+    if (sel opt_written.some) { ret false; }
+    val x: id.Instruction = c.found.nodes[n];
+    ret pure(instruction(st, x).opcode) && st.leaves.data[x] != 0;
+}
+
+# whether a choice covers an idle node
+fun idles(st: *State, r: *Rule, c: *Choice) bool {
+    var n: u32 = 1;
+    for (n < c.found.count) {
+        if (idle(st, r, c, n)) { ret true; }
+        n = n + 1;
+    }
+    ret false;
+}
+
+# whether choice `b` covers exactly the nodes of choice `a` that are not idle, and none idle of its own
+fun rest_of(st: *State, a: *Choice, b: *Choice) bool {
+    val ra: *Rule = ?st.s.index.instances.rules.data[a.rule];
+    val rb: *Rule = ?st.s.index.instances.rules.data[b.rule];
+    if (idles(st, rb, b)) { ret false; }
+    var n: u32 = 0;
+    for (n < a.found.count) {
+        if (!idle(st, ra, a, n) && !covering(?b.found, a.found.nodes[n])) { ret false; }
+        n = n + 1;
+    }
+    n = 0;
+    for (n < b.found.count) {
+        val at: opt[u32] = slot_of(?a.found, b.found.nodes[n]);
+        if (sel at.none)              { ret false; }
+        if (idle(st, ra, a, at.some)) { ret false; }
+        n = n + 1;
+    }
+    ret true;
+}
+
+# the node slot a match covers an instruction at, none where it covers it at none
+fun slot_of(mt: *Match, x: id.Instruction) opt[u32] {
+    var n: u32 = 0;
+    for (n < mt.count) {
+        if (mt.nodes[n] == x) { ret opt[u32].some{n}; }
+        n = n + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# whether a match covers an instruction
+fun covering(mt: *Match, x: id.Instruction) bool {
+    val opt_slot: opt[u32] = slot_of(mt, x);
+    ret sel opt_slot.some;
+}
+
+# the least cost rule for an instruction whose pattern matches and guard
+# holds, a rule whose root names a form ahead of the rest, and the first in
+# table order among rules of one cost (`candidates`). a rule that leaks
+# gives way to the next that does not, and is taken where every rule leaks, so
+# the timing check refuses it at the instruction. a rule that covers an idle
+# node (`idle`) is costed as though it consumed it, so it gives way to the first
+# later rule that covers exactly its other nodes (`rest_of`), the same
+# instructions in place of a saving it does not make
+pub fun choose(st: *State, i: id.Instruction) res[Choice, *Error] {
+    val d:  *InstructionData       = instruction(st, i);
+    val op: opcode_row.Opcode      = d.opcode;
+    val cs: *candidates.Candidates = ?st.s.index.rules;
+    val at: u32                    = candidates.list(cs, op, shape(st, d, 0), shape(st, d, 1), key_atom(st, d, candidates.split_of(cs, op)));
+    var mt: Match;
+    mt.module   = st.m;
+    mt.body     = st.body;
+    mt.function = st.f;
+    mt.target   = st.s.index.target;
+    var leaking: Choice;
+    var leaked:  bool = false;
+    var idling:  Choice;
+    var idled:   bool = false;
+    var k:       u32  = cs.starts.data[at];
+    var end:     u32  = k;
+    var home:    id.Block;
+    if (sel d.place.placed) {
+        end  = cs.starts.data[at + 1];
+        home = d.place.placed;
+    }
+    var moves:   u64  = 0;
+    var waiting: Choice;
+    var waited:  bool = false;
+    var bar:     u32  = 0;
+    val held:    u32  = constants_of(st, d);
+    for (k < end) {
+        val index: u32   = cs.rules.data[k];
+        val r:     *Rule = ?st.s.index.instances.rules.data[index];
+        val swaps: u32   = cs.swaps.data[index];
+        val turns: u32   = cs.turns.data[index];
+        var mask:  u32   = 0;
+        for {
+            if ((!waited || r.cost == bar) && matches(st, r, i, home, held, mask ^ turns, ?mt) && !fuses_declassify(st, r, ?mt)) {
+                val opt_eaten: opt[u32] = consumes(st, r, ?mt);
+                if (sel opt_eaten.some) {
+                    val res_kept: res[bool, *Error] = guard(st, r, ?mt);
+                    if (sel res_kept.err) { ret res[Choice, *Error].err{res_kept.err}; }
+                    if (res_kept.ok) {
+                        val picked: Choice = Choice{rule: index, found: mt, consumes: opt_eaten.some};
+                        if (!leaks(st, r, ?mt)) {
+                            if (idled) {
+                                if (rest_of(st, ?idling, ?picked)) { ret res[Choice, *Error].ok{picked}; }
+                            }
+                            or (waited && !same_cover(?waiting, ?picked)) {}
+                            or (idles(st, r, ?picked)) {
+                                if (!waited) {
+                                    idling = picked;
+                                    idled  = true;
+                                }
+                            }
+                            or (ties(r) && (waited || rivalled(st, cs, k, end, r.cost, mask != swaps))) {
+                                val copies: res[u64, *Error] = copy_cost(st, r, ?mt, i, home);
+                                if (sel copies.err) { ret res[Choice, *Error].err{copies.err}; }
+                                if (copies.ok == 0) { ret res[Choice, *Error].ok{picked}; }
+                                if (!waited || copies.ok < moves) {
+                                    moves   = copies.ok;
+                                    waiting = picked;
+                                    waited  = true;
+                                    bar     = r.cost;
+                                }
+                            }
+                            or { ret res[Choice, *Error].ok{picked}; }
+                        }
+                        if (!leaked) {
+                            leaking = picked;
+                            leaked  = true;
+                        }
+                    }
+                }
+            }
+            if (mask == swaps) { brk; }
+            mask = ((mask | ~swaps) + 1) & swaps;
+        }
+        k = k + 1;
+    }
+    if (waited) { ret res[Choice, *Error].ok{waiting}; }
+    if (idled)  { ret res[Choice, *Error].ok{idling}; }
+    if (leaked) { ret res[Choice, *Error].ok{leaking}; }
+    ret res[Choice, *Error].err{stop(st, Error.unmatched{unmatched_of(st, i, Operation.opcode{op})})};
+}

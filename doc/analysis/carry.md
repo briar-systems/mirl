@@ -1,0 +1,64 @@
+# Loop-carried values
+
+carrying of a place through a loop: a place the loop writes only by plain stores of exactly its bytes is read in the
+loop as the value it holds, carried around the back edge, instead of loaded on every trip
+
+a place is one sized scalar (an integer, a float, a pointer or a vector) at an address the loop does not define, so
+every trip reaches the same bytes, or at an address that moves by the same bytes on every trip (below). its accesses in the loop are the plain loads and stores (not volatile, kept or
+ordered) whose place is exactly that one (`memory.Alias.must`), all of one type and one secrecy, at least one of them
+a store. every other instruction of the loop that writes or orders an access must touch none of its bytes: one that
+may, a call, a fence, a store of another place that overlaps it, a slot marker of its slot, keeps it in memory. a
+place no store of the loop writes is invariant, which loop invariant code motion takes (`mirl.opt.licm`).
+
+the stores stay where they are, so memory holds what it held at every point, on every path out of the loop and at
+every read the place does not own, and the pass adds no write anywhere. only the loads go. the value the place holds
+at each point of the loop is found as single assignment form is: at the header it is a new parameter, at a store the
+value stored, and at a block entered from several blocks of the loop that carry different values a new parameter of
+that block, each edge passing the value at the end of its source. the values are found by an optimistic walk of the
+loop's blocks to a fixed point, where every block's value at entry is the one value its predecessors end with or its
+own parameter, so a value reaches a block only where it holds on every path into it. a parameter is made only where
+a load reads it, directly or through the edges of another one made.
+
+the header's parameter is entered from outside the loop with a load of the place made at the end of the preheader
+(`mirl.transform.preheader`), which now runs on every entry to the loop, so it is made only where that load cannot fault
+where the loop's own access would not have first: a load of the place stands in the header before any other
+instruction that traps or writes, as loop invariant code motion asks of a load it moves, the loads of other places
+carried before it in the same order passed over, or the place lies inside a global (`memory.contained`). a place
+whose first access in the header is a store needs no load, since every trip stores it before reading it.
+
+a moving place is at an address the loop defines that is a stepping parameter of its header
+(`mirl.pass.analysis.induction`) plus an offset the loop does not define, or a base the loop does not define plus a
+multiple of such a parameter at the pointer's width, so the place a trip reaches lies the parameter's step, in bytes,
+past the one the trip before reached. a place a load reads one such step behind a place the loop stores is the
+bytes that store wrote on the trip before: its value on entry to the header is fed, on each edge back into it, by
+what the place ahead holds at the end of the edge's source, and on the first trip by a load of the place where the
+parameter holds what the loop is entered with. a chain of such places, each a step behind the next, feeds down the
+chain, and the place at the head of one, which no place a step ahead feeds, is new bytes on every trip, so it is
+carried only where no load reads what it holds on entry to the header. the conditions above hold of each place of a
+chain within one trip, every writer of the loop compared with it at one value of the parameter: a writer that
+touches the bytes a place feeds the next trip touches them either on the trip that stored them, where it overlaps
+the place ahead, or on the trip that reads them, where it overlaps the place behind. two moving places of one type
+and one secrecy a step apart are of one chain, and a step smaller than the place leaves it overlapping its neighbour
+in the trip, a writer of it, so it is not carried.
+
+the load of a moving place's entry value is made at the end of the preheader at an address formed as the loop forms
+it, each header parameter it reads taking what the loop is entered with, so every instruction that forms it is one
+that may run anywhere. it is made where the header rule above holds, where the place it reaches on every entry lies
+inside a global, or where every block that enters the header from outside reached all of its bytes, at an alignment
+the load's holds, with an access followed up to the block's branch by nothing that may end that memory's life: a
+call, an access of no stated size or reaching anywhere, or one ordered against others (`memory.covers`).
+
+loops are taken innermost first, so a place an inner loop carries is carried by the loop around it too, its inner
+preheader's load becoming the value the outer loop carries. a loop whose header is the function's entry has no
+preheader and is left alone.
+
+it costs, per loop, one memory query per access and one comparison of each writer with each place, then per place
+carried one walk of the loop's blocks per round of the fixed point. a moving place adds a comparison with each other
+place for its chain, and for its entry a walk back over each block that enters the loop and a copy of what forms its
+address. it reads the loops, their inductions and the memory analysis. it
+removes loads, which changes when a function's memory traffic happens, so it breaks constant time and every
+function that requires it is skipped.
+
+where the build asks for remarks, a place a store of the loop may overlap keeps its first load a remark naming that
+store, when every writer that keeps it is a plain store of bytes that may differ from its own
+(`mirl.target.remark.Kept`). looking for remarks never changes what is carried.

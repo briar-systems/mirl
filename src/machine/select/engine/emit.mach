@@ -1,0 +1,402 @@
+use masc.core.effect;
+use masc.core.query;
+use rf: masc.core.register;
+use mirl.base.slice;
+use mirl.ir.debug.record.Binding;
+use mirl.ir.id;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.metadata.Metadata;
+use mirl.ir.metadata.NO_PUBLICS;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use opcode_table: mirl.ir.opcode.table;
+use ir_place:     mirl.ir.place;
+use mirl.ir.place.Placed;
+use type_format: mirl.ir.type.format;
+use type_table:  mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.ValueData;
+use mirl.machine.alloc.live.Clobber;
+use mirl.machine.alloc.location;
+use mirl.machine.class;
+use mirl.machine.class.Class;
+use mirl.machine.class.Physical;
+use mf: mirl.machine.function;
+use mirl.machine.function.Area;
+use mirl.machine.function.Argued;
+use mirl.machine.function.SlotData;
+use mi: mirl.machine.instruction;
+use mirl.machine.instruction.Implicit;
+use mirl.machine.operand.Instruction;
+use mirl.machine.operand.Operand;
+use FrameSlot: mirl.machine.operand.Slot;
+use mirl.machine.operand.Virtual;
+use mirl.machine.pseudo;
+use mirl.machine.select.engine.api.Error;
+use mirl.machine.select.engine.api.TABLELESS;
+use mirl.machine.select.engine.api.UNKNOWN_CLASS;
+use mirl.machine.select.engine.api.Undecided;
+use mirl.machine.select.engine.base.alloc_err;
+use mirl.machine.select.engine.base.hold_for;
+use mirl.machine.select.engine.base.instruction;
+use mirl.machine.select.engine.base.stop;
+use mirl.machine.select.engine.base.value;
+use mirl.machine.select.engine.model.NONE;
+use mirl.machine.select.engine.model.State;
+use mirl.machine.select.engine.model.Stored;
+use mirl.machine.select.engine.validate.defect;
+use mirl.machine.select.rule;
+use mirl.machine.select.rule.Rule;
+use mirl.machine.select.rule.Source;
+use mirl.machine.vstate;
+use mirl.target.address.Addresses;
+use mirl.target.layout;
+use target_record: mirl.target.record;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_len;
+use std.types.view.View;
+
+val SLOT_REGISTER: str = "a stack slot's address read as a register it was never given";
+
+# the class the table holds a type in, by its one row the build meets
+pub fun class_for(st: *State, ty: Type) res[Class, *Error] {
+    val res_at: res[u32, *Error] = hold_for(st, ty);
+    if (sel res_at.err) { ret res[Class, *Error].err{res_at.err}; }
+    val holder: rule.Holder = st.s.index.isa.table.holds.at[res_at.ok].holder;
+    if (sel holder.hardware) {
+        val opt_handled: opt[Class] = class.handled(mf.file(st.out), holder.hardware);
+        if (sel opt_handled.none) { ret res[Class, *Error].err{stop(st, defect(NONE, false, UNKNOWN_CLASS))}; }
+        ret res[Class, *Error].ok{opt_handled.some};
+    }
+    ret res[Class, *Error].ok{Class.memory{holder.memory}};
+}
+
+# a new virtual register of a class whose value is its low `bits`, 0 for the whole register (`mf.virtual`)
+pub fun virtual_in(st: *State, k: Class, secret: bool, bits: u64) res[u32, *Error] {
+    val res_made: res[Virtual, mf.Error] = mf.virtual(st.out, k, secret, bits);
+    if (sel res_made.err) { ret res[u32, *Error].err{stop(st, Error.machine{res_made.err})}; }
+    ret res[u32, *Error].ok{res_made.ok};
+}
+
+# the bits of a scalar or vector type, a vector's its lanes', 0 for any other and for a vector of lanes under a
+# byte, as a mask of one bit a lane, which no register holds at that width
+pub fun type_bits(st: *State, ty: Type) u64 {
+    val res_shape_at: res[*type_table.Shape, type_table.Error] = type_table.shape_at(?st.m.types, ty);
+    if (sel res_shape_at.err) { ret 0; }
+    val sh: *type_table.Shape = res_shape_at.ok;
+    if (sel sh.integer) { ret sh.integer.width::u64; }
+    if (sel sh.float) {
+        val opt_row: opt[type_format.Row] = type_format.row(sh.float.format);
+        if (sel opt_row.none) { ret 0; }
+        ret opt_row.some.width::u64;
+    }
+    if (sel sh.vector) {
+        val lane: u64 = type_bits(st, sh.vector.element);
+        if (lane < 8) { ret 0; }
+        ret sh.vector.lanes::u64 * lane;
+    }
+    ret 0;
+}
+
+# a new virtual register for a value of a type, whose value is the type's bits where the row holding it says
+# its values hold no more (`rule.Hold.narrow`), and its class's whole register otherwise
+pub fun virtual(st: *State, ty: Type, secret: bool) res[u32, *Error] {
+    val res_shape_at: res[*type_table.Shape, type_table.Error] = type_table.shape_at(?st.m.types, ty);
+    if (sel res_shape_at.err)                                                                    { ret res[u32, *Error].err{stop(st, Error.types{res_shape_at.err})}; }
+    if (sel res_shape_at.ok.array || sel res_shape_at.ok.structure || sel res_shape_at.ok.union) { ret res[u32, *Error].err{stop(st, Error.aggregate{ty})}; }
+    val res_class_for: res[Class, *Error] = class_for(st, ty);
+    if (sel res_class_for.err) { ret res[u32, *Error].err{res_class_for.err}; }
+    var bits: u64 = 0;
+    if (st.s.index.isa.table.holds.at[st.held.data[ty]].narrow) { bits = type_bits(st, ty); }
+    ret virtual_in(st, res_class_for.ok, secret, bits);
+}
+
+# the virtual register a value is held in, made when first asked for
+pub fun register(st: *State, v: id.Value) res[u32, *Error] {
+    if (st.registers.data[v] != NONE) { ret res[u32, *Error].ok{st.registers.data[v]}; }
+    val d: *ValueData = value(st, v);
+    if (sel d.def.removed) { ret res[u32, *Error].err{stop(st, Error.removed{v})}; }
+    val opt_slotted: opt[id.Instruction] = slot_address(st, v);
+    if (sel opt_slotted.some) { ret res[u32, *Error].err{stop(st, defect(NONE, false, SLOT_REGISTER))}; }
+    val res_made: res[u32, *Error] = virtual(st, d.type, d.secret);
+    if (sel res_made.err) { ret res_made; }
+    st.registers.data[v] = res_made.ok;
+    ret res_made;
+}
+
+# how machine instruction `at` transfers control, or why it is undecided
+pub fun transfer_of(st: *State, at: Instruction) res[u8, *Error] {
+    val got: query.Answer[effect.Control] = mi.transfer(mf.file(st.out), mf.data(st.out, at));
+    if (sel got.undecided) { ret res[u8, *Error].err{stop(st, Error.undecided{Undecided{undecided: mi.Undecided{instruction: at, why: got.undecided}, location: mf.location(st.out, at)}})}; }
+    ret res[u8, *Error].ok{got.decided.transfer};
+}
+
+# append an instruction to block `b` under the configuration state it runs
+# under, stating `clobbered` at it when it is a call
+pub fun made(st: *State, b: u32, op: mi.Opcode, operands: *Operand, count: u32, md: Metadata, declassifies: bool, state: opt[vstate.State], clobbered: Slice[rf.Id]) res[Instruction, *Error] {
+    val res_made: res[Instruction, mf.Error] = mf.append(st.out, b, op, Slice[Operand]{data: operands, size: count::usize}, md, declassifies, state);
+    if (sel res_made.err) { ret res[Instruction, *Error].err{stop(st, Error.machine{res_made.err})}; }
+    val at:       Instruction     = res_made.ok;
+    val res_kind: res[u8, *Error] = transfer_of(st, at);
+    if (sel res_kind.err)                                  { ret res[Instruction, *Error].err{res_kind.err}; }
+    if (res_kind.ok != effect.CALL || clobbered.size == 0) { ret res[Instruction, *Error].ok{at}; }
+    val res_set: res[u32, *Error] = set_of(st, clobbered);
+    if (sel res_set.err) { ret res[Instruction, *Error].err{res_set.err}; }
+    val res_clobbers_pushed: res[usize, allocator.Error] = vector.push[Clobber](st.clobbers, Clobber{instruction: at, set: res_set.ok});
+    if (sel res_clobbers_pushed.err) { ret res[Instruction, *Error].err{stop(st, Error.alloc{res_clobbers_pushed.err})}; }
+    ret res[Instruction, *Error].ok{at};
+}
+
+# the clobber set of a list of clobbered registers, made the first time the
+# function's calls state the list
+fun set_of(st: *State, clobbered: Slice[rf.Id]) res[u32, *Error] {
+    var k: usize = 0;
+    for (k < st.sets.len) {
+        if (st.sets.data[k].data == clobbered.data && st.sets.data[k].size == clobbered.size) { ret res[u32, *Error].ok{k::u32}; }
+        k = k + 1;
+    }
+    if (st.calls.at.file == nil) { ret res[u32, *Error].err{stop(st, Error.unlocated{location.Unlocated.unfiled{clobbered.data[0]}})}; }
+    if (st.words == 0)           { st.words = (st.calls.at.file.register_count + 63) / 64; }
+    val base:     usize                = st.masks.len;
+    val err_room: err[allocator.Error] = slice.fill[u64](st.masks, st.words::usize, 0);
+    if (sel err_room.err) { ret res[u32, *Error].err{stop(st, Error.alloc{err_room.err})}; }
+    var i: usize = 0;
+    for (i < clobbered.size) {
+        val res_loc: res[u32, location.Unlocated] = location.locate(st.calls.at, Physical.register{clobbered.data[i]});
+        if (sel res_loc.err) {
+            vector.truncate[u64](st.masks, base);
+            ret res[u32, *Error].err{stop(st, Error.unlocated{res_loc.err})};
+        }
+        val w: usize = base + (res_loc.ok / 64)::usize;
+        st.masks.data[w] = st.masks.data[w] | ((1::u64) << (res_loc.ok % 64)::u64);
+        i                = i + 1;
+    }
+    val res_pushed: res[usize, allocator.Error] = vector.push[Slice[rf.Id]](?st.sets, clobbered);
+    if (sel res_pushed.err) { ret res[u32, *Error].err{stop(st, Error.alloc{res_pushed.err})}; }
+    ret res[u32, *Error].ok{st.sets.len::u32 - 1};
+}
+
+pub fun put(st: *State, b: u32, op: mi.Opcode, operands: *Operand, count: u32, md: Metadata, declassifies: bool) err[*Error] {
+    val res_made: res[Instruction, *Error] = made(st, b, op, operands, count, md, declassifies, vstate.NONE, Slice[rf.Id]{data: nil, size: 0});
+    if (sel res_made.err) { ret err[*Error].err{res_made.err}; }
+    ret err[*Error].ok{};
+}
+
+# state the implicit locations gathered in `st.implied` on an instruction
+pub fun imply(st: *State, i: Instruction) err[*Error] {
+    val err_stated: err[mf.Error] = mf.imply(st.out, i, Slice[Implicit]{data: st.implied.data, size: st.implied.len});
+    if (sel err_stated.err) { ret err[*Error].err{stop(st, Error.machine{err_stated.err})}; }
+    ret err[*Error].ok{};
+}
+
+# gather an implicit location of the instruction being made in `st.implied`
+pub fun note(st: *State, at: Physical, write: bool) err[*Error] {
+    val res_implied_pushed: res[usize, allocator.Error] = vector.push[Implicit](?st.implied, Implicit{location: at, write: write});
+    if (sel res_implied_pushed.err) { ret alloc_err(st, res_implied_pushed.err); }
+    ret err[*Error].ok{};
+}
+
+pub fun copy(st: *State, b: u32, dest: u32, source: u32, md: Metadata) err[*Error] {
+    var ops: [2]Operand = [2]Operand{Operand.virtual{dest}, Operand.virtual{source}};
+    var m:   Metadata   = md;
+    m.secret = mf.secret_of(st.out, source);
+    ret put(st, b, mi.Opcode.pseudo{pseudo.COPY}, ?ops[0], 2, m, false);
+}
+
+# the alloca whose result `v` is, where the slot's address is formed again at each use: an
+# alloca's result no variable is bound to. no register then holds the address between two
+# uses, which across a call would be a register the function saves and restores
+pub fun slot_address(st: *State, v: id.Value) opt[id.Instruction] {
+    val d: *ValueData = value(st, v);
+    if (d.bound.len != 0) { ret opt[id.Instruction].none{}; }
+    if (sel d.def.result) {
+        val x: id.Instruction = d.def.result.instruction;
+        if (instruction(st, x).opcode == opcode_table.ALLOCA) { ret opt[id.Instruction].some{x}; }
+    }
+    ret opt[id.Instruction].none{};
+}
+
+# a jump table at the end of block `b`: the machine blocks of the current
+# root's edges after the first, in order
+pub fun lay_table(st: *State, b: u32, md: Metadata) res[Instruction, *Error] {
+    if (st.targets.len < 2) { ret res[Instruction, *Error].err{stop(st, defect(NONE, false, TABLELESS))}; }
+    val n:        usize                          = st.targets.len - 1;
+    val res_room: res[*Operand, allocator.Error] = allocator.allocate[Operand](st.s.a, n);
+    if (sel res_room.err) { ret res[Instruction, *Error].err{stop(st, Error.alloc{res_room.err})}; }
+    fin { allocator.deallocate[Operand](st.s.a, res_room.ok, n); }
+    var k: usize = 0;
+    for (k < n) {
+        res_room.ok[k] = Operand.block{(st.targets.data[k + 1])};
+        k              = k + 1;
+    }
+    var m: Metadata = md;
+    m.secret = false;
+    val res_laid: res[Instruction, *Error] = made(st, b, mi.Opcode.pseudo{pseudo.TABLE}, res_room.ok, n::u32, m, false, vstate.NONE, Slice[rf.Id]{data: nil, size: 0});
+    ret res_laid;
+}
+
+# the frame slot an alloca asks for: its type's size, in the space the target
+# states for its frame slots, at its alignment, addressed since the alloca's
+# result is its address, and public where the alloca states its local's type
+# holds no secret. it is made once, however many operands name it
+pub fun slot_for(st: *State, root: id.Instruction) res[u32, *Error] {
+    if (st.frames.data[root] != NONE) { ret res[u32, *Error].ok{st.frames.data[root]}; }
+    val d:     *InstructionData = instruction(st, root);
+    var ty:    Type             = 0;
+    var align: u64              = 1;
+    var typed: bool             = false;
+    var k:     usize            = 0;
+    for (k < d.immediates.len) {
+        val imm: Immediate = d.immediates.data[k];
+        if (sel imm.ty) {
+            if (!typed) { ty = imm.ty; }
+            typed = true;
+        }
+        if (sel imm.alignment) { align = imm.alignment; }
+        k = k + 1;
+    }
+    if (d.opcode == opcode_table.ARG_INCOMING || d.opcode == opcode_table.ARG_OUTGOING) {
+        val opt_places: opt[Slice[Placed]] = places_of(d);
+        if (sel opt_places.none)       { ret res[u32, *Error].err{stop(st, Error.layout{ty})}; }
+        if (opt_places.some.size != 1) { ret res[u32, *Error].err{stop(st, Error.layout{ty})}; }
+        val res_laid: res[FrameSlot, *Error] = stack_slot(st, ty, opt_places.some.data[0], d.opcode == opcode_table.ARG_INCOMING, true);
+        if (sel res_laid.err) { ret res[u32, *Error].err{res_laid.err}; }
+        st.frames.data[root] = res_laid.ok;
+        ret res[u32, *Error].ok{res_laid.ok};
+    }
+    val res_space: res[u32, target_record.Error] = target_record.slot_space(st.s.index.target);
+    if (sel res_space.err) { ret res[u32, *Error].err{stop(st, Error.layout{ty})}; }
+    val res_size: res[u64, target_record.Error] = layout.size(?st.layout, ty, res_space.ok);
+    if (sel res_size.err) { ret res[u32, *Error].err{stop(st, Error.layout{ty})}; }
+    var slot: SlotData = mf.fixed_slot(res_size.ok, align);
+    slot.addressed = true;
+    slot.publics   = d.metadata.publics;
+    val res_slot: res[FrameSlot, mf.Error] = mf.slot(st.out, slot);
+    if (sel res_slot.err) { ret res[u32, *Error].err{stop(st, Error.machine{res_slot.err})}; }
+    val res_bound: res[Slice[Binding], module.Error] = module.bound(st.m, d.metadata.bindings);
+    if (sel res_bound.err) { ret res[u32, *Error].err{stop(st, Error.module{res_bound.err})}; }
+    var b: usize = 0;
+    for (b < res_bound.ok.size) {
+        val res_kept: res[usize, allocator.Error] = vector.push[Stored](?st.stored, Stored{binding: res_bound.ok.data[b], piece: d.metadata.piece, slot: res_slot.ok});
+        if (sel res_kept.err) { ret res[u32, *Error].err{stop(st, Error.alloc{res_kept.err})}; }
+        b = b + 1;
+    }
+    st.frames.data[root] = res_slot.ok;
+    ret res[u32, *Error].ok{res_slot.ok};
+}
+
+# the module's function the target's general dynamic thread-local access calls
+pub fun lookup(st: *State) res[id.Symbol, *Error] {
+    val a: Addresses = st.s.index.target.addresses;
+    if (!(sel a.model)) { ret res[id.Symbol, *Error].err{stop(st, Error.lookup{})}; }
+    val name:      str            = a.model.threads.lookup;
+    val opt_found: opt[id.Symbol] = module.find(st.m, View{data: name, len: str_len(name)});
+    if (sel opt_found.none)             { ret res[id.Symbol, *Error].err{stop(st, Error.lookup{})}; }
+    if (!(sel opt_found.some.function)) { ret res[id.Symbol, *Error].err{stop(st, Error.lookup{})}; }
+    ret res[id.Symbol, *Error].ok{opt_found.some};
+}
+
+# the module's global the target's indexed thread-local access reads the
+# module's index from
+pub fun cell(st: *State) res[id.Symbol, *Error] {
+    val a: Addresses = st.s.index.target.addresses;
+    if (!(sel a.model)) { ret res[id.Symbol, *Error].err{stop(st, Error.cell{})}; }
+    val name: str = a.model.threads.index;
+    if (str_len(name) == 0) { ret res[id.Symbol, *Error].err{stop(st, Error.cell{})}; }
+    val opt_found: opt[id.Symbol] = module.find(st.m, View{data: name, len: str_len(name)});
+    if (sel opt_found.none)           { ret res[id.Symbol, *Error].err{stop(st, Error.cell{})}; }
+    if (!(sel opt_found.some.global)) { ret res[id.Symbol, *Error].err{stop(st, Error.cell{})}; }
+    ret res[id.Symbol, *Error].ok{opt_found.some};
+}
+
+# the places of an instruction in piece form, none for any other
+pub fun places_of(d: *InstructionData) opt[Slice[Placed]] {
+    var k: usize = 0;
+    for (k < d.immediates.len) {
+        val imm: Immediate = d.immediates.data[k];
+        if (sel imm.places) { ret opt[Slice[Placed]].some{imm.places}; }
+        k = k + 1;
+    }
+    ret opt[Slice[Placed]].none{};
+}
+
+# the slot a piece of a type takes at its stack place, in the caller's
+# outgoing area or the callee's incoming one, addressed when the code takes
+# its address, as a value laid whole there is read and written through it. a piece whose size scales has
+# its type's bytes per unit of the scale's multiplier, and a place whose offset
+# scales is its bytes per unit, so either makes the slot's scale that scale
+pub fun stack_slot(st: *State, ty: Type, p: Placed, incoming: bool, addressed: bool) res[FrameSlot, *Error] {
+    val res_size:  res[u64, target_record.Error] = layout.size(?st.layout, ty, type_table.DEFAULT_SPACE);
+    val res_align: res[u64, target_record.Error] = layout.align(?st.layout, ty, type_table.DEFAULT_SPACE);
+    if (sel res_size.err)  { ret res[FrameSlot, *Error].err{stop(st, Error.layout{ty})}; }
+    if (sel res_align.err) { ret res[FrameSlot, *Error].err{stop(st, Error.layout{ty})}; }
+    val place: ir_place.Place = p.place;
+    if (!(sel place.stack)) { ret res[FrameSlot, *Error].err{stop(st, Error.placed{p})}; }
+    var slot: SlotData = SlotData{size: res_size.ok, per: 0, scale: 0, align: res_align.ok, area: Area.local{}, secret: false, addressed: addressed, publics: NO_PUBLICS};
+    var at:   Argued   = mf.argued(place.stack.offset);
+    if (sel p.scale.scaled) {
+        slot.size  = 0;
+        slot.per   = res_size.ok;
+        slot.scale = p.scale.scaled;
+    }
+    val offset: ir_place.Scale = place.stack.scale;
+    if (sel offset.scaled) {
+        if (slot.per != 0 && slot.scale != offset.scaled) { ret res[FrameSlot, *Error].err{stop(st, Error.placed{p})}; }
+        slot.scale = offset.scaled;
+        at         = Argued{fixed: 0, per: place.stack.offset};
+    }
+    if (incoming) { slot.area = Area.incoming{at}; }
+    or            { slot.area = Area.outgoing{at}; }
+    val res_slot: res[FrameSlot, mf.Error] = mf.slot(st.out, slot);
+    if (sel res_slot.err) { ret res[FrameSlot, *Error].err{stop(st, Error.machine{res_slot.err})}; }
+    ret res[FrameSlot, *Error].ok{res_slot.ok};
+}
+
+# whether no fixed register of tail rule `r`, as the one it moves its callee's address into, shares storage with a
+# register an argument of the placed call `d` travels in, which the jump still reads
+pub fun apart(st: *State, r: *Rule, d: *InstructionData) bool {
+    val opt_places: opt[Slice[Placed]] = places_of(d);
+    if (sel opt_places.none) { ret true; }
+    val file: *rf.File = mf.file(st.out);
+    val args: usize    = d.operands.len - 1;
+    var e:    u32      = 0;
+    for (e < r.expansion.len) {
+        val ops: rule.Sources = r.expansion.at[e].operands;
+        var s:   u32          = 0;
+        for (s < ops.len) {
+            val src: Source = ops.at[s];
+            if (sel src.fixed) {
+                var a: usize = 0;
+                for (a < args && a < opt_places.some.size) {
+                    val p: Placed = opt_places.some.data[a];
+                    if (sel p.place.register) {
+                        if (shares(file, src.fixed, p.place.register)) { ret false; }
+                    }
+                    a = a + 1;
+                }
+            }
+            s = s + 1;
+        }
+        e = e + 1;
+    }
+    ret true;
+}
+
+# whether two registers of `file` share storage
+fun shares(file: *rf.File, a: rf.Id, b: rf.Id) bool {
+    val opt_a: opt[*rf.Register] = rf.row_of(file, a);
+    val opt_b: opt[*rf.Register] = rf.row_of(file, b);
+    if (sel opt_a.none) { ret false; }
+    if (sel opt_b.none) { ret false; }
+    ret rf.overlap(file, opt_a.some, opt_b.some);
+}

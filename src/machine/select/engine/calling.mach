@@ -1,0 +1,328 @@
+use masc.core.effect;
+use rf: masc.core.register;
+use mirl.ir.debug.record.Location;
+use mirl.ir.debug.record.Site;
+use mirl.ir.function.Entry;
+use mirl.ir.id;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.metadata.Metadata;
+use mirl.ir.metadata.NO_FLAGS;
+use mirl.ir.metadata.UNBOUND;
+use opcode_table: mirl.ir.opcode.table;
+use mirl.ir.place.Placed;
+use mirl.ir.value.ValueData;
+use mirl.machine.alloc.location;
+use mirl.machine.class;
+use mirl.machine.class.Class;
+use mirl.machine.class.Physical;
+use mf: mirl.machine.function;
+use mi: mirl.machine.instruction;
+use mirl.machine.instruction.Implicit;
+use mirl.machine.operand.Instruction;
+use mirl.machine.operand.Operand;
+use FrameSlot: mirl.machine.operand.Slot;
+use mirl.machine.operand.Virtual;
+use mirl.machine.pseudo;
+use mirl.machine.select.engine.api.Error;
+use mirl.machine.select.engine.base.grow;
+use mirl.machine.select.engine.base.instruction;
+use mirl.machine.select.engine.base.push_u32;
+use mirl.machine.select.engine.base.stop;
+use mirl.machine.select.engine.base.value;
+use mirl.machine.select.engine.emit.class_for;
+use mirl.machine.select.engine.emit.copy;
+use mirl.machine.select.engine.emit.imply;
+use mirl.machine.select.engine.emit.note;
+use mirl.machine.select.engine.emit.put;
+use mirl.machine.select.engine.emit.register;
+use mirl.machine.select.engine.emit.stack_slot;
+use mirl.machine.select.engine.emit.transfer_of;
+use mirl.machine.select.engine.emit.virtual;
+use mirl.machine.select.engine.expansion.callee_stack;
+use mirl.machine.select.engine.expansion.expand;
+use mirl.machine.select.engine.expansion.formed;
+use mirl.machine.select.engine.expansion.materialise;
+use mirl.machine.select.engine.expansion.words_address;
+use mirl.machine.select.engine.model.Choice;
+use mirl.machine.select.engine.model.Move;
+use mirl.machine.select.engine.model.NONE;
+use mirl.machine.select.engine.model.State;
+use mirl.machine.select.rule.Rule;
+use mirl.machine.storage;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# the register a piece is sent from, a constant materialised into one of its
+# own, all of them before any piece is placed, since a materialisation may
+# itself call and clobber the registers pieces travel in
+pub fun source_of(st: *State, b: u32, v: id.Value, user: id.Instruction, md: Metadata) res[u32, *Error] {
+    val d: *ValueData = value(st, v);
+    if (!formed(st, v)) { ret register(st, v); }
+    val res_virtual: res[u32, *Error] = virtual(st, d.type, false);
+    if (sel res_virtual.err) { ret res_virtual; }
+    val err_built: err[*Error] = materialise(st, b, v, res_virtual.ok, user, md);
+    if (sel err_built.err) { ret res[u32, *Error].err{err_built.err}; }
+    ret res_virtual;
+}
+
+# the register a piece placed in register `r` travels in for a value held in
+# class `k`: `r` where the class holds it, and otherwise the register of the
+# class that `r` lies within as a view of it, as x86-64's xmm0 lies within
+# ymm0 where avx holds vectors in ymm, so the piece is the low bits of that
+# register and the copy moves within one class. `r` where no such register is
+fun piece_register(st: *State, k: Class, r: rf.Id) rf.Id {
+    if (class.holds(k, Physical.register{r})) { ret r; }
+    if (!(sel k.hardware))                    { ret r; }
+    val file:     *rf.File          = mf.file(st.out);
+    val opt_view: opt[storage.View] = storage.view(file, rf.class_of(r), k.hardware.index);
+    if (sel opt_view.none) { ret r; }
+    var i: u32 = 0;
+    for (i < file.register_count) {
+        val row: *rf.Register = ?file.registers[i];
+        if (row.class == k.hardware.index) {
+            val whole:      rf.Id      = rf.id_of(row);
+            val opt_viewed: opt[rf.Id] = storage.viewed(file, whole, rf.class_of(r), opt_view.some);
+            if (sel opt_viewed.some && opt_viewed.some == r) { ret whole; }
+        }
+        i = i + 1;
+    }
+    ret r;
+}
+
+# send a piece from its register to its place before a call or a return,
+# noting a register it travels in as read by the transfer. a call's piece on
+# the stack goes to the caller's outgoing area and a return's to the incoming
+# area its caller passed it, and a piece at an operand place stays where it
+# is, read as its operand by the rule's call or return form
+fun send(st: *State, b: u32, v: id.Value, source: u32, p: Placed, md: Metadata, returning: bool) err[*Error] {
+    val d: *ValueData = value(st, v);
+    if (sel p.place.operand) { ret err[*Error].ok{}; }
+    var m: Metadata = md;
+    m.secret = mf.secret_of(st.out, source);
+    if (sel p.place.register) {
+        val at:         Physical    = Physical.register{piece_register(st, mf.class_of(st.out, source), p.place.register)};
+        var ops:        [2]Operand  = [2]Operand{Operand.physical{at}, Operand.virtual{source}};
+        val err_put_ok: err[*Error] = put(st, b, mi.Opcode.pseudo{pseudo.COPY}, ?ops[0], 2, m, false);
+        if (sel err_put_ok.err) { ret err_put_ok; }
+        ret note(st, at, false);
+    }
+    val res_stack_slot: res[FrameSlot, *Error] = stack_slot(st, d.type, p, returning, false);
+    if (sel res_stack_slot.err) { ret err[*Error].err{res_stack_slot.err}; }
+    var ops: [2]Operand = [2]Operand{Operand.slot{res_stack_slot.ok}, Operand.virtual{source}};
+    ret put(st, b, mi.Opcode.pseudo{pseudo.SPILL}, ?ops[0], 2, m, false);
+}
+
+# take a piece from its register after a call or at an entry, from its
+# incoming slot at an entry or from the outgoing area a call's result is left
+# in. a call's result at an operand place is the rule's call form's own, so it
+# is defined there
+fun take(st: *State, b: u32, v: id.Value, p: Placed, md: Metadata, entry: bool) err[*Error] {
+    if (sel p.place.operand) {
+        if (entry) { ret err[*Error].err{stop(st, Error.placed{p})}; }
+        ret err[*Error].ok{};
+    }
+    val res_dest: res[u32, *Error] = register(st, v);
+    if (sel res_dest.err) { ret err[*Error].err{res_dest.err}; }
+    var m: Metadata = md;
+    m.secret = mf.secret_of(st.out, res_dest.ok);
+    if (sel p.place.register) {
+        val from: rf.Id      = piece_register(st, mf.class_of(st.out, res_dest.ok), p.place.register);
+        var ops:  [2]Operand = [2]Operand{Operand.virtual{res_dest.ok}, Operand.physical{Physical.register{from}}};
+        ret put(st, b, mi.Opcode.pseudo{pseudo.COPY}, ?ops[0], 2, m, false);
+    }
+    val res_stack_slot: res[FrameSlot, *Error] = stack_slot(st, value(st, v).type, p, entry, false);
+    if (sel res_stack_slot.err) { ret err[*Error].err{res_stack_slot.err}; }
+    var ops: [2]Operand = [2]Operand{Operand.virtual{res_dest.ok}, Operand.slot{res_stack_slot.ok}};
+    ret put(st, b, mi.Opcode.pseudo{pseudo.RELOAD}, ?ops[0], 2, m, false);
+}
+
+# lower a call or a return in piece form: its pieces to their places, the
+# rule's form, the registers the transfer reads and writes, and the results
+# out of their registers. a call that `jumps` is a tail call by a tail rule
+# (`tail_rule`), whose jump reads its arguments where the call would, and
+# which leaves the function with no results to take
+pub fun lower_placed(st: *State, b: u32, c: *Choice, r: *Rule, places: Slice[Placed], md: Metadata, declassifies: bool, jumps: bool) err[*Error] {
+    val root:    id.Instruction     = c.found.nodes[0];
+    val d:       *InstructionData   = instruction(st, root);
+    val results: usize              = d.results.len;
+    val pieces:  usize              = places.size - results;
+    val first:   usize              = d.operands.len - pieces;
+    var sources: vector.Vector[u32] = vector.init[u32](st.s.a);
+    fin { vector.dnit[u32](?sources); }
+    val calls: bool  = d.opcode == opcode_table.CALL_PLACED;
+    var i:     usize = 0;
+    for (i < pieces) {
+        var res_source_of: res[u32, *Error] = res[u32, *Error].ok{NONE};
+        if (!(sel places.data[i].place.operand)) { res_source_of = source_of(st, b, d.operands.data[first + i], root, md); }
+        if (sel res_source_of.err)               { ret err[*Error].err{res_source_of.err}; }
+        val err_pushed: err[*Error] = push_u32(st, ?sources, res_source_of.ok);
+        if (sel err_pushed.err) { ret err_pushed; }
+        i = i + 1;
+    }
+    vector.clear[Implicit](?st.implied);
+    i = 0;
+    for (i < pieces) {
+        val err_sent: err[*Error] = send(st, b, d.operands.data[first + i], sources.data[i], places.data[i], md, !calls);
+        if (sel err_sent.err) { ret err_sent; }
+        i = i + 1;
+    }
+    if (calls && !jumps) {
+        val err_worded: err[*Error] = words_address(st, b, d, md);
+        if (sel err_worded.err) { ret err_worded; }
+        val err_homed: err[*Error] = callee_stack(st, d);
+        if (sel err_homed.err) { ret err_homed; }
+    }
+    i = 0;
+    for (i < results && !jumps) {
+        val p: Placed = places.data[pieces + i];
+        if (sel p.place.register) {
+            val res_held: res[Class, *Error] = class_for(st, value(st, d.results.data[i]).type);
+            if (sel res_held.err) { ret err[*Error].err{res_held.err}; }
+            val err_noted: err[*Error] = note(st, Physical.register{piece_register(st, res_held.ok, p.place.register)}, true);
+            if (sel err_noted.err) { ret err_noted; }
+        }
+        i = i + 1;
+    }
+    # a call's secret mark states its results, so the sequence it is written in marks only the call
+    var written: Metadata = md;
+    if (calls) { written.secret = false; }
+    val before:   usize       = mf.instructions(st.out, b).size;
+    val err_done: err[*Error] = expand(st, b, r, ?c.found, NONE, written, declassifies);
+    if (sel err_done.err) { ret err_done; }
+    val list: Slice[Instruction] = mf.instructions(st.out, b);
+    var at:   usize              = NONE::usize;
+    var k:    usize              = before;
+    for (k < list.size) {
+        val res_transfer_of: res[u8, *Error] = transfer_of(st, list.data[k]);
+        if (sel res_transfer_of.err)                                                  { ret err[*Error].err{res_transfer_of.err}; }
+        if (res_transfer_of.ok == effect.CALL || res_transfer_of.ok == effect.RETURN) { at = k; }
+        if (jumps && res_transfer_of.ok == effect.JUMP)                               { at = k; }
+        k = k + 1;
+    }
+    if (at == NONE::usize) { ret err[*Error].err{stop(st, Error.transfer{root})}; }
+    val err_stated: err[*Error] = imply(st, list.data[at]);
+    if (sel err_stated.err) { ret err_stated; }
+    if (calls && !jumps) {
+        mf.data(st.out, list.data[at]).metadata.secret = md.secret;
+        val err_placed: err[allocator.Error] = mf.place(st.out, list.data[at], places);
+        if (sel err_placed.err) { ret err[*Error].err{stop(st, Error.alloc{err_placed.err})}; }
+    }
+    i = 0;
+    for (i < results && !jumps) {
+        val err_data_taken: err[*Error] = take(st, b, d.results.data[i], places.data[pieces + i], md, false);
+        if (sel err_data_taken.err) { ret err_data_taken; }
+        i = i + 1;
+    }
+    ret err[*Error].ok{};
+}
+
+# take an entry's parameters from their places, at the head of its block
+pub fun enter(st: *State, b: u32) err[*Error] {
+    val e:      *Entry                   = ?st.body.entry;
+    val params: *vector.Vector[id.Value] = ?st.body.blocks.data[0].parameters;
+    if (!(sel e.placed)) {
+        if (params.len > 0) { ret err[*Error].err{stop(st, Error.unplaced{st.f})}; }
+        ret err[*Error].ok{};
+    }
+    val err_placed: err[allocator.Error] = mf.place_entry(st.out, Slice[Placed]{data: e.placed.data, size: e.placed.len});
+    if (sel err_placed.err) { ret err[*Error].err{stop(st, Error.alloc{err_placed.err})}; }
+    if (st.naked)           { ret err[*Error].ok{}; }
+    var i: usize = 0;
+    for (i < params.len && i < e.placed.len) {
+        val md:             Metadata    = Metadata{location: opt[Location].none{}, site: opt[Site].none{}, flags: NO_FLAGS, secret: false, bindings: UNBOUND};
+        val err_data_taken: err[*Error] = take(st, b, params.data[i], e.placed.data[i], md, true);
+        if (sel err_data_taken.err) { ret err_data_taken; }
+        i = i + 1;
+    }
+    ret err[*Error].ok{};
+}
+
+# emit one parallel copy into block `b`, the moves in `st.moves`
+#
+# a destination is written only once no other move still reads it, and a
+# cycle is broken by saving one destination's value in a temporary first.
+# a constant reads no register, so constants are materialised last.
+pub fun sequence(st: *State, b: u32, user: id.Instruction, md: Metadata) err[*Error] {
+    val err_grown: err[*Error] = grow(st, ?st.loc, st.out.virtuals.len, NONE);
+    if (sel err_grown.err) { ret err_grown; }
+    val err_again: err[*Error] = grow(st, ?st.pred, st.out.virtuals.len, NONE);
+    if (sel err_again.err) { ret err_again; }
+    vector.clear[u32](?st.ready);
+    vector.clear[u32](?st.todo);
+    var i: usize = 0;
+    for (i < st.moves.len) {
+        val mv: Move = st.moves.data[i];
+        if (mv.source != NONE) {
+            st.loc.data[mv.dest]    = NONE;
+            st.pred.data[mv.source] = NONE;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    for (i < st.moves.len) {
+        val mv: Move = st.moves.data[i];
+        if (mv.source != NONE) {
+            st.loc.data[mv.source] = mv.source;
+            st.pred.data[mv.dest]  = mv.source;
+            val err_push_u32: err[*Error] = push_u32(st, ?st.todo, mv.dest);
+            if (sel err_push_u32.err) { ret err_push_u32; }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    for (i < st.moves.len) {
+        val mv: Move = st.moves.data[i];
+        if (mv.source != NONE && st.loc.data[mv.dest] == NONE) {
+            val err_push_u32: err[*Error] = push_u32(st, ?st.ready, mv.dest);
+            if (sel err_push_u32.err) { ret err_push_u32; }
+        }
+        i = i + 1;
+    }
+    for (st.todo.len > 0) {
+        for (st.ready.len > 0) {
+            val opt_popped: opt[u32] = vector.pop[u32](?st.ready);
+            if (sel opt_popped.none) { brk; }
+            val dest:      u32         = opt_popped.some;
+            val from:      u32         = st.pred.data[dest];
+            val holder:    u32         = st.loc.data[from];
+            val err_moved: err[*Error] = copy(st, b, dest, holder, md);
+            if (sel err_moved.err) { ret err_moved; }
+            st.loc.data[from] = dest;
+            if (from == holder && st.pred.data[from] != NONE) {
+                val err_push_u32: err[*Error] = push_u32(st, ?st.ready, from);
+                if (sel err_push_u32.err) { ret err_push_u32; }
+            }
+        }
+        val opt_popped: opt[u32] = vector.pop[u32](?st.todo);
+        if (sel opt_popped.none) { brk; }
+        val dest: u32 = opt_popped.some;
+        if (st.loc.data[st.pred.data[dest]] != dest) {
+            val k:         Class                  = mf.class_of(st.out, dest);
+            val res_saved: res[Virtual, mf.Error] = mf.virtual(st.out, k, mf.secret_of(st.out, dest), mf.width_of(st.out, dest));
+            if (sel res_saved.err) { ret err[*Error].err{stop(st, Error.machine{res_saved.err})}; }
+            val err_moved: err[*Error] = copy(st, b, res_saved.ok, dest, md);
+            if (sel err_moved.err) { ret err_moved; }
+            st.loc.data[dest] = res_saved.ok;
+            val err_push_u32: err[*Error] = push_u32(st, ?st.ready, dest);
+            if (sel err_push_u32.err) { ret err_push_u32; }
+        }
+    }
+    i = 0;
+    for (i < st.moves.len) {
+        val mv: Move = st.moves.data[i];
+        if (mv.source == NONE) {
+            val err_built: err[*Error] = materialise(st, b, mv.value, mv.dest, user, md);
+            if (sel err_built.err) { ret err_built; }
+        }
+        i = i + 1;
+    }
+    ret err[*Error].ok{};
+}

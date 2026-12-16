@@ -1,0 +1,500 @@
+# recognise reductions and plan their accumulators
+
+use mirl.fold.word;
+use mirl.ir.form;
+use mirl.ir.function.Body;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use mirl.ir.type.format.Binary;
+use mirl.ir.type.format.Format;
+use FormatRow:  mirl.ir.type.format.Row;
+use format_row: mirl.ir.type.format.row;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
+use mirl.ir.value.ValueData;
+use mirl.opt.packs;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.in_ops;
+use mirl.opt.vectorise.base.integer_bits;
+use mirl.opt.vectorise.base.op_of;
+use mirl.opt.vectorise.model.Accesses;
+use mirl.opt.vectorise.model.Accumulator;
+use mirl.opt.vectorise.model.Constant;
+use mirl.opt.vectorise.model.Factors;
+use mirl.opt.vectorise.model.Plan;
+use mirl.opt.vectorise.model.Ramp;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Shape;
+use mirl.opt.vectorise.model.Source;
+use mirl.opt.vectorise.model.Step;
+use mirl.opt.vectorise.route.comparison;
+use mirl.opt.vectorise.route.integer_type;
+use mirl.opt.vectorise.route.lane_bits;
+use mirl.opt.vectorise.route.served_step;
+use mirl.opt.vectorise.shape.exiting;
+use mirl.opt.vectorise.shape.in_trip;
+use mirl.opt.vectorise.steps.counted_by;
+use mirl.opt.vectorise.steps.operand_source;
+use mirl.opt.vectorise.steps.push_step;
+use mirl.opt.vectorise.steps.ramp_fits;
+use mirl.opt.vectorise.steps.stand;
+use mirl.opt.vectorise.steps.valid;
+use mirl.pass.refusal;
+use mirl.pass.relaxation;
+use mirl.target.capability;
+use mirl.target.capability.LaneType;
+use units: mirl.target.vector;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# whether an operation is a widening sum, `ext.sum.u` or `ext.sum.s`
+pub fun summing(op: Opcode) bool {
+    ret op == table.EXT_SUM_U || op == table.EXT_SUM_S;
+}
+
+# the widening sum of the kind of an extension
+pub fun sum_of(kind: Opcode) Opcode {
+    if (kind == table.EXT_U) { ret table.EXT_SUM_U; }
+    ret table.EXT_SUM_S;
+}
+
+# whether the function's code computes widening sum `code` of `c` lanes of `from` into lanes of `to` packed by a row
+# that is not expanded, as the vector legalisation takes it: over the pieces of its result, each the sum of a piece
+# of its operand (`units.regroups_for`)
+fun sum_served(x: *Run, code: Opcode, from: Type, to: Type, c: u32) res[bool, refusal.Error] {
+    val fb: u32 = lane_bits(x, from);
+    val tb: u32 = lane_bits(x, to);
+    if (fb == 0 || tb <= fb || (c * fb) % tb != 0) { ret res[bool, refusal.Error].ok{false}; }
+    val m:      u32                     = c * fb / tb;
+    val res_in: res[u32, refusal.Error] = packs.piece_of(x.c, x.f, from, c);
+    if (sel res_in.err) { ret res[bool, refusal.Error].err{res_in.err}; }
+    val res_out: res[u32, refusal.Error] = packs.piece_of(x.c, x.f, to, m);
+    if (sel res_out.err)                                                          { ret res[bool, refusal.Error].err{res_out.err}; }
+    if (res_in.ok == 0 || res_out.ok == 0 || res_in.ok != res_out.ok * (tb / fb)) { ret res[bool, refusal.Error].ok{false}; }
+    val v: capability.Vectors = x.c.t.caps.vectors;
+    if (!(sel v.units)) { ret res[bool, refusal.Error].ok{false}; }
+    var fa:       Format;
+    var fz:       Format;
+    val opt_from: opt[LaneType] = packs.lane_of(x.c.m, from, ?fa);
+    val opt_to:   opt[LaneType] = packs.lane_of(x.c.m, to, ?fz);
+    if (sel opt_from.none) { ret res[bool, refusal.Error].ok{false}; }
+    if (sel opt_to.none)   { ret res[bool, refusal.Error].ok{false}; }
+    var i: usize = 0;
+    for (i < v.units.size) {
+        val res_one: res[bool, units.Error] = units.regroups_for(x.c.basis, packs.time_of(x.c, x.f), ?v.units.data[i], code, form.WHOLE, opt_from.some, opt_to.some, res_in.ok, res_out.ok, true);
+        if (sel res_one.err) { ret res[bool, refusal.Error].err{packs.unread()}; }
+        if (res_one.ok)      { ret res[bool, refusal.Error].ok{true}; }
+        i = i + 1;
+    }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# how widening sum `code` of `c` lanes of `from` into lanes of `to` is formed, none where no way is computed packed:
+# by itself (a width of zero), or as the sum into a narrower integer, formed the same way, summed again into `to`,
+# the widest such integer first. a sum of sums of runs is the sum of the runs joined
+pub fun sum_route(x: *Run, code: Opcode, from: Type, to: Type, c: u32, depth: u32) res[opt[u32], refusal.Error] {
+    val res_direct: res[bool, refusal.Error] = sum_served(x, code, from, to, c);
+    if (sel res_direct.err) { ret res[opt[u32], refusal.Error].err{res_direct.err}; }
+    if (res_direct.ok)      { ret res[opt[u32], refusal.Error].ok{opt[u32].some{0}}; }
+    val fb: u32 = lane_bits(x, from);
+    val tb: u32 = lane_bits(x, to);
+    if (depth > 3 || fb == 0) { ret res[opt[u32], refusal.Error].ok{opt[u32].none{}}; }
+    var mid: u32 = tb / 2;
+    for (mid > fb) {
+        val res_mid: res[Type, refusal.Error] = integer_type(x, mid);
+        if (sel res_mid.err) { ret res[opt[u32], refusal.Error].err{res_mid.err}; }
+        if ((c * fb) % mid == 0) {
+            val res_last: res[bool, refusal.Error] = sum_served(x, code, res_mid.ok, to, c * fb / mid);
+            if (sel res_last.err) { ret res[opt[u32], refusal.Error].err{res_last.err}; }
+            if (res_last.ok) {
+                val res_inner: res[opt[u32], refusal.Error] = sum_route(x, code, from, res_mid.ok, c, depth + 1);
+                if (sel res_inner.err)     { ret res_inner; }
+                if (sel res_inner.ok.some) { ret res[opt[u32], refusal.Error].ok{opt[u32].some{mid}}; }
+            }
+        }
+        mid = mid / 2;
+    }
+    ret res[opt[u32], refusal.Error].ok{opt[u32].none{}};
+}
+
+# the steps that form widening sum `code` of `s`, `c` lanes of `from`, into lanes of `to` (`sum_route`), answering
+# the last, none where no way is computed packed
+pub fun summed(x: *Run, p: *Plan, code: Opcode, s: Source, from: Type, to: Type, c: u32, origin: Instruction) res[opt[u32], refusal.Error] {
+    val res_route: res[opt[u32], refusal.Error] = sum_route(x, code, from, to, c, 0);
+    if (sel res_route.err)     { ret res[opt[u32], refusal.Error].err{res_route.err}; }
+    if (sel res_route.ok.none) { ret res[opt[u32], refusal.Error].ok{opt[u32].none{}}; }
+    var at:   Source = s;
+    var have: Type   = from;
+    var n:    u32    = c;
+    if (res_route.ok.some != 0) {
+        val res_mid: res[Type, refusal.Error] = integer_type(x, res_route.ok.some);
+        if (sel res_mid.err) { ret res[opt[u32], refusal.Error].err{res_mid.err}; }
+        val res_inner: res[opt[u32], refusal.Error] = summed(x, p, code, s, from, res_mid.ok, c, origin);
+        if (sel res_inner.err)     { ret res_inner; }
+        if (sel res_inner.ok.none) { ret res_inner; }
+        at   = Source.step{res_inner.ok.some};
+        have = res_mid.ok;
+        n    = p.steps.data[res_inner.ok.some].lanes;
+    }
+    val m:     u32                     = n * lane_bits(x, have) / lane_bits(x, to);
+    val res_k: res[u32, refusal.Error] = push_step(p, Step{code: code, first: at, second: at, count: 1, lane: to, lanes: m, origin: origin});
+    if (sel res_k.err) { ret res[opt[u32], refusal.Error].err{res_k.err}; }
+    ret res[opt[u32], refusal.Error].ok{opt[u32].some{res_k.ok}};
+}
+
+# whether the vector loop forms no step of its own for extension `i`: read only by the sum of an accumulator that
+# chooses by no condition, which sums runs of the extension's operand widened into fewer lanes in its place where a
+# way is computed packed (`sum_route`), since the accumulator's lanes are only ever summed
+pub fun deferred(x: *Run, accs: *vector.Vector[Accumulator], c: u32, i: Instruction) res[bool, refusal.Error] {
+    val b: *Body            = body_of(x);
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (d.opcode != table.EXT_U && d.opcode != table.EXT_S) { ret res[bool, refusal.Error].ok{false}; }
+    if (d.operands.len != 1 || d.results.len != 1)          { ret res[bool, refusal.Error].ok{false}; }
+    val uses: *ValueData = ?b.values.data[d.results.data[0]];
+    if (uses.uses.len != 1) { ret res[bool, refusal.Error].ok{false}; }
+    val user: Instruction = uses.uses.data[0].instruction;
+    var a:    usize       = 0;
+    for (a < accs.len) {
+        if (accs.data[a].op == user) { ret deferred_by(x, ?accs.data[a], c, i); }
+        a = a + 1;
+    }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+pub fun factors_of(x: *Run, acc: *Accesses, i: Instruction) opt[Factors] {
+    val b: *Body            = body_of(x);
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (d.opcode != table.MUL || d.operands.len != 2 || d.results.len != 1) { ret opt[Factors].none{}; }
+    var kind: Opcode = 0;
+    var from: Type   = 0;
+    var j:    usize  = 0;
+    for (j < 2) {
+        val opt_ext: opt[Instruction] = op_of(x, acc, d.operands.data[j]);
+        if (sel opt_ext.some) {
+            val e: *InstructionData = ?b.instructions.data[opt_ext.some];
+            if (e.opcode != table.EXT_U && e.opcode != table.EXT_S)            { ret opt[Factors].none{}; }
+            if (e.operands.len != 1 || !read_only_by(b, e.results.data[0], i)) { ret opt[Factors].none{}; }
+            val ty: Type = b.values.data[e.operands.data[0]].type;
+            if (kind != 0 && (e.opcode != kind || ty != from)) { ret opt[Factors].none{}; }
+            kind = e.opcode;
+            from = ty;
+        }
+        or {
+            val opt_by: opt[u64] = counted_by(acc, d.operands.data[j]);
+            if (sel opt_by.none && !constant(b, d.operands.data[j])) { ret opt[Factors].none{}; }
+        }
+        j = j + 1;
+    }
+    val bits: u32 = integer_bits(x, from);
+    if (kind == 0 || bits == 0) { ret opt[Factors].none{}; }
+    j = 0;
+    for (j < 2) {
+        val opt_by: opt[u64] = counted_by(acc, d.operands.data[j]);
+        if (sel opt_by.some && !ramp_fits(acc, opt_by.some, bits, kind == table.EXT_S)) { ret opt[Factors].none{}; }
+        if (constant(b, d.operands.data[j])) {
+            val opt_bits: opt[u64] = narrow_constant(x, d.operands.data[j], kind, bits);
+            if (sel opt_bits.none) { ret opt[Factors].none{}; }
+        }
+        j = j + 1;
+    }
+    ret opt[Factors].some{Factors{kind: kind, from: from}};
+}
+
+# whether a value is a constant
+fun constant(b: *Body, v: Value) bool {
+    val def: Def = b.values.data[v].def;
+    ret sel def.constant;
+}
+
+# the bits a constant of a multiply holds at `bits` wide lanes, extended back to the multiply's type by `kind` as the
+# value it is, none where it does not fit them
+fun narrow_constant(x: *Run, v: Value, kind: Opcode, bits: u32) opt[u64] {
+    val b: *Body = body_of(x);
+    if (bits >= 64) { ret opt[u64].none{}; }
+    val keep: u64 = (1::u64 << bits::u64) - 1;
+    if (kind == table.EXT_S) {
+        val opt_signed: opt[i64] = emit.signed_in(x.c.m, b, v);
+        if (sel opt_signed.none) { ret opt[u64].none{}; }
+        val half: i64 = (1::i64 << (bits - 1)::i64);
+        if (opt_signed.some < -half || opt_signed.some >= half) { ret opt[u64].none{}; }
+        ret opt[u64].some{opt_signed.some::u64 & keep};
+    }
+    val opt_known: opt[u64] = emit.known_in(x.c.m, b, v);
+    if (sel opt_known.none)    { ret opt[u64].none{}; }
+    if (opt_known.some > keep) { ret opt[u64].none{}; }
+    ret opt_known;
+}
+
+# the widening product a multiply `i` of the latch is formed as at `c` lanes, none where it is not one: a product of
+# widened lanes (`factors_of`) that a unit computes packed (`served_step`)
+pub fun product_of(x: *Run, acc: *Accesses, c: u32, i: Instruction) res[opt[Opcode], refusal.Error] {
+    val b:          *Body        = body_of(x);
+    val opt_factor: opt[Factors] = factors_of(x, acc, i);
+    if (sel opt_factor.none) { ret res[opt[Opcode], refusal.Error].ok{opt[Opcode].none{}}; }
+    val from: Type   = opt_factor.some.from;
+    var code: Opcode = table.MUL_EXT_S;
+    if (opt_factor.some.kind == table.EXT_U) { code = table.MUL_EXT_U; }
+    val to:         Type                     = b.values.data[b.instructions.data[i].results.data[0]].type;
+    var pair:       [2]Type                  = [2]Type{from, from};
+    val res_served: res[bool, refusal.Error] = served_step(x, code, from, to, Slice[Type]{data: ?pair[0], size: 2}, to, c);
+    if (sel res_served.err) { ret res[opt[Opcode], refusal.Error].err{res_served.err}; }
+    if (!res_served.ok)     { ret res[opt[Opcode], refusal.Error].ok{opt[Opcode].none{}}; }
+    ret res[opt[Opcode], refusal.Error].ok{opt[Opcode].some{code}};
+}
+
+# the widening product sum a multiply `i` of the latch is formed as at `c` lanes, none where it is not one: a product
+# of widened lanes (`factors_of`) read only by the sum of an accumulator that chooses by no condition, whose lanes are
+# only ever summed, so the sums of runs of adjacent products (`mul.sum.u`, `mul.sum.s`) stand for the products in
+# fewer, wider lanes, where a unit computes that at the accumulator's own lane, the multiply's (`sum_served`). a sum
+# of products into a narrower lane extended after would wrap where the products' sum overflows it, so there is no
+# route through one
+pub fun dot_of(x: *Run, acc: *Accesses, accs: *vector.Vector[Accumulator], c: u32, i: Instruction) res[opt[Opcode], refusal.Error] {
+    val b: *Body = body_of(x);
+    val r: Value = b.instructions.data[i].results.data[0];
+    if (b.values.data[r].uses.len != 1) { ret res[opt[Opcode], refusal.Error].ok{opt[Opcode].none{}}; }
+    var summed_by: bool  = false;
+    var a:         usize = 0;
+    for (a < accs.len) {
+        val at: *Accumulator = ?accs.data[a];
+        if (at.other == r && at.choice == NO_INSTRUCTION && b.instructions.data[at.op].opcode == table.ADD) { summed_by = true; }
+        a = a + 1;
+    }
+    if (!summed_by) { ret res[opt[Opcode], refusal.Error].ok{opt[Opcode].none{}}; }
+    val opt_factor: opt[Factors] = factors_of(x, acc, i);
+    if (sel opt_factor.none) { ret res[opt[Opcode], refusal.Error].ok{opt[Opcode].none{}}; }
+    var code: Opcode = table.MUL_SUM_S;
+    if (opt_factor.some.kind == table.EXT_U) { code = table.MUL_SUM_U; }
+    val res_served: res[bool, refusal.Error] = sum_served(x, code, opt_factor.some.from, b.values.data[r].type, c);
+    if (sel res_served.err) { ret res[opt[Opcode], refusal.Error].err{res_served.err}; }
+    if (!res_served.ok)     { ret res[opt[Opcode], refusal.Error].ok{opt[Opcode].none{}}; }
+    ret res[opt[Opcode], refusal.Error].ok{opt[Opcode].some{code}};
+}
+
+# whether every use of a value is by instruction `i`
+fun read_only_by(b: *Body, v: Value, i: Instruction) bool {
+    val uses: *ValueData = ?b.values.data[v];
+    if (uses.uses.len == 0) { ret false; }
+    var k: usize = 0;
+    for (k < uses.uses.len) {
+        if (uses.uses.data[k].instruction != i) { ret false; }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# whether extension `i` is read only by a multiply formed as a widening product sum (`dot_of`) or a widening product
+# (`product_of`), which reads the extension's operand in its place
+pub fun factor(x: *Run, acc: *Accesses, accs: *vector.Vector[Accumulator], c: u32, i: Instruction) res[bool, refusal.Error] {
+    val b: *Body            = body_of(x);
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (d.opcode != table.EXT_U && d.opcode != table.EXT_S) { ret res[bool, refusal.Error].ok{false}; }
+    if (d.results.len != 1)                                 { ret res[bool, refusal.Error].ok{false}; }
+    val uses: *ValueData = ?b.values.data[d.results.data[0]];
+    if (uses.uses.len == 0) { ret res[bool, refusal.Error].ok{false}; }
+    val user: Instruction = uses.uses.data[0].instruction;
+    if (!in_ops(acc, user)) { ret res[bool, refusal.Error].ok{false}; }
+    val res_dot: res[opt[Opcode], refusal.Error] = dot_of(x, acc, accs, c, user);
+    if (sel res_dot.err)     { ret res[bool, refusal.Error].err{res_dot.err}; }
+    if (sel res_dot.ok.some) { ret res[bool, refusal.Error].ok{true}; }
+    val res_product: res[opt[Opcode], refusal.Error] = product_of(x, acc, c, user);
+    if (sel res_product.err) { ret res[bool, refusal.Error].err{res_product.err}; }
+    ret res[bool, refusal.Error].ok{sel res_product.ok.some};
+}
+
+# the operands of a product of widened lanes, multiply `i` (`factors_of`), into `srcs`: the operand of each extension
+# it reads in its place, the lanes of the stepping parameter at the extensions' lane type where it reads that, and a
+# constant narrowed to that type (`narrow_constant`), false where an operand is a value the vector loop does not hold
+pub fun factor_sources(x: *Run, n: u32, acc: *Accesses, p: *Plan, i: Instruction, srcs: *Source) res[bool, refusal.Error] {
+    val b:    *Body            = body_of(x);
+    val d:    *InstructionData = ?b.instructions.data[i];
+    var from: Type             = 0;
+    var kind: Opcode           = 0;
+    var j:    usize            = 0;
+    for (j < 2) {
+        val opt_ext: opt[Instruction] = op_of(x, acc, d.operands.data[j]);
+        if (sel opt_ext.some) {
+            val v: Value = b.instructions.data[opt_ext.some].operands.data[0];
+            from    = b.values.data[v].type;
+            kind    = b.instructions.data[opt_ext.some].opcode;
+            srcs[j] = operand_source(x, acc, p, v);
+            if (sel srcs[j].value && !valid(x, n, acc, v)) { ret res[bool, refusal.Error].ok{false}; }
+        }
+        j = j + 1;
+    }
+    j = 0;
+    for (j < 2) {
+        val w:       Value            = d.operands.data[j];
+        val opt_by:  opt[u64]         = counted_by(acc, w);
+        val opt_ext: opt[Instruction] = op_of(x, acc, w);
+        if (sel opt_ext.some) {}
+        or (sel opt_by.some)  { srcs[j] = Source.ramp{Ramp{offset: opt_by.some, lane: from}}; }
+        or (constant(b, w)) {
+            val opt_bits: opt[u64] = narrow_constant(x, w, kind, integer_bits(x, from));
+            if (sel opt_bits.none) { ret res[bool, refusal.Error].ok{false}; }
+            val res_pushed: res[usize, allocator.Error] = vector.push[Constant](?p.constants, Constant{lane: from, bits: opt_bits.some});
+            if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+            srcs[j] = Source.constant{(res_pushed.ok - 1)::u32};
+        }
+        j = j + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# the step of widening product `code` standing for multiply `i`, reading its factors in place of the extensions
+# (`factor_sources`)
+pub fun multiplied(x: *Run, n: u32, acc: *Accesses, p: *Plan, c: u32, code: Opcode, i: Instruction) res[bool, refusal.Error] {
+    val b:           *Body                    = body_of(x);
+    var srcs:        [2]Source;
+    val res_sources: res[bool, refusal.Error] = factor_sources(x, n, acc, p, i, ?srcs[0]);
+    if (sel res_sources.err) { ret res_sources; }
+    if (!res_sources.ok)     { ret res_sources; }
+    val result: Value                   = b.instructions.data[i].results.data[0];
+    val res_k:  res[u32, refusal.Error] = push_step(p, Step{code: code, first: srcs[0], second: srcs[1], count: 2, lane: b.values.data[result].type, lanes: c, origin: i});
+    if (sel res_k.err) { ret res[bool, refusal.Error].err{res_k.err}; }
+    ret stand(p, result, res_k.ok);
+}
+
+# whether accumulator `a` sums runs of the operand of extension `i` widened in the extension's place (`deferred`)
+pub fun deferred_by(x: *Run, a: *Accumulator, c: u32, i: Instruction) res[bool, refusal.Error] {
+    val b: *Body            = body_of(x);
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (a.choice != NO_INSTRUCTION || b.instructions.data[a.op].opcode != table.ADD) { ret res[bool, refusal.Error].ok{false}; }
+    if (d.opcode != table.EXT_U && d.opcode != table.EXT_S)                          { ret res[bool, refusal.Error].ok{false}; }
+    if (d.operands.len != 1 || d.results.len != 1 || d.results.data[0] != a.other)   { ret res[bool, refusal.Error].ok{false}; }
+    if (b.values.data[a.other].uses.len != 1)                                        { ret res[bool, refusal.Error].ok{false}; }
+    val res_route: res[opt[u32], refusal.Error] = sum_route(x, sum_of(d.opcode), b.values.data[d.operands.data[0]].type, b.values.data[a.other].type, c, 0);
+    if (sel res_route.err) { ret res[bool, refusal.Error].err{res_route.err}; }
+    ret res[bool, refusal.Error].ok{sel res_route.ok.some};
+}
+
+# the reduction of a vector's lanes by an operation an accumulator may combine with: integer sums, products and the
+# three bitwise operations, which regroup exactly, and float sums and products where the build permits float
+# reassociation (`mirl.pass.relaxation.FLOAT_REASSOC`), none for any other
+fun reducing(x: *Run, code: Opcode) opt[Opcode] {
+    if (code == table.ADD)                                       { ret opt[Opcode].some{table.REDUCE_ADD}; }
+    if (code == table.MUL)                                       { ret opt[Opcode].some{table.REDUCE_MUL}; }
+    if (code == table.AND)                                       { ret opt[Opcode].some{table.REDUCE_AND}; }
+    if (code == table.OR)                                        { ret opt[Opcode].some{table.REDUCE_OR}; }
+    if (code == table.XOR)                                       { ret opt[Opcode].some{table.REDUCE_XOR}; }
+    if (!relaxation.holds(x.c.floats, relaxation.FLOAT_REASSOC)) { ret opt[Opcode].none{}; }
+    if (code == table.FADD)                                      { ret opt[Opcode].some{table.REDUCE_FADD_ANY}; }
+    if (code == table.FMUL)                                      { ret opt[Opcode].some{table.REDUCE_FMUL_ANY}; }
+    ret opt[Opcode].none{};
+}
+
+# the accumulators of the loop onto `into`: every header parameter but the index, false where one is not an
+# accumulator. its latch reads it in an operation of the latch's that combines it with one other value and that
+# `reducing` takes, and the branch back passes the operation's result, read by nothing else; or the branch back passes
+# a select, read by nothing else, of the parameter and that operation's result, read by nothing but the select, by a
+# comparison of the latch, the operation an integer sum, or or exclusive or, whose identity zero leaves a value as it
+# is, and the parameter read by nothing else of the latch
+pub fun accumulators(x: *Run, s: *Shape, acc: *Accesses, into: *vector.Vector[Accumulator]) res[bool, refusal.Error] {
+    val b:      *Body       = body_of(x);
+    val last:   Instruction = b.blocks.data[s.latch].last;
+    val params: usize       = b.blocks.data[s.head].parameters.len;
+    if (b.instructions.data[last].edges.len != 1 || b.instructions.data[last].edges.data[0].block != s.head) { ret res[bool, refusal.Error].ok{false}; }
+    var k: usize = 0;
+    for (k < params) {
+        if (k != s.iv::usize) {
+            val p:      Value            = b.blocks.data[s.head].parameters.data[k];
+            val r:      Value            = b.instructions.data[last].edges.data[0].arguments.data[k];
+            val opt_op: opt[Instruction] = op_of(x, acc, r);
+            if (sel opt_op.none) { ret res[bool, refusal.Error].ok{false}; }
+            var op:     Instruction      = opt_op.some;
+            var choice: Instruction      = NO_INSTRUCTION;
+            var taken:  bool             = true;
+            val dr:     *InstructionData = ?b.instructions.data[op];
+            if (dr.opcode == table.SELECT) {
+                if (dr.operands.len != 3) { ret res[bool, refusal.Error].ok{false}; }
+                var q: Value = dr.operands.data[1];
+                if (dr.operands.data[1] == p) {
+                    q     = dr.operands.data[2];
+                    taken = false;
+                }
+                or (dr.operands.data[2] != p) { ret res[bool, refusal.Error].ok{false}; }
+                if (q == p)                   { ret res[bool, refusal.Error].ok{false}; }
+                val opt_cond: opt[Instruction] = op_of(x, acc, dr.operands.data[0]);
+                if (sel opt_cond.none)                                      { ret res[bool, refusal.Error].ok{false}; }
+                if (!comparison(b.instructions.data[opt_cond.some].opcode)) { ret res[bool, refusal.Error].ok{false}; }
+                val opt_q: opt[Instruction] = op_of(x, acc, q);
+                if (sel opt_q.none)                              { ret res[bool, refusal.Error].ok{false}; }
+                if (b.values.data[q].uses.len != 1)              { ret res[bool, refusal.Error].ok{false}; }
+                if (integer_bits(x, b.values.data[p].type) == 0) { ret res[bool, refusal.Error].ok{false}; }
+                val code: Opcode = b.instructions.data[opt_q.some].opcode;
+                if (code != table.ADD && code != table.OR && code != table.XOR) { ret res[bool, refusal.Error].ok{false}; }
+                choice = op;
+                op     = opt_q.some;
+            }
+            val d:          *InstructionData = ?b.instructions.data[op];
+            val opt_reduce: opt[Opcode]      = reducing(x, d.opcode);
+            if (sel opt_reduce.none)                                    { ret res[bool, refusal.Error].ok{false}; }
+            if (d.operands.len != 2)                                    { ret res[bool, refusal.Error].ok{false}; }
+            if ((d.operands.data[0] == p) == (d.operands.data[1] == p)) { ret res[bool, refusal.Error].ok{false}; }
+            var other: Value = d.operands.data[0];
+            if (other == p) { other = d.operands.data[1]; }
+            val rv: *ValueData = ?b.values.data[r];
+            if (rv.uses.len != 1 || rv.uses.data[0].instruction != last) { ret res[bool, refusal.Error].ok{false}; }
+            val pv: *ValueData = ?b.values.data[p];
+            var u:  usize      = 0;
+            for (u < pv.uses.len) {
+                val user:  Instruction = pv.uses.data[u].instruction;
+                val place: Place       = b.instructions.data[user].place;
+                if (sel place.placed && in_trip(s, place.placed) && user != op && user != choice && !exiting(s, user)) { ret res[bool, refusal.Error].ok{false}; }
+                u = u + 1;
+            }
+            val start:      Value                       = b.instructions.data[s.entering].edges.data[s.edge].arguments.data[k];
+            val res_pushed: res[usize, allocator.Error] = vector.push[Accumulator](into, Accumulator{index: k::u32, param: p, op: op, reduce: opt_reduce.some, start: start, result: r, choice: choice, taken: taken, other: other, lanes: 0});
+            if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# the vector every lane of which an accumulator's operation leaves a value as it is: zero for a sum, an or and an
+# exclusive or, one for a product, every bit for an and, and for floats the format's negative zero for a sum (a
+# positive zero would turn a sum of negative zeros positive) and one for a product
+pub fun identity(x: *Run, st: *Site, code: Opcode, lane: Type, vec: Type) res[Value, refusal.Error] {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?x.c.m.types, lane);
+    if (sel res_shape.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{module.Error.types{res_shape.err}}}; }
+    if (sel res_shape.ok.integer) {
+        val bits: u32 = res_shape.ok.integer.width;
+        var all:  u64 = ~(0::u64);
+        if (bits < 64) { all = (1::u64 << bits::u64) - 1; }
+        var k: u64 = 0;
+        if (code == table.MUL) { k = 1; }
+        if (code == table.AND) { k = all; }
+        ret emit.constant(st, vec, word.small(k));
+    }
+    if (sel res_shape.ok.float) {
+        val opt_row: opt[FormatRow] = format_row(res_shape.ok.float.format);
+        if (sel opt_row.none) { ret res[Value, refusal.Error].err{refusal.Error.reason{"a float accumulator of a format with no row"}}; }
+        val row: FormatRow = opt_row.some;
+        if (sel row.encoding.binary) {
+            val bin: Binary = row.encoding.binary;
+            if (row.width <= 64) {
+                var k: u64 = 1::u64 << (row.width - 1)::u64;
+                if (code == table.FMUL) { k = bin.bias::u64 << bin.significand::u64; }
+                ret emit.float_constant(st, vec, word.small(k));
+            }
+        }
+        ret res[Value, refusal.Error].err{refusal.Error.reason{"a float accumulator of a format the vectoriser states no identity of"}};
+    }
+    ret res[Value, refusal.Error].err{refusal.Error.reason{"an accumulator of a type that is no integer or float"}};
+}

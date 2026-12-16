@@ -1,0 +1,245 @@
+# lower contiguous transfers to copies and fills
+
+use mirl.build.builder;
+use mirl.fold.word;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.Request;
+use mirl.ir.metadata.Flags;
+use mirl.ir.metadata.NO_FLAGS;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use FormatRow:  mirl.ir.type.format.Row;
+use format_row: mirl.ir.type.format.row;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.opt.vectorise.access.adjust;
+use mirl.opt.vectorise.access.element;
+use mirl.opt.vectorise.access.entry;
+use mirl.opt.vectorise.access.fork;
+use mirl.opt.vectorise.access.jump;
+use mirl.opt.vectorise.access.tested;
+use mirl.opt.vectorise.access.trips;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.integer_bits;
+use mirl.opt.vectorise.base.no_values;
+use mirl.opt.vectorise.base.outside;
+use mirl.opt.vectorise.model.Access;
+use mirl.opt.vectorise.model.Accesses;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Shape;
+use mirl.opt.vectorise.route.integer_type;
+use mirl.opt.vectorise.shape.placement;
+use mirl.opt.vectorise.shape.pointer_wide;
+use mirl.pass.analysis.dependence;
+use mirl.pass.analysis.dependence.Relation;
+use mirl.pass.refusal;
+use mirl.target.layout;
+use TargetError: mirl.target.record.Error;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use std.collections.slice.Slice;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# the byte every byte of a constant of `bits` holds, none where they differ
+fun equal_bytes(x: u64, bits: u32) opt[u64] {
+    if (bits == 0 || bits > 64 || bits % 8 != 0) { ret opt[u64].none{}; }
+    val low: u64 = x & 0xff;
+    var k:   u32 = 8;
+    for (k < bits) {
+        if (((x >> k::u64) & 0xff) != low) { ret opt[u64].none{}; }
+        k = k + 8;
+    }
+    ret opt[u64].some{low};
+}
+
+# the bits a store of an integer or float type writes, its width or its format's, zero for any other type
+fun encoded_bits(x: *Run, ty: Type) u32 {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?x.c.m.types, ty);
+    if (sel res_shape.err)         { ret 0; }
+    if (sel res_shape.ok.integer)  { ret res_shape.ok.integer.width; }
+    if (!(sel res_shape.ok.float)) { ret 0; }
+    val opt_row: opt[FormatRow] = format_row(res_shape.ok.float.format);
+    if (sel opt_row.none) { ret 0; }
+    ret opt_row.some.width;
+}
+
+# the byte a fill of value `v` stores, a value the builder may read, none where its bytes differ. a constant integer
+# or float qualifies when its encoding covers every byte of its type's size and those bytes are one byte, since its
+# store then writes that byte to each byte of the element, whatever the byte order
+fun fill_byte(x: *Run, st: *Site, v: Value) res[opt[Value], refusal.Error] {
+    val b: *Body = body_of(x);
+    if (integer_bits(x, b.values.data[v].type) == 8) { ret res[opt[Value], refusal.Error].ok{opt[Value].some{v}}; }
+    val opt_known: opt[u64] = emit.encoding_in(x.c.m, b, v);
+    if (sel opt_known.none) { ret res[opt[Value], refusal.Error].ok{opt[Value].none{}}; }
+    val res_size: res[u64, TargetError] = layout.size(?x.layout, b.values.data[v].type, type_table.DEFAULT_SPACE);
+    if (sel res_size.err)                                               { ret res[opt[Value], refusal.Error].ok{opt[Value].none{}}; }
+    if (encoded_bits(x, b.values.data[v].type)::u64 != res_size.ok * 8) { ret res[opt[Value], refusal.Error].ok{opt[Value].none{}}; }
+    val opt_byte: opt[u64] = equal_bytes(opt_known.some, (res_size.ok * 8)::u32);
+    if (sel opt_byte.none) { ret res[opt[Value], refusal.Error].ok{opt[Value].none{}}; }
+    val res_byte_type: res[Type, refusal.Error] = integer_type(x, 8);
+    if (sel res_byte_type.err) { ret res[opt[Value], refusal.Error].err{res_byte_type.err}; }
+    val res_made: res[Value, refusal.Error] = emit.constant(st, res_byte_type.ok, word.small(opt_byte.some));
+    if (sel res_made.err) { ret res[opt[Value], refusal.Error].err{res_made.err}; }
+    ret res[opt[Value], refusal.Error].ok{opt[Value].some{res_made.ok}};
+}
+
+# the flags of a copy that may run upward
+fun ascending() Flags {
+    var f: Flags = NO_FLAGS;
+    f.ascending = true;
+    ret f;
+}
+
+# take a copy or fill loop: the copy or fill of its whole run stands for it where a trip runs and, for a copy, the
+# arrays do not overlap the way that would tell them apart. a copy whose arrays are apart, or whose destination lies
+# at or below its source by a constant, needs no test, since an upward copy then gives what the loop gave, and one
+# whose arrays are apart may run in either order, which it states. the copy
+# or fill states the memory as the loop's store did: secret where it was marked so, and public where its store and a
+# copy's load were and none of its operands is secret, its length being the trip count made a value or a fill's
+# constant (`run_bytes`). answers whether it took the loop
+pub fun bulk(x: *Run, n: u32, s: *Shape, acc: *Accesses) res[bool, refusal.Error] {
+    if (s.exits.len != 0)                                             { ret res[bool, refusal.Error].ok{false}; }
+    if (acc.stores.len != 1 || acc.loads.len > 1 || acc.ops.len != 0) { ret res[bool, refusal.Error].ok{false}; }
+    val b:   *Body   = body_of(x);
+    val out: *Access = ?acc.stores.data[0];
+    if (b.blocks.data[s.head].parameters.len != 1)   { ret res[bool, refusal.Error].ok{false}; }
+    if (!pointer_wide(x, s, out.stream.series.base)) { ret res[bool, refusal.Error].ok{false}; }
+    var copy:  bool = false;
+    var test:  bool = false;
+    var apart: bool = false;
+    if (acc.loads.len == 1) {
+        val inp: *Access = ?acc.loads.data[0];
+        if (inp.value != out.value || inp.stream.series.size != out.stream.series.size) { ret res[bool, refusal.Error].ok{false}; }
+        if (!pointer_wide(x, s, inp.stream.series.base))                                { ret res[bool, refusal.Error].ok{false}; }
+        copy = true;
+        val relation: Relation = dependence.relation(x.mem, ?out.stream.series, ?inp.stream.series, integer_bits(x, s.word));
+        test  = sel relation.unknown;
+        apart = sel relation.apart;
+        if (sel relation.at) {
+            val bits: u32 = integer_bits(x, s.word);
+            test = relation.at != 0 && ((relation.at >> (bits - 1)::u64) & 1) == 0;
+        }
+    }
+    or (!outside(x, n, out.value)) { ret res[bool, refusal.Error].ok{false}; }
+
+    var st: Site = emit.init(x.c.m, x.f, b, x.a);
+    fin { emit.dnit(?st); }
+    var opt_byte: opt[Value] = opt[Value].none{};
+    if (!copy) {
+        val res_byte: res[opt[Value], refusal.Error] = fill_byte(x, ?st, out.value);
+        if (sel res_byte.err)     { ret res[bool, refusal.Error].err{res_byte.err}; }
+        if (sel res_byte.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+        opt_byte = res_byte.ok;
+    }
+    val res_size: res[Value, refusal.Error] = emit.word_constant(?st, s.word, out.stream.series.size);
+    if (sel res_size.err) { ret res[bool, refusal.Error].err{res_size.err}; }
+
+    # the origins, and the test where the arrays' places do not settle it, ahead of the loops whose entries fix them
+    val err_out: err[refusal.Error] = adjust(x, ?st, s, n, ?out.stream);
+    if (sel err_out.err) { ret res[bool, refusal.Error].err{err_out.err}; }
+    var over: Value = 0;
+    if (copy) {
+        val inp:    *Access            = ?acc.loads.data[0];
+        val err_in: err[refusal.Error] = adjust(x, ?st, s, n, ?inp.stream);
+        if (sel err_in.err) { ret res[bool, refusal.Error].err{err_in.err}; }
+        if (test) {
+            var run:      [2]Value                  = [2]Value{s.start, s.bound};
+            val res_over: res[Value, refusal.Error] = tested(x, ?st, s, n, ?out.stream, ?inp.stream, placement(x, n, Slice[Value]{data: ?run[0], size: 2}), opt[Value].none{});
+            if (sel res_over.err) { ret res[bool, refusal.Error].err{res_over.err}; }
+            over = res_over.ok;
+        }
+    }
+
+    var start:     [1]Value           = [1]Value{s.start};
+    val taken:     Block              = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    val err_entry: err[refusal.Error] = entry(x, ?st, s, taken, Slice[Value]{data: ?start[0], size: 1}, false);
+    if (sel err_entry.err) { ret res[bool, refusal.Error].err{err_entry.err}; }
+    val res_bytes: res[Value, refusal.Error] = run_bytes(x, ?st, s, copy, out.stream.series.size, res_size.ok);
+    if (sel res_bytes.err) { ret res[bool, refusal.Error].err{res_bytes.err}; }
+    val bytes: Value    = res_bytes.ok;
+    val to:    Value    = element(?st, out.stream, s.start);
+    var end:   [1]Value = [1]Value{s.bound};
+    if (copy) {
+        val inp:  *Access = ?acc.loads.data[0];
+        val from: Value   = element(?st, inp.stream, s.start);
+        if (test) {
+            val whole: Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+            fork(?st, over, s.head, Slice[Value]{data: ?start[0], size: 1}, whole, no_values());
+            builder.at_end(?st.bld, whole);
+        }
+        var ops:   [3]Value = [3]Value{to, from, bytes};
+        var align: u64      = out.stream.align;
+        if (inp.stream.align < align) { align = inp.stream.align; }
+        var imm:   [1]Immediate = [1]Immediate{Immediate.alignment{align}};
+        var flags: Flags        = ascending();
+        flags.descending = apart;
+        flags.public     = b.instructions.data[out.at].metadata.flags.public && b.instructions.data[inp.at].metadata.flags.public && public_all(b, Slice[Value]{data: ?ops[0], size: 3});
+        flags.coherent   = b.instructions.data[out.at].metadata.flags.coherent || b.instructions.data[inp.at].metadata.flags.coherent;
+        builder.flags(?st.bld, flags);
+        builder.secret(?st.bld, b.instructions.data[out.at].metadata.secret);
+        builder.emit(?st.bld, Request{opcode: table.MEM_COPY, operands: Slice[Value]{data: ?ops[0], size: 3}, immediates: Slice[Immediate]{data: ?imm[0], size: 1}, targets: Slice[Branch]{data: nil, size: 0}});
+        builder.flags(?st.bld, NO_FLAGS);
+        builder.secret(?st.bld, false);
+    }
+    or (sel opt_byte.some) {
+        var ops:   [3]Value     = [3]Value{to, opt_byte.some, bytes};
+        var imm:   [1]Immediate = [1]Immediate{Immediate.alignment{out.stream.align}};
+        var flags: Flags        = NO_FLAGS;
+        flags.public   = b.instructions.data[out.at].metadata.flags.public && public_all(b, Slice[Value]{data: ?ops[0], size: 3});
+        flags.coherent = b.instructions.data[out.at].metadata.flags.coherent;
+        builder.flags(?st.bld, flags);
+        builder.secret(?st.bld, b.instructions.data[out.at].metadata.secret);
+        builder.emit(?st.bld, Request{opcode: table.MEM_FILL, operands: Slice[Value]{data: ?ops[0], size: 3}, immediates: Slice[Immediate]{data: ?imm[0], size: 1}, targets: Slice[Branch]{data: nil, size: 0}});
+        builder.flags(?st.bld, NO_FLAGS);
+        builder.secret(?st.bld, false);
+    }
+    jump(?st, s.head, Slice[Value]{data: ?end[0], size: 1});
+    val err_built: err[refusal.Error] = emit.done(?st);
+    if (sel err_built.err) { ret res[bool, refusal.Error].err{err_built.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# the bytes the copy or fill of a run moves: a constant where the run is known (`known_bytes`), so it is one of a known
+# length to the bulk legalisation (`mirl.legal.bulk`), and otherwise the trip count times the size made in the code. a
+# copy's length is known only on a target that states no copy instruction, and on one that does it stays the product,
+# so it stays a packed loop off that instruction until mirl#751 settles how a large copy moves
+fun run_bytes(x: *Run, st: *Site, s: *Shape, copy: bool, size: u64, sized: Value) res[Value, refusal.Error] {
+    var opt_known: opt[u64] = opt[u64].none{};
+    if (!copy || sel x.c.t.caps.bulk.copy.none) { opt_known = known_bytes(x, s, size); }
+    if (sel opt_known.none)                     { ret res[Value, refusal.Error].ok{emit.binary(st, table.MUL, trips(st, s), sized)}; }
+    ret emit.word_constant(st, s.word, opt_known.some);
+}
+
+# the bytes a run of `size`-byte elements covers where its start and bound are constants, the trip count times the
+# size at the stepping parameter's width, none otherwise
+fun known_bytes(x: *Run, s: *Shape, size: u64) opt[u64] {
+    val bits: u32 = integer_bits(x, s.word);
+    if (bits == 0 || bits > 64) { ret opt[u64].none{}; }
+    val b:         *Body    = body_of(x);
+    val opt_start: opt[u64] = emit.known_in(x.c.m, b, s.start);
+    if (sel opt_start.none) { ret opt[u64].none{}; }
+    val opt_bound: opt[u64] = emit.known_in(x.c.m, b, s.bound);
+    if (sel opt_bound.none) { ret opt[u64].none{}; }
+    val n: word.Wide = word.mul_at(word.sub_at(word.small(opt_bound.some), word.small(opt_start.some), bits), word.small(size), bits);
+    ret opt[u64].some{n[0]};
+}
+
+# whether no value of a list is secret, as no operand of an access stated public is
+fun public_all(b: *Body, vs: Slice[Value]) bool {
+    var k: usize = 0;
+    for (k < vs.size) {
+        if (b.values.data[vs.data[k]].secret) { ret false; }
+        k = k + 1;
+    }
+    ret true;
+}

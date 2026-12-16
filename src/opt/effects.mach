@@ -1,27 +1,4 @@
-# call effects: what a call of each function of the unit may do beyond the callee's own frame
-#
-# a function's own effects are read from its body. an access to a slot of its own whose address never escapes
-# (`mirl.pass.analysis.slots`) is no effect, any other read or write reaches anywhere, and an ordered or volatile
-# access reaches anywhere both ways, so a call of the function is ordered as what it orders. a marker of where one of
-# its slots' storage begins or ends (`slot.begin`, `slot.end`) is no effect, escaped slot or not: it writes only the
-# function's own frame, which no caller reads, and no access of the slot while its storage does not last is defined,
-# so nothing a call does beyond the frame turns on it. an inline assembly item,
-# a target op and a call the unit cannot follow may do anything: a callee that is not the address of a function, one
-# with no body here, or one a replaceable definition may stand for at link time. a weak instance is every definition of
-# its name, so its body speaks for it. a function traps where one of its instructions may trap, and ends, may never
-# return, where its graph holds a cycle, since no rule here bounds one.
-#
-# the effects are joined bottom up over the unit's call graph one strongly connected group at a time, in the order the
-# groups close (`mirl.pass.analysis.calls`), so each group is joined after every group it calls and its members share
-# one statement. a group whose members call each other ends, as nothing bounds the recursion. a function
-# with no body, or a replaceable one, states nothing, since no body here speaks for a call of it.
-#
-# the pass changes no body and reads no secret, so it keeps constant time. it states facts of the bodies as they
-# stand: a pass that adds an access a statement leaves out runs before this one runs again, which the schedule runs
-# ahead of the readers of memory in each block that has them.
-#
-# cost: one scan of every body, each access asked of the memory analysis, and one walk of the call graph, linear in
-# its functions and calls.
+# infer call effects from bodies and their direct call graph
 
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -55,6 +32,8 @@ use mirl.ir.opcode.row.Traps;
 use mirl.ir.opcode.rule.Trap;
 use mirl.ir.opcode.table;
 use mirl.pass.analysis;
+use mirl.pass.analysis.arguments;
+use mirl.pass.analysis.arguments.Footprint;
 use mirl.pass.analysis.calls;
 use mirl.pass.analysis.memory;
 use mirl.pass.analysis.memory.Effect;
@@ -70,7 +49,7 @@ use mirl.pass.record.Time;
 use mirl.pass.record.changed;
 use mirl.pass.refusal;
 
-# the pass: it changes no body, so every analysis outlives it
+# publish summaries and refresh caller origin analysis when inputs change
 pub val EFFECTS: Pass = Pass{name: "effects", kind: Kind.optimise{}, scope: Scope.module{run}, needs: analysis.OF_GRAPH | analysis.OF_DOMINANCE | analysis.OF_MEMORY, preserves: cache.ALL, time: Time.keeps{}};
 
 # one run over the unit
@@ -78,11 +57,15 @@ pub val EFFECTS: Pass = Pass{name: "effects", kind: Kind.optimise{}, scope: Scop
 # own:    each function's own effects, its calls of functions the unit follows apart
 # calls:  the calls of functions the unit follows, function by function
 # groups: the strongly connected groups of those calls
+# sites:  instructions indexed by call graph edge
+# facts:  argument effects of each function
 # done:   each function's joined effects, once its group is joined
 rec Run {
     own:    vector.Vector[Summary];
     calls:  calls.Calls;
     groups: calls.Groups;
+    sites:  vector.Vector[Instruction];
+    facts:  vector.Vector[Footprint];
     done:   vector.Vector[Summary];
 }
 
@@ -135,14 +118,23 @@ fun cycles(g: *Graph, d: *Dominance) bool {
 }
 
 # what an access stated by its effect reaches beyond the function's private slots
-fun accessed(own: Summary, e: *Effect) Summary {
+fun accessed(b: *Body, facts: *Footprint, own: Summary, e: *Effect) Summary {
     var out:    Summary = own;
     var beyond: bool    = e.ordered || e.anywhere;
-    var p:      usize   = 0;
+    var roots:  u64     = 0;
+    if (beyond) { roots = arguments.OTHER; }
+    var p: usize = 0;
     for (p < e.places.len) {
-        if (!e.places.data[p].private) { beyond = true; }
+        val place: *memory.Place = ?e.places.data[p];
+        if (!place.private) {
+            beyond = true;
+            if (sel place.base.value) { roots = roots | arguments.root(b, place.base.value); }
+            or                        { roots = roots | arguments.OTHER; }
+        }
         p = p + 1;
     }
+    if (e.reads || e.ordered)  { facts.reads = facts.reads | roots; }
+    if (e.writes || e.ordered) { facts.writes = facts.writes | roots; }
     if (e.ordered) {
         out.reads  = Reach.anywhere{};
         out.writes = Reach.anywhere{};
@@ -154,8 +146,10 @@ fun accessed(own: Summary, e: *Effect) Summary {
 
 # the effects of function `f`'s own body, its calls of functions the unit follows pushed onto `r.calls`
 fun scan(c: *Context, r: *Run, f: Function) res[Summary, refusal.Error] {
-    val m:   *Module = c.m;
-    val b:   *Body   = ?m.functions.data[f].body;
+    val m:     *Module    = c.m;
+    val b:     *Body      = ?m.functions.data[f].body;
+    val facts: *Footprint = ?r.facts.data[f];
+    facts.stamp = b.stamp;
     var own: Summary = nothing();
     var mem: *Memory = nil;
     var k:   usize   = 0;
@@ -168,6 +162,7 @@ fun scan(c: *Context, r: *Run, f: Function) res[Summary, refusal.Error] {
                 if (sel opt_row.none) { ret res[Summary, refusal.Error].err{refusal.Error.reason{"an instruction whose opcode has no row"}}; }
                 val row: *Row = opt_row.some;
                 if (trapping(row) || d.opcode == table.UNREACHABLE) { own.traps = true; }
+                if (!read.calls(d))                                 { arguments.observe(b, d, row, facts); }
                 if (read.calls(d)) {
                     val opt_callee: opt[Function] = read.callee(m, b, d);
                     var to:         u32           = calls.NONE;
@@ -175,13 +170,25 @@ fun scan(c: *Context, r: *Run, f: Function) res[Summary, refusal.Error] {
                         if (calls.followed(m, opt_callee.some)) { to = opt_callee.some; }
                     }
                     if (to != calls.NONE) {
+                        val site: res[usize, allocator.Error] = vector.push[Instruction](?r.sites, i);
+                        if (sel site.err) { ret res[Summary, refusal.Error].err{refusal.Error.alloc{site.err}}; }
                         val err_added: err[allocator.Error] = calls.add(?r.calls, to);
                         if (sel err_added.err) { ret res[Summary, refusal.Error].err{refusal.Error.alloc{err_added.err}}; }
                     }
-                    or { own = everything(); }
+                    or {
+                        own           = everything();
+                        facts.reads   = arguments.OTHER;
+                        facts.writes  = arguments.OTHER;
+                        facts.escapes = arguments.ALL;
+                    }
                 }
-                or (d.opcode == table.ASM || table.target_op(d.opcode)) { own = everything(); }
-                or (table.marks(d.opcode))                              {}
+                or (d.opcode == table.ASM || table.target_op(d.opcode)) {
+                    own           = everything();
+                    facts.reads   = arguments.OTHER;
+                    facts.writes  = arguments.OTHER;
+                    facts.escapes = arguments.ALL;
+                }
+                or (table.marks(d.opcode)) {}
                 or (row.effects.reads || row.effects.writes || d.metadata.flags.volatile) {
                     if (mem == nil) {
                         val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(c.cache, f);
@@ -190,7 +197,7 @@ fun scan(c: *Context, r: *Run, f: Function) res[Summary, refusal.Error] {
                     }
                     var res_effect_of: res[Effect, refusal.Error] = memory.effect_of(mem, i);
                     if (sel res_effect_of.err) { ret res[Summary, refusal.Error].err{res_effect_of.err}; }
-                    own = accessed(own, ?res_effect_of.ok);
+                    own = accessed(b, facts, own, ?res_effect_of.ok);
                     memory.dnit(?res_effect_of.ok);
                 }
                 i = b.instructions.data[i].next;
@@ -208,7 +215,7 @@ fun scan(c: *Context, r: *Run, f: Function) res[Summary, refusal.Error] {
 
 # join group `g`'s effects: its members' own and those of every group they call, which closed before it. a group whose
 # members call each other or one that calls itself ends
-fun join_group(r: *Run, g: usize) {
+fun join_group(m: *Module, r: *Run, g: usize) {
     val from:   u32     = r.groups.starts.data[g];
     val to:     u32     = r.groups.starts.data[g + 1];
     var joined: Summary = nothing();
@@ -226,6 +233,24 @@ fun join_group(r: *Run, g: usize) {
         }
         k = k + 1;
     }
+    # recursion can permute parameters on every edge
+    var again: bool = true;
+    for (again) {
+        again = false;
+        k     = from;
+        for (k < to) {
+            val x:    u32   = r.groups.order.data[k];
+            val body: *Body = ?m.functions.data[x].body;
+            var edge: u32   = r.calls.first.data[x];
+            for (edge < r.calls.first.data[x + 1]) {
+                val d:      *InstructionData = ?body.instructions.data[r.sites.data[edge]];
+                val callee: u32              = r.calls.callees.data[edge];
+                if (arguments.include(body, d, r.facts.data[callee], ?r.facts.data[x]) && cyclic) { again = true; }
+                edge = edge + 1;
+            }
+            k = k + 1;
+        }
+    }
     if (cyclic) { joined.ends = true; }
     k = from;
     for (k < to) {
@@ -235,10 +260,25 @@ fun join_group(r: *Run, g: usize) {
 }
 
 fun dnit(r: *Run) {
+    vector.dnit[Instruction](?r.sites);
+    vector.dnit[Footprint](?r.facts);
     vector.dnit[Summary](?r.own);
     calls.dnit(?r.calls);
     calls.groups_dnit(?r.groups);
     vector.dnit[Summary](?r.done);
+}
+
+fun origins_changed(r: *Run, current: *cache.Cache, f: usize) bool {
+    var i: u32 = r.calls.first.data[f];
+    for (i < r.calls.first.data[f + 1]) {
+        val callee: u32 = r.calls.callees.data[i];
+        if (callee::usize >= r.facts.len) { ret true; }
+        val old: *Footprint = ?r.facts.data[callee];
+        val now: *Footprint = ?current.arguments.data[callee];
+        if (old.stamp != now.stamp || old.escapes != now.escapes || old.returns != now.returns) { ret true; }
+        i = i + 1;
+    }
+    ret false;
 }
 
 # state the effects of every function of the unit, marking each whose statement changed
@@ -246,10 +286,11 @@ fun run(c: *Context, ch: *Changed) res[bool, refusal.Error] {
     val m: *Module              = c.m;
     val n: usize                = m.functions.len;
     val a: *allocator.Allocator = m.a;
-    var r: Run                  = Run{own: vector.init[Summary](a), calls: calls.init(a), groups: calls.groups_init(a), done: vector.init[Summary](a)};
+    var r: Run                  = Run{sites: vector.init[Instruction](a), facts: vector.init[Footprint](a), own: vector.init[Summary](a), calls: calls.init(a), groups: calls.groups_init(a), done: vector.init[Summary](a)};
     fin { dnit(?r); }
     var err_failed: err[allocator.Error] = slice.fill[Summary](?r.own, n, nothing());
     if (!(sel err_failed.err)) { err_failed = slice.fill[Summary](?r.done, n, nothing()); }
+    if (!(sel err_failed.err)) { err_failed = slice.fill[Footprint](?r.facts, n, Footprint{}); }
     if (sel err_failed.err)    { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_failed.err}}; }
     var f: usize = 0;
     for (f < n) {
@@ -267,12 +308,20 @@ fun run(c: *Context, ch: *Changed) res[bool, refusal.Error] {
     if (sel err_listed.err)    { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_listed.err}}; }
     var g: usize = 0;
     for (g < calls.count(?r.groups)) {
-        join_group(?r, g);
+        join_group(m, ?r, g);
         g = g + 1;
     }
+    val previous: vector.Vector[Footprint] = c.cache.arguments;
+    c.cache.arguments = r.facts;
+    r.facts           = previous;
+
     var any: bool = false;
     f = 0;
     for (f < n) {
+        if (origins_changed(?r, c.cache, f)) {
+            val dropped: err[allocator.Error] = cache.drop(c.cache, f::u32, cache.ALL ^ analysis.OF_FRESH);
+            if (sel dropped.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{dropped.err}}; }
+        }
         var stated: Effects = Effects.unstated{};
         if (calls.followed(m, f::u32)) { stated = Effects.stated{r.done.data[f]}; }
         if (!function.same_effects(m.functions.data[f].data.effects, stated)) {
