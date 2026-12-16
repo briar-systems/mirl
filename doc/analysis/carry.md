@@ -22,7 +22,8 @@ a load reads it, directly or through the edges of another one made.
 the header's parameter is entered from outside the loop with a load of the place made at the end of the preheader
 (`mirl.transform.preheader`), which now runs on every entry to the loop, so it is made only where that load cannot fault
 where the loop's own access would not have first: a load of the place stands in the header before any other
-instruction that traps or writes, as loop invariant code motion asks of a load it moves, the loads of other places
+instruction that traps or writes, plain reads whose one trap is a fault aside, as loop invariant code motion asks of a
+load it moves (`mirl.opt.instance.past`), the loads of other places
 carried before it in the same order passed over, or the place lies inside a global (`memory.contained`). a place
 whose first access in the header is a store needs no load, since every trip stores it before reading it.
 
