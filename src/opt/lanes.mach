@@ -1,0 +1,495 @@
+# the lane form, the pass `LANES`: a counted loop that reaches a slot (`alloca`) at an offset its stepping parameter
+# moves is copied as many times as make each such offset a constant, so the slot can leave memory, which splitting and
+# promotion over the functions it changed then do (`mirl.opt.split`, `mirl.transform.promote`). it is a pass of its own,
+# ahead of unrolling (`mirl.opt.unroll`), so those run over the functions it changed alone. `lanes_of` reads a loop's
+# plan, the plans of a function are judged together (`judge`), and the unroller's spread form runs each taken
+# (`mirl.opt.unroll.spread`). the design is in doc/analysis/unroll.md
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use constants: mirl.ct.global;
+use mirl.ir.block.Predecessor;
+use mirl.ir.body.Source;
+use mirl.ir.cfg.edge;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.opcode.table;
+use mirl.opt.unroll.bits.DEPTH;
+use mirl.opt.unroll.bits.Known;
+use mirl.opt.unroll.bits.REACH;
+use mirl.opt.unroll.bits.clear_low;
+use mirl.opt.unroll.bits.known;
+use mirl.opt.unroll.bits.low;
+use mirl.opt.unroll.bits.whole;
+use mirl.opt.unroll.counted.Stay;
+use mirl.opt.unroll.counted.integer_bits;
+use mirl.opt.unroll.counted.standing;
+use mirl.opt.unroll.counted.stay_of;
+use mirl.opt.unroll.counted.wrapped;
+use mirl.opt.unroll.spread.BUDGET;
+use mirl.opt.unroll.spread.MOST;
+use mirl.opt.unroll.spread.Shape;
+use mirl.opt.unroll.spread.Spread;
+use mirl.opt.unroll.spread.run_spread;
+use mirl.pass.analysis;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Counted;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.read;
+use mirl.pass.analysis.slots;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+use mirl.target.basis;
+use mirl.target.layout;
+use mirl.target.layout.Layout;
+use address_steps: mirl.target.steps;
+use mirl.transform.region;
+
+# the pass: it adds blocks and moves edges, so it keeps no analysis, and it changes which branches run, so it breaks
+# constant time
+pub val LANES: Pass = Pass{name: "lanes", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS, preserves: cache.NONE, time: Time.breaks{}};
+
+# run every loop of one function the lane form takes in it: every loop's plan is read first, the plans are judged
+# together, and each taken is run where it still holds of the loop as earlier runs left it
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:            *Context                   = u.context;
+    val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+    if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
+    val l:                 *Loops                          = res_loops_of.ok;
+    val res_inductions_of: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
+    if (sel res_inductions_of.err) { ret res[bool, refusal.Error].err{res_inductions_of.err}; }
+    val ind:      *Inductions          = res_inductions_of.ok;
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+    var kept:     arena.Arena;
+    val err_kept: err[allocator.Error] = arena.init(?kept, c.m.a, 0);
+    if (sel err_kept.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_kept.err}}; }
+    fin { arena.dnit(?kept); }
+    var held: allocator.Allocator;
+    arena.allocator(?held, ?kept);
+    var x: region.Run = region.init(c, u.f, ?scratch);
+    fin { region.dnit(?x); }
+    var plans: vector.Vector[Spread] = vector.init[Spread](?held);
+    var n:     u32                   = 0;
+    for (n < loops.count(l)) {
+        arena.reset(?ar);
+        val opt_plan: opt[Spread] = lanes_of(?x, l, ind, n, ?held);
+        if (sel opt_plan.some) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[Spread](?plans, opt_plan.some);
+            if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        }
+        n = n + 1;
+    }
+    if (plans.len == 0) { ret res[bool, refusal.Error].ok{false}; }
+    val err_judged: err[refusal.Error] = judge(?x, ?plans);
+    if (sel err_judged.err) { ret res[bool, refusal.Error].err{err_judged.err}; }
+    var changed: bool  = false;
+    var k:       usize = 0;
+    for (k < plans.len) {
+        if (plans.data[k].taken) {
+            arena.reset(?ar);
+            val res_done: res[bool, refusal.Error] = run_judged(?x, l, ind, ?plans.data[k]);
+            if (sel res_done.err) { ret res_done; }
+            if (res_done.ok)      { changed = true; }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
+
+# take the lane forms whose copies take some slot out of memory: a form none of whose slots leaves memory is dropped,
+# which may keep a slot another form shares in memory, until none changes
+fun judge(x: *region.Run, plans: *vector.Vector[Spread]) err[refusal.Error] {
+    var res_ad: res[slots.Addresses, module.Error] = slots.addresses(x.c.m.a, x.c.m, x.f);
+    if (sel res_ad.err) { ret err[refusal.Error].err{refusal.Error.ir{res_ad.err}}; }
+    fin { slots.addresses_dnit(?res_ad.ok); }
+    var lay:   Layout = layout.of(x.c.t, ?x.c.m.types, basis.context_of(x.c.basis));
+    var moved: bool   = true;
+    for (moved) {
+        moved = false;
+        var k: usize = 0;
+        for (k < plans.len) {
+            val p: *Spread = ?plans.data[k];
+            if (p.taken) {
+                var any: bool  = false;
+                var s:   usize = 0;
+                for (s < p.slots.len && !any) {
+                    if (settled(x, ?res_ad.ok, ?lay, plans, p.slots.data[s])) { any = true; }
+                    s = s + 1;
+                }
+                if (!any) {
+                    p.taken = false;
+                    moved   = true;
+                }
+            }
+            k = k + 1;
+        }
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# whether slot `s` leaves memory once the taken lane forms run: its address escapes nowhere, no secret offset moves it,
+# no kept or volatile access touches it, and every access of it is at a constant offset or one a taken form makes so
+fun settled(x: *region.Run, ad: *slots.Addresses, lay: *Layout, plans: *vector.Vector[Spread], s: Instruction) bool {
+    if (slots.escaped(ad, s) || slots.moved(ad, s) || slots.touched(ad, s)) { ret false; }
+    val b: *Body = region.body_of(x);
+    var k: usize = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            var i: Instruction = b.blocks.data[k].first;
+            for (i != NO_INSTRUCTION) {
+                val d:         *InstructionData = ?b.instructions.data[i];
+                var addresses: usize            = 0;
+                if (d.opcode == table.LOAD || d.opcode == table.STORE || d.opcode == table.MEM_FILL) { addresses = 1; }
+                or (d.opcode == table.MEM_COPY)                                                      { addresses = 2; }
+                var q: usize = 0;
+                for (q < addresses && q < d.operands.len) {
+                    val opt_slot: opt[Instruction] = slots.slot_of(b, d.operands.data[q]);
+                    if (sel opt_slot.some) {
+                        if (opt_slot.some == s) {
+                            val opt_at: opt[u64] = slots.offset_in(x.c.m, lay, b, d.operands.data[q]);
+                            if (sel opt_at.none && !laned(plans, i)) { ret false; }
+                        }
+                    }
+                    q = q + 1;
+                }
+                i = d.next;
+            }
+        }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# whether access `i` is one a taken lane form makes constant
+fun laned(plans: *vector.Vector[Spread], i: Instruction) bool {
+    var k: usize = 0;
+    for (k < plans.len) {
+        if (plans.data[k].taken) {
+            var j: usize = 0;
+            for (j < plans.data[k].accesses.len) {
+                if (plans.data[k].accesses.data[j] == i) { ret true; }
+                j = j + 1;
+            }
+        }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# run a loop in its lane form where the plan judged still holds of it as it stands: the plan is read again, since
+# running an earlier loop's form may have changed this one, and must take the same shape and copies
+# ---
+# x:      the run over the function
+# l:      the function's loops, as read before any loop was run
+# ind:    their inductions
+# judged: the plan the pass judged and took
+# ret:    whether it ran the loop, or why it was refused
+fun run_judged(x: *region.Run, l: *Loops, ind: *Inductions, judged: *Spread) res[bool, refusal.Error] {
+    val n:       u32         = judged.loop;
+    val blocks:  Slice[u32]  = loops.body(l, n);
+    var opt_now: opt[Spread] = lanes_of(x, l, ind, n, x.scratch);
+    if (sel opt_now.none)                                                                                 { ret res[bool, refusal.Error].ok{false}; }
+    if ((sel opt_now.some.shape.full) != (sel judged.shape.full) || opt_now.some.copies != judged.copies) { ret res[bool, refusal.Error].ok{false}; }
+    val err_marked: err[allocator.Error] = region.mark(x, blocks);
+    if (sel err_marked.err) { ret region.refused[bool](err_marked.err); }
+    var out:        vector.Vector[Value] = vector.init[Value](x.scratch);
+    val err_listed: err[allocator.Error] = region.escaping(x, blocks, ?out);
+    if (sel err_listed.err) { ret region.refused[bool](err_listed.err); }
+    ret run_spread(x, l, ind, ?opt_now.some, ?out);
+}
+
+# an access of a slot through an address one of whose steps is not constant, the values those steps read lying in
+# `vars` from `from`, `count` of them
+rec Pending {
+    access: Instruction;
+    slot:   Instruction;
+    from:   usize;
+    count:  usize;
+}
+
+# the low bits of the starts known as one value, the same through every entry: a constant's, or zero where a start's
+# are clear (`clear_low`), none where some start's are not known or two differ
+fun residue(x: *region.Run, starts: *vector.Vector[Value], bits: u32) opt[u64] {
+    val b:    *Body    = region.body_of(x);
+    var same: opt[u64] = opt[u64].none{};
+    var k:    usize    = 0;
+    for (k < starts.len) {
+        var r:     u64      = 0;
+        val opt_c: opt[i64] = constants.constant_of(x.c.m, b, starts.data[k]);
+        if (sel opt_c.some)                                  { r = low(bits, opt_c.some::u64).x; }
+        or (!clear_low(x, starts.data[k], bits::u64, DEPTH)) { ret opt[u64].none{}; }
+        if (sel same.some) {
+            if (same.some != r) { ret opt[u64].none{}; }
+        }
+        same = opt[u64].some{r};
+        k    = k + 1;
+    }
+    ret same;
+}
+
+# whether every value an access reads in its address steps is known whole where the stepping parameter is known as `at`
+fun settles(x: *region.Run, vars: *vector.Vector[Value], q: Pending, p: Value, at: Known) bool {
+    val b: *Body = region.body_of(x);
+    var k: usize = 0;
+    for (k < q.count) {
+        val v: Value = vars.data[q.from + k];
+        if (!whole(known(x, v, p, at, REACH), integer_bits(x, b.values.data[v].type))) { ret false; }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# the trips a loop runs from constant `start` to constant `bound`, both read at `w` bits, stepping by one toward the
+# bound, as the relation it stays under and the compare's signedness say
+fun trips(stay: Stay, signed: bool, start: u64, bound: u64, w: u32, step: i64) u64 {
+    val s: u64 = wrapped(start, w);
+    val e: u64 = wrapped(bound, w);
+    if (sel stay.unequal) {
+        if (step > 0) { ret wrapped(e - s, w); }
+        ret wrapped(s - e, w);
+    }
+    var lo: u64 = s;
+    var hi: u64 = e;
+    if (sel stay.above) {
+        lo = e;
+        hi = s;
+    }
+    if (signed && w < 64) {
+        val flip: u64 = 1::u64 << (w - 1)::u64;
+        lo = lo ^ flip;
+        hi = hi ^ flip;
+    }
+    if (signed && w >= 64) {
+        if (lo::i64 >= hi::i64) { ret 0; }
+        ret hi - lo;
+    }
+    if (lo >= hi) { ret 0; }
+    ret hi - lo;
+}
+
+# the lane form of a loop: a counted loop stepping by one, which reaches a slot through an index its stepping
+# parameter moves, copied as a chain of every trip where its trips are known and few, else as a ring of the fewest
+# copies that settle every such index and a chain for the rest (doc/analysis/unroll.md, the lane form)
+# ---
+# x:   the run over the function, which marks the loop
+# l:   the function's loops
+# ind: their inductions
+# n:   the loop
+# a:   the storage the plan's lists are made in, kept while the plans are judged
+# ret: the plan, not yet judged, none where the loop is not one the form takes
+fun lanes_of(x: *region.Run, l: *Loops, ind: *Inductions, n: u32, a: *allocator.Allocator) opt[Spread] {
+    val b:      *Body      = region.body_of(x);
+    val head:   Block      = loops.loop(l, n).header;
+    val blocks: Slice[u32] = loops.body(l, n);
+    if (head == 0 || loops.children(l, n).size > 0) { ret opt[Spread].none{}; }
+    val err_marked: err[allocator.Error] = region.mark(x, blocks);
+    if (sel err_marked.err) { ret opt[Spread].none{}; }
+    val opt_exit: opt[u32] = region.exit_of(x, l, n);
+    if (sel opt_exit.none)           { ret opt[Spread].none{}; }
+    if (opt_exit.some == graph.NONE) { ret opt[Spread].none{}; }
+    val opt_counted: opt[Counted] = induction.counted(ind, n);
+    if (sel opt_counted.none) { ret opt[Spread].none{}; }
+    if (opt_counted.some.early || opt_counted.some.next) { ret opt[Spread].none{}; }
+    val latches: Slice[u32] = loops.latches(l, n);
+    if (latches.size != 1 || latches.data[0] == head) { ret opt[Spread].none{}; }
+    val st: induction.Step = ind.steps.data[opt_counted.some.step];
+    val w:  u32            = integer_bits(x, b.values.data[st.value].type);
+    if (w < 8 || (st.step != 1 && st.step != -1)) { ret opt[Spread].none{}; }
+    val opt_standing: opt[Counted] = standing(x, head, opt_counted.some);
+    if (sel opt_standing.none) { ret opt[Spread].none{}; }
+    val ct: Counted = opt_standing.some;
+    val opt_stay: opt[Stay] = stay_of(ct);
+    if (sel opt_stay.none) { ret opt[Spread].none{}; }
+    val stay: Stay = opt_stay.some;
+    if (sel stay.below && st.step != 1)  { ret opt[Spread].none{}; }
+    if (sel stay.above && st.step != -1) { ret opt[Spread].none{}; }
+
+    # every edge into the header from outside the loop, each start public
+    var entries: vector.Vector[Source]       = vector.init[Source](a);
+    var starts:  vector.Vector[Value]        = vector.init[Value](x.scratch);
+    val hd:      *vector.Vector[Predecessor] = ?b.blocks.data[head].predecessors;
+    var q:       usize                       = 0;
+    for (q < hd.len) {
+        val t: Instruction = hd.data[q].instruction;
+        if (!region.within(x, t)) {
+            var e: usize = 0;
+            for (e < b.instructions.data[t].edges.len) {
+                if (b.instructions.data[t].edges.data[e].block == head) {
+                    val start: Value = b.instructions.data[t].edges.data[e].arguments.data[st.index];
+                    if (b.values.data[start].secret) { ret opt[Spread].none{}; }
+                    var seen: bool  = false;
+                    var k:    usize = 0;
+                    for (k < entries.len) {
+                        if (entries.data[k].branch == t && entries.data[k].edge == e::u32) { seen = true; }
+                        k = k + 1;
+                    }
+                    if (!seen) {
+                        val res_entry: res[usize, allocator.Error] = vector.push[Source](?entries, Source{branch: t, edge: e::u32});
+                        val res_start: res[usize, allocator.Error] = vector.push[Value](?starts, start);
+                        if ((sel res_entry.err) || (sel res_start.err)) { ret opt[Spread].none{}; }
+                    }
+                }
+                e = e + 1;
+            }
+        }
+        q = q + 1;
+    }
+    if (entries.len == 0) { ret opt[Spread].none{}; }
+
+    # the accesses of a slot through an address some step of which is not constant
+    var pending: vector.Vector[Pending] = vector.init[Pending](x.scratch);
+    var vars:    vector.Vector[Value]   = vector.init[Value](x.scratch);
+    var k:       usize                  = 0;
+    for (k < blocks.size) {
+        var i: Instruction = b.blocks.data[blocks.data[k]].first;
+        for (i != NO_INSTRUCTION) {
+            val di: *InstructionData = ?b.instructions.data[i];
+            if ((di.opcode == table.LOAD || di.opcode == table.STORE) && di.operands.len > 0) {
+                val opt_slot: opt[Instruction] = slots.slot_of(b, di.operands.data[0]);
+                if (sel opt_slot.some) {
+                    val from: usize = vars.len;
+                    var at:   Value = di.operands.data[0];
+                    for {
+                        val opt_step: opt[Instruction] = address_steps.former(b, at);
+                        if (sel opt_step.none) { brk; }
+                        val sd: *InstructionData = ?b.instructions.data[opt_step.some];
+                        var o:  usize            = 1;
+                        for (o < sd.operands.len) {
+                            val opt_c: opt[i64] = constants.constant_of(x.c.m, b, sd.operands.data[o]);
+                            if (sel opt_c.none) {
+                                val res_var: res[usize, allocator.Error] = vector.push[Value](?vars, sd.operands.data[o]);
+                                if (sel res_var.err) { ret opt[Spread].none{}; }
+                            }
+                            o = o + 1;
+                        }
+                        at = sd.operands.data[0];
+                    }
+                    if (vars.len > from) {
+                        val res_pending: res[usize, allocator.Error] = vector.push[Pending](?pending, Pending{access: i, slot: opt_slot.some, from: from, count: vars.len - from});
+                        if (sel res_pending.err) { ret opt[Spread].none{}; }
+                    }
+                }
+            }
+            i = b.instructions.data[i].next;
+        }
+        k = k + 1;
+    }
+    if (pending.len == 0) { ret opt[Spread].none{}; }
+
+    # every trip where the trips are known and few, else the period of the indexes: the fewest low bits of the
+    # stepping parameter that settle each access some number of them settles
+    var exits:    vector.Vector[Block]        = vector.init[Block](a);
+    val res_exit: res[usize, allocator.Error] = vector.push[Block](?exits, opt_exit.some);
+    if (sel res_exit.err) { ret opt[Spread].none{}; }
+    var full:      bool     = false;
+    var plan:      Spread   = Spread{loop: n, shape: Shape.ring{stay}, copies: 0, bits: 0, start: 0, ct: ct, st: st, latch: latches.data[0], entries: entries, exits: exits, indexes: vector.init[Value](a), accesses: vector.init[Instruction](a), slots: vector.init[Instruction](a), taken: true};
+    val signed:    bool     = ct.compare == table.LT_S || ct.compare == table.LE_S;
+    val opt_bound: opt[i64] = constants.constant_of(x.c.m, b, ct.bound);
+    var opt_first: opt[i64] = constants.constant_of(x.c.m, b, starts.data[0]);
+    var same:      bool     = true;
+    k = 1;
+    for (k < starts.len) {
+        if (starts.data[k] != starts.data[0]) { same = false; }
+        k = k + 1;
+    }
+    if (!same) { opt_first = opt[i64].none{}; }
+    if (sel opt_first.some) {
+        val begin: u64 = opt_first.some::u64;
+        if (sel opt_bound.some) {
+            val count: u64 = trips(stay, signed, begin, opt_bound.some::u64, w, st.step);
+            if (count >= 1 && count <= MOST) {
+                full        = true;
+                plan.copies = count;
+                plan.bits   = w;
+                plan.start  = wrapped(begin, w);
+            }
+        }
+    }
+    var settled: u32 = 0;
+    if (full) {
+        k = 0;
+        for (k < pending.len) {
+            if (settles(x, ?vars, pending.data[k], st.value, low(w, 0))) { settled = settled + 1; }
+            k = k + 1;
+        }
+        if (settled == 0) { full = false; }
+    }
+    if (full) { plan.shape = Shape.full{}; }
+    or {
+        var most: u32 = 0;
+        k = 0;
+        for (k < pending.len) {
+            var bits: u32 = 1;
+            for ((1::u64 << bits::u64) <= MOST && !settles(x, ?vars, pending.data[k], st.value, Known{bits: bits, x: 0})) { bits = bits + 1; }
+            if ((1::u64 << bits::u64) <= MOST && bits > most) { most = bits; }
+            k = k + 1;
+        }
+        if (most == 0) { ret opt[Spread].none{}; }
+        val opt_residue: opt[u64] = residue(x, ?starts, most);
+        if (sel opt_residue.none) { ret opt[Spread].none{}; }
+        plan.copies = 1::u64 << most::u64;
+        plan.bits   = most;
+        plan.start  = opt_residue.some;
+    }
+    var copies: u64 = plan.copies * 2;
+    if (full) { copies = plan.copies + 1; }
+    val opt_count: opt[usize] = region.count(x, blocks, BUDGET / copies::usize);
+    if (sel opt_count.none) { ret opt[Spread].none{}; }
+
+    k = 0;
+    for (k < pending.len) {
+        val pd: Pending = pending.data[k];
+        if (settles(x, ?vars, pd, st.value, Known{bits: plan.bits, x: 0})) {
+            val res_access: res[usize, allocator.Error] = vector.push[Instruction](?plan.accesses, pd.access);
+            val res_slot:   res[usize, allocator.Error] = vector.push[Instruction](?plan.slots, pd.slot);
+            if ((sel res_access.err) || (sel res_slot.err)) { ret opt[Spread].none{}; }
+            var j: usize = 0;
+            for (j < pd.count) {
+                val v:   Value = vars.data[pd.from + j];
+                var had: bool  = false;
+                var h:   usize = 0;
+                for (h < plan.indexes.len) {
+                    if (plan.indexes.data[h] == v) { had = true; }
+                    h = h + 1;
+                }
+                if (!had) {
+                    val res_index: res[usize, allocator.Error] = vector.push[Value](?plan.indexes, v);
+                    if (sel res_index.err) { ret opt[Spread].none{}; }
+                }
+                j = j + 1;
+            }
+        }
+        k = k + 1;
+    }
+    ret opt[Spread].some{plan};
+}
+
