@@ -1,0 +1,495 @@
+# reuse across trips: a call a loop's trip makes that an earlier trip already made, with the same arguments, reads
+# the earlier trip's result instead of calling again
+#
+# a loop is taken where it holds no loop, has one latch, and writes no memory: each instruction of it is a call that
+# reaches no memory beyond its callee's frame (`mirl.opt.instance.pure_call`) or one whose row writes nothing, orders
+# nothing and is neither volatile nor kept. a call `b` of the loop is given the result of call `a` of the trip before
+# where `a` stands in a block that dominates the latch, so every trip that goes round made it, and `b` on trip t + 1
+# computes what `a` computed on trip t: their trees match operand by operand, by opcode, flags, secrecy, result types
+# and immediates, down to values from outside the loop, equal ones or equal constants, and to sums of one stepping
+# parameter of the loop (`mirl.pass.analysis.induction`) and a constant, where `a`'s constant is `b`'s plus the step.
+# each instruction of a tree is one that may merge with an equal one, a load, which reads what no write of the loop
+# changes, or such a call, so the trees compute the same values, and `a` returned on trip t, so `b` would have
+# returned the same results on trip t + 1.
+#
+# the first trip has no trip before it, so the loop's first trip is peeled: a copy of the loop's blocks runs it, every
+# edge that entered the loop enters the copy, the copy's latch enters the loop, and the copy's exits leave as the
+# loop's do. the loop's header takes a parameter for each `b`, passed `a`'s copy from the copy's latch and `a` from
+# the loop's own, and every reader of `b` in the loop reads it. `b` goes. a chain, as `b` matched by `c` of the trip
+# after, passes the parameter that stands for `b`.
+#
+# a loop is peeled only where its blocks hold at most SIZE instructions and some call of it is reused, so the copy
+# buys a call per trip. a loop that requires constant time is not taken, as a peeled trip changes the branches it
+# makes. the pass adds no branch that depends on a value other than the loop's own.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.build.remap;
+use mirl.build.remap.Remap;
+use constants: mirl.ct.global;
+use mirl.ir.body;
+use mirl.ir.body.Records;
+use mirl.ir.cfg.copy;
+use mirl.ir.cfg.dominance;
+use mirl.ir.cfg.dominance.Dominance;
+use mirl.ir.cfg.failure.Error;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
+use mirl.ir.metadata;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.value.Declaration;
+use mirl.ir.value.Def;
+use mirl.ir.value.ValueData;
+use mirl.opt.cse.same_immediate;
+use mirl.opt.instance;
+use mirl.pass.analysis;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.induction.Step;
+use mirl.pass.analysis.read;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.transform.region;
+
+pub val REUSE: Pass = Pass{name: "reuse", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_DOMINANCE, preserves: cache.NONE, time: Time.breaks{}, counts: "calls reused across trips"};
+
+# the most instructions a peeled loop's blocks hold
+val SIZE: usize = 64;
+
+# the most instructions one tree's match compares
+val DEPTH: u32 = 32;
+
+# a call of a loop and the call of the trip before whose results it reads
+# ---
+# a: the call that stands in a block dominating the latch
+# b: the call that reads its results
+pub rec Pair {
+    a: Instruction;
+    b: Instruction;
+}
+
+# what one loop's match reads
+# ---
+# x:    the run
+# l:    the loops
+# st:   the stepping parameter the trees are matched along
+# left: the instructions a match may still compare
+rec Match {
+    x:    *region.Run;
+    st:   Step;
+    left: u32;
+}
+
+# whether an instruction of the loop writes no memory and orders nothing, so the loop as a whole reads what it reads
+# unchanged from trip to trip
+fun quiet(x: *region.Run, b: *Body, d: *InstructionData) bool {
+    if (read.calls(d)) { ret instance.pure_call(x.c.m, b, d); }
+    val opt_row: opt[*Row] = table.at(d.opcode);
+    if (sel opt_row.none) { ret false; }
+    val r: *Row = opt_row.some;
+    if (r.effects.writes || d.metadata.flags.volatile || d.metadata.flags.kept) { ret false; }
+    if (r.effects.reads && !instance.reads_only(r))                             { ret false; }
+    ret d.opcode != table.ALLOCA && d.opcode != table.ASM && !table.target_op(d.opcode);
+}
+
+# whether every instruction of the loop's blocks is quiet
+fun read_only(x: *region.Run, blocks: Slice[u32]) bool {
+    val b: *Body = region.body_of(x);
+    var k: usize = 0;
+    for (k < blocks.size) {
+        var i: Instruction = b.blocks.data[blocks.data[k]].first;
+        for (i != NO_INSTRUCTION) {
+            val d:       *InstructionData = ?b.instructions.data[i];
+            val opt_row: opt[*Row]        = table.at(d.opcode);
+            if (sel opt_row.none)                            { ret false; }
+            if (!opt_row.some.terminator && !quiet(x, b, d)) { ret false; }
+            i = d.next;
+        }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# the constant `v` stands past the stepping parameter, none where it is not the parameter or a sum of it and a constant
+fun offset(w: *Match, v: Value) opt[i64] {
+    val b: *Body = region.body_of(w.x);
+    if (v == w.st.value) { ret opt[i64].some{0}; }
+    val opt_made: opt[*InstructionData] = read.made(b, v);
+    if (sel opt_made.none) { ret opt[i64].none{}; }
+    val d: *InstructionData = opt_made.some;
+    if (d.operands.len != 2 || d.operands.data[0] != w.st.value)                     { ret opt[i64].none{}; }
+    if (d.opcode != table.ADD && d.opcode != table.SUB && d.opcode != table.PTR_ADD) { ret opt[i64].none{}; }
+    val opt_by: opt[i64] = constants.constant_of(w.x.c.m, b, d.operands.data[1]);
+    if (sel opt_by.none) { ret opt_by; }
+    if (d.opcode == table.SUB) {
+        if (opt_by.some == -9223372036854775807 - 1) { ret opt[i64].none{}; }
+        ret opt[i64].some{0 - opt_by.some};
+    }
+    ret opt_by;
+}
+
+# whether value `v` is defined inside the loop, a parameter or a result of one of its blocks
+fun inside(w: *Match, v: Value) bool {
+    val b:   *Body = region.body_of(w.x);
+    val def: Def   = b.values.data[v].def;
+    if (sel def.parameter) { ret def.parameter.block::usize < w.x.inside.len && w.x.inside.data[def.parameter.block]; }
+    if (sel def.result)    { ret region.within(w.x, def.result.instruction); }
+    ret false;
+}
+
+# whether two values from outside the loop are the same: one value, or constants of the same bits
+fun outside_same(w: *Match, a: Value, b: Value) bool {
+    if (a == b) { ret true; }
+    val bd: *Body = region.body_of(w.x);
+    val da: Def   = bd.values.data[a].def;
+    val db: Def   = bd.values.data[b].def;
+    if (sel da.constant) {
+        if (sel db.constant) {
+            val res_same: res[bool, module.Error] = module.same_constant(w.x.c.m, da.constant, db.constant);
+            if (sel res_same.ok) { ret res_same.ok; }
+        }
+    }
+    ret false;
+}
+
+# whether `a` on one trip and `b` on the next hold the same value
+fun same(w: *Match, a: Value, b: Value) bool {
+    if (w.left == 0) { ret false; }
+    w.left = w.left - 1;
+    val bd: *Body = region.body_of(w.x);
+    if (bd.values.data[a].type != bd.values.data[b].type || bd.values.data[a].secret != bd.values.data[b].secret) { ret false; }
+    val opt_a: opt[i64] = offset(w, a);
+    val opt_b: opt[i64] = offset(w, b);
+    if (sel opt_a.some) {
+        if (sel opt_b.some) { ret opt_a.some == opt_b.some + w.st.step; }
+        ret false;
+    }
+    if (sel opt_b.some) { ret false; }
+    val in_a: bool = inside(w, a);
+    val in_b: bool = inside(w, b);
+    if (!in_a || !in_b) {
+        if (in_a || in_b) { ret false; }
+        ret outside_same(w, a, b);
+    }
+    val da: Def = bd.values.data[a].def;
+    val db: Def = bd.values.data[b].def;
+    if (sel da.result) {
+        if (sel db.result) {
+            if (da.result.index != db.result.index) { ret false; }
+            ret alike(w, da.result.instruction, db.result.instruction);
+        }
+    }
+    ret false;
+}
+
+# whether instruction `i` on one trip and `j` on the next compute the same results: each quiet and one that may merge
+# with an equal one, a load or a call that reaches no memory past its callee's frame, and alike in all but operands,
+# whose values are the same in turn
+fun alike(w: *Match, i: Instruction, j: Instruction) bool {
+    val bd: *Body            = region.body_of(w.x);
+    val a:  *InstructionData = ?bd.instructions.data[i];
+    val b:  *InstructionData = ?bd.instructions.data[j];
+    if (!repeats(w.x, bd, a) || !repeats(w.x, bd, b))                                                               { ret false; }
+    if (a.opcode != b.opcode || a.metadata.secret != b.metadata.secret)                                             { ret false; }
+    if (!metadata.same_flags(a.metadata.flags, b.metadata.flags))                                                   { ret false; }
+    if (a.results.len != b.results.len || a.immediates.len != b.immediates.len || a.operands.len != b.operands.len) { ret false; }
+    var k: usize = 0;
+    for (k < a.results.len) {
+        val va: *ValueData = ?bd.values.data[a.results.data[k]];
+        val vb: *ValueData = ?bd.values.data[b.results.data[k]];
+        if (va.type != vb.type || va.secret != vb.secret) { ret false; }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < a.immediates.len) {
+        if (!same_immediate(a.immediates.data[k], b.immediates.data[k])) { ret false; }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < a.operands.len) {
+        if (!same(w, a.operands.data[k], b.operands.data[k])) { ret false; }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# whether an instruction computes the same results wherever its operands are the same: a quiet one that may merge with
+# an equal one (`Row.effects.mergeable`), a load, or a call that reaches no memory past its callee's frame
+fun repeats(x: *region.Run, b: *Body, d: *InstructionData) bool {
+    if (!quiet(x, b, d)) { ret false; }
+    if (read.calls(d))   { ret d.edges.len == 0 && d.results.len != 0; }
+    val opt_row: opt[*Row] = table.at(d.opcode);
+    if (sel opt_row.none)                 { ret false; }
+    if (!instance.plain(d, opt_row.some)) { ret false; }
+    ret opt_row.some.effects.mergeable || instance.reads_only(opt_row.some);
+}
+
+# the calls of loop `n` whose results a call of the trip before gives, onto `out`, each `b` once
+fun pairs(x: *region.Run, dom: *Dominance, steps: Slice[Step], blocks: Slice[u32], latch: Block, out: *vector.Vector[Pair]) err[allocator.Error] {
+    val b:     *Body                      = region.body_of(x);
+    var calls: vector.Vector[Instruction] = vector.init[Instruction](x.scratch);
+    var k:     usize                      = 0;
+    for (k < blocks.size) {
+        var i: Instruction = b.blocks.data[blocks.data[k]].first;
+        for (i != NO_INSTRUCTION) {
+            val d: *InstructionData = ?b.instructions.data[i];
+            if (read.calls(d) && repeats(x, b, d)) {
+                val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?calls, i);
+                if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+            }
+            i = d.next;
+        }
+        k = k + 1;
+    }
+    var j: usize = 0;
+    for (j < calls.len) {
+        val bj:    Instruction = calls.data[j];
+        var found: bool        = false;
+        var p:     usize       = 0;
+        for (p < calls.len && !found) {
+            val ai:    Instruction = calls.data[p];
+            val place: Place       = b.instructions.data[ai].place;
+            var over:  bool        = false;
+            if (sel place.placed) { over = ai != bj && dominance.dominates(dom, place.placed, latch); }
+            var s: usize = 0;
+            for (over && s < steps.size && !found) {
+                var w: Match = Match{x: x, st: steps.data[s], left: DEPTH};
+                if (alike(?w, ai, bj)) {
+                    val res_pushed: res[usize, allocator.Error] = vector.push[Pair](out, Pair{a: ai, b: bj});
+                    if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+                    found = true;
+                }
+                s = s + 1;
+            }
+            p = p + 1;
+        }
+        j = j + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# make the loop's value `v` read after it through a new parameter of the exit block, each exit edge passing the
+# value or, from the peeled trip, `twin`, answering the parameter
+fun route(x: *region.Run, exit: Block, first: usize, v: Value, twin: Value) res[Value, refusal.Error] {
+    var starts: [1]usize = [1]usize{first};
+    var twins:  [1]Value = [1]Value{twin};
+    ret region.route(x, exit, Slice[usize]{data: ?starts[0], size: 1}, v, Slice[Value]{data: ?twins[0], size: 1});
+}
+
+# erase instruction `i` of the loop, whose results nothing reads, and each instruction of the loop its tree reads that
+# nothing else reads once it goes: a load among them reads what `a` of the trip before read, so it could not fault
+fun cleared(x: *region.Run, first: usize, i: Instruction) err[refusal.Error] {
+    var ops: vector.Vector[Value] = vector.init[Value](x.scratch);
+    val d:   *InstructionData     = ?region.body_of(x).instructions.data[i];
+    var k:   usize                = 0;
+    for (k < d.operands.len) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[Value](?ops, d.operands.data[k]);
+        if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        k = k + 1;
+    }
+    val err_gone: err[refusal.Error] = edit(body.erase(x.c.m, x.f, i));
+    if (sel err_gone.err) { ret err_gone; }
+    k = 0;
+    for (k < ops.len) {
+        val b:   *Body = region.body_of(x);
+        val def: Def   = b.values.data[ops.data[k]].def;
+        if (sel def.result) {
+            val at:    Instruction = def.result.instruction;
+            val place: Place       = b.instructions.data[at].place;
+            var dead:  bool        = b.values.data[ops.data[k]].uses.len == 0 && b.instructions.data[at].results.len == 1;
+            if (sel place.placed) { dead = dead && place.placed::usize < first && region.within(x, at); }
+            or                    { dead = false; }
+            if (dead && repeats(x, b, ?b.instructions.data[at])) {
+                val err_inner: err[refusal.Error] = cleared(x, first, at);
+                if (sel err_inner.err) { ret err_inner; }
+            }
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# the copy of value `v` the peel made, or `v` itself where it made none, as for a value from outside the loop
+fun twin_of(r: *Remap, v: Value) Value {
+    val opt_copy: opt[Value] = remap.value(r, v);
+    if (sel opt_copy.some) { ret opt_copy.some; }
+    ret v;
+}
+
+# peel loop `n`'s first trip and give each `b` of its pairs the results of the `a` of the trip before, answering how
+# many calls it reused
+fun reuse(x: *region.Run, l: *Loops, ind: *Inductions, dom: *Dominance, n: u32) res[u64, refusal.Error] {
+    val head:    Block       = loops.loop(l, n).header;
+    val blocks:  Slice[u32]  = loops.body(l, n);
+    val latches: Slice[u32]  = loops.latches(l, n);
+    val steps:   Slice[Step] = induction.steps(ind, n);
+    if (head == 0 || loops.children(l, n).size > 0 || latches.size != 1 || steps.size == 0) { ret res[u64, refusal.Error].ok{0}; }
+    val opt_count: opt[usize] = region.count(x, blocks, SIZE);
+    if (sel opt_count.none) { ret res[u64, refusal.Error].ok{0}; }
+    val err_marked: err[allocator.Error] = region.mark(x, blocks);
+    if (sel err_marked.err)    { ret region.refused[u64](err_marked.err); }
+    if (!read_only(x, blocks)) { ret res[u64, refusal.Error].ok{0}; }
+    var found:     vector.Vector[Pair]  = vector.init[Pair](x.scratch);
+    val err_found: err[allocator.Error] = pairs(x, dom, steps, blocks, latches.data[0], ?found);
+    if (sel err_found.err) { ret region.refused[u64](err_found.err); }
+    if (found.len == 0)    { ret res[u64, refusal.Error].ok{0}; }
+    val opt_exit: opt[u32] = region.exit_of(x, l, n);
+    if (sel opt_exit.none) { ret res[u64, refusal.Error].ok{0}; }
+    val exit:       u32                  = opt_exit.some;
+    var out:        vector.Vector[Value] = vector.init[Value](x.scratch);
+    val err_listed: err[allocator.Error] = region.escaping(x, blocks, ?out);
+    if (sel err_listed.err)                { ret region.refused[u64](err_listed.err); }
+    if (out.len > 0 && exit == graph.NONE) { ret res[u64, refusal.Error].ok{0}; }
+
+    # the edges that enter the loop from outside it, read before the copy adds its own
+    var entries: vector.Vector[body.Source] = vector.init[body.Source](x.scratch);
+    var bd:      *Body                      = region.body_of(x);
+    var e:       usize                      = 0;
+    for (e < bd.blocks.data[head].predecessors.len) {
+        val pred: Instruction = bd.blocks.data[head].predecessors.data[e].instruction;
+        if (!region.within(x, pred)) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[body.Source](?entries, body.Source{branch: pred, edge: bd.blocks.data[head].predecessors.data[e].edge});
+            if (sel res_pushed.err) { ret region.refused[u64](res_pushed.err); }
+        }
+        e = e + 1;
+    }
+
+    val first: usize = bd.blocks.len;
+    var r:     Remap = remap.init(x.c.m.a);
+    fin { remap.dnit(?r); }
+    val err_copied: err[Error] = copy.region(x.c.m, x.f, x.f, Slice[Block]{data: blocks.data, size: blocks.size}, ?r);
+    if (sel err_copied.err) { ret res[u64, refusal.Error].err{refusal.Error.cfg{err_copied.err}}; }
+    val opt_twin: opt[Block] = remap.block(?r, head);
+    if (sel opt_twin.none) { ret res[u64, refusal.Error].err{refusal.Error.ir{module.Error.block{head}}}; }
+    val twin:           Block      = opt_twin.some;
+    val opt_twin_latch: opt[Block] = remap.block(?r, latches.data[0]);
+    if (sel opt_twin_latch.none) { ret res[u64, refusal.Error].err{refusal.Error.ir{module.Error.block{latches.data[0]}}}; }
+    val err_back: err[refusal.Error] = region.redirect(x, region.body_of(x).blocks.data[opt_twin_latch.some].last, twin, head);
+    if (sel err_back.err) { ret res[u64, refusal.Error].err{err_back.err}; }
+    e = 0;
+    for (e < entries.len) {
+        val src:    body.Source                  = entries.data[e];
+        val b:      *Body                        = region.body_of(x);
+        val count:  usize                        = b.instructions.data[src.branch].edges.data[src.edge].arguments.len;
+        val res_at: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, count + 1);
+        if (sel res_at.err) { ret region.refused[u64](res_at.err); }
+        var a: usize = 0;
+        for (a < count) {
+            res_at.ok[a] = b.instructions.data[src.branch].edges.data[src.edge].arguments.data[a];
+            a            = a + 1;
+        }
+        val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, src.branch, src.edge, twin, Slice[Value]{data: res_at.ok, size: count}));
+        if (sel err_moved.err) { ret res[u64, refusal.Error].err{err_moved.err}; }
+        e = e + 1;
+    }
+    val err_both: err[allocator.Error] = region.mark_copies(x, blocks, ?r);
+    if (sel err_both.err) { ret region.refused[u64](err_both.err); }
+    var j: usize = 0;
+    for (j < out.len) {
+        val v:         Value                     = out.data[j];
+        val res_param: res[Value, refusal.Error] = route(x, exit, first, v, twin_of(?r, v));
+        if (sel res_param.err) { ret res[u64, refusal.Error].err{res_param.err}; }
+        val err_moved: err[refusal.Error] = region.reroute(x, v, res_param.ok);
+        if (sel err_moved.err) { ret res[u64, refusal.Error].err{err_moved.err}; }
+        j = j + 1;
+    }
+
+    # each b reads a header parameter the trip before passes a's results to
+    var params: vector.Vector[Value] = vector.init[Value](x.scratch);
+    var p:      usize                = 0;
+    for (p < found.len) {
+        bd = region.body_of(x);
+        val a:        Value                        = bd.instructions.data[found.data[p].a].results.data[0];
+        val preds:    usize                        = bd.blocks.data[head].predecessors.len;
+        val res_room: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, preds + 1);
+        if (sel res_room.err) { ret region.refused[u64](res_room.err); }
+        var q: usize = 0;
+        for (q < preds) {
+            val place: Place = bd.instructions.data[bd.blocks.data[head].predecessors.data[q].instruction].place;
+            var given: Value = a;
+            if (sel place.placed) {
+                if (place.placed::usize >= first) { given = twin_of(?r, a); }
+            }
+            res_room.ok[q] = given;
+            q              = q + 1;
+        }
+        val vd:        *ValueData               = ?bd.values.data[a];
+        val res_param: res[Value, module.Error] = body.add_parameter(x.c.m, x.f, head, Declaration{type: vd.type, secret: vd.secret}, Slice[Value]{data: res_room.ok, size: preds});
+        if (sel res_param.err) { ret res[u64, refusal.Error].err{refusal.Error.ir{res_param.err}}; }
+        val res_pushed: res[usize, allocator.Error] = vector.push[Value](?params, res_param.ok);
+        if (sel res_pushed.err) { ret region.refused[u64](res_pushed.err); }
+        p = p + 1;
+    }
+    p = 0;
+    for (p < found.len) {
+        bd = region.body_of(x);
+        val old:          Value              = bd.instructions.data[found.data[p].b].results.data[0];
+        val err_replaced: err[refusal.Error] = edit(body.replace(x.c.m, x.f, old, params.data[p], Records.follow{}));
+        if (sel err_replaced.err) { ret res[u64, refusal.Error].err{err_replaced.err}; }
+        val err_gone: err[refusal.Error] = cleared(x, first, found.data[p].b);
+        if (sel err_gone.err) { ret res[u64, refusal.Error].err{err_gone.err}; }
+        p = p + 1;
+    }
+    ret res[u64, refusal.Error].ok{found.len::u64};
+}
+
+# reuse the calls of every innermost loop of one function across its trips
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:            *Context                   = u.context;
+    val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+    if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
+    val l:                 *Loops                          = res_loops_of.ok;
+    val res_inductions_of: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
+    if (sel res_inductions_of.err) { ret res[bool, refusal.Error].err{res_inductions_of.err}; }
+    val res_dominance_of: res[*Dominance, refusal.Error] = analysis.dominance_of(c.cache, u.f);
+    if (sel res_dominance_of.err) { ret res[bool, refusal.Error].err{res_dominance_of.err}; }
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+    var x: region.Run = region.init(c, u.f, ?scratch);
+    fin { region.dnit(?x); }
+    var reused: u64 = 0;
+    var n:      u32 = 0;
+    for (n < loops.count(l)) {
+        arena.reset(?ar);
+        val res_done: res[u64, refusal.Error] = reuse(?x, l, res_inductions_of.ok, res_dominance_of.ok, n);
+        if (sel res_done.err) { ret res[bool, refusal.Error].err{res_done.err}; }
+        reused = reused + res_done.ok;
+        n      = n + 1;
+    }
+    did(c, u.f, reused);
+    ret res[bool, refusal.Error].ok{reused > 0};
+}

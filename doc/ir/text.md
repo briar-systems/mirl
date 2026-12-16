@@ -328,6 +328,11 @@ decorators
                             frame: `none`, or each of `reads`, `writes`,
                             `traps` and `ends` it may do, in that order (see
                             ir.md 6.8)
+  #[pure]                   a call of a function reads and writes no memory
+                            past its frame, and traps or ends alike for the
+                            same arguments (see ir.md 6.8)
+  #[relax(names)]           the float relaxations a function's body permits
+                            beyond the build's (see target.md)
   #[inline(mode)]           whether a call of a function is expanded in
                             place: `always` or `never`, nothing for the
                             inliner's own rule (see ir.md 6.8)

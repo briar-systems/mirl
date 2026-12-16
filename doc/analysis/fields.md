@@ -25,8 +25,8 @@ stays in the loop, a field of a record no fixed store has and no loop around def
 one the guard forms a run from whose root a loop around defines. no run is formed from a load of a fixed store's own
 record. the loads the loop moves that may touch a fixed store are near, each split as a moving store is, so the
 guard runs them too. a loop is taken where it has a field or a near access, no value of it is read after it, and the pairs it tests cost no more than
-GROWTH allows. two places the call already holds apart (`memory.owned`) need no test, a query that reads no fact yet
-and that a parameter's pointee fact will answer.
+GROWTH allows. two places the call already holds apart (`memory.owned`, a place inside a `mut` or `ref` parameter's
+bytes) need no test.
 
 the guard stands ahead of the header, entered from every edge into it from outside the loop, in two blocks. the
 first forms the bound and enters an unchanged copy of the loop where the trips are fewer than the test is worth. the
