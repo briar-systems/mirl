@@ -21,7 +21,9 @@ These are facts of the range analysis that the decisions lean on. Each is sound 
 
 - **an argument on its edge.** A value an edge passes is narrowed by the test that takes the edge, as a loop's latch bounds the argument it passes back.
 - **a back edge's bound.** Every value a back edge passes lies within what its tests state of it, whatever defines the value. The walk of what the edge passes (`sources`) meets each value it finds with that bound, and leaves out a value that lies wholly outside it, which never reaches the header by that edge. Where the bound is not the full width, the walk is given a share of the query's steps (`SHARE`), and the bound stands for the edge where the share runs out.
+- **induction with widening.** A loop header's parameter whose back edges are no steps of it is counted assuming a range: first what the entry and the arguments that do not read it again give, then that range widened, on each side a count passed it, to the least or greatest number read signed. A count within its assumption is the range, since by induction on the trips no value leaves it. This bounds a bisection's two bounds, each moved to a value read from both.
 - **a count from below zero.** A parameter that starts at numbers read signed below zero and counts up under a signed bound keeps a wrapping range from its least start to that bound.
+- **signed operations of numbers that are not negative.** A signed shift right, quotient or remainder whose operands are at most 2^(n-1) - 1 gives what the unsigned one gives.
 
 ## The readers
 
