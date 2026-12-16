@@ -10,7 +10,9 @@
 # a range comes from a constant, from the operation that defines the value, from
 # a comparison of it, or of a count of its bits that leaves it not zero, whose
 # branch edge dominates the reading block, and from the arguments every
-# predecessor passes a block parameter. at a loop header with a
+# predecessor passes a block parameter, each narrowed by the test that takes
+# its edge. the decisions of compares these facts give, and the facts they
+# lean on, are stated in doc/analysis/decisions.md. at a loop header with a
 # back edge the range widens to the full type, unless the loop is counted: the
 # parameter starts at the entry arguments, steps by a constant each trip, and
 # the header leaves the loop once the parameter reaches a bound. a signed test
@@ -90,6 +92,9 @@ use mirl.ir.value.ValueData;
 use mirl.pass.analysis.read;
 use mirl.pass.analysis.read.Konst;
 use mirl.pass.refusal;
+use mirl.target.layout;
+use mirl.target.layout.Layout;
+use TargetError: mirl.target.record.Error;
 
 # the unsigned bounds of a value, both inclusive and both within its width
 # ---
@@ -115,6 +120,7 @@ pub rec Range {
 # known: by value, the range of each block parameter found under no assumption
 #        and within the budget since the body's stamp stood at `stamp`
 # stamp: the count of the body's edits `known` was found at
+# lay:   the target's layout, which states the width of an address
 pub rec Ranges {
     m:     *Module;
     f:     Function;
@@ -123,19 +129,23 @@ pub rec Ranges {
     l:     *Loops;
     known: map.Map[u32, Range];
     stamp: u64;
+    lay:   Layout;
 }
 
 # the longest chain of definitions a query follows
 val DEPTH: u32 = 12;
 
 # the most definitions a query visits
-val STEPS: u32 = 192;
+val STEPS: u32 = 384;
+
+# the most steps a walk of what a back edge passes may spend where the edge's tests bound it (`back`)
+val SHARE: u32 = 96;
 
 # the most dominating blocks a query looks to for a guard
 val GUARDS: u32 = 32;
 
 # the most times a loop header's parameter is counted, the first with no assumption of its own range
-val ROUNDS: u32 = 2;
+val ROUNDS: u32 = 3;
 
 # one query in progress
 # ---
@@ -144,11 +154,13 @@ val ROUNDS: u32 = 2;
 # assuming: whether it has an assumed range
 # touched:  a bit for each of them read again with no assumed range, which answered full
 # leaned:   a bit for each of them read again at all, which answered its assumption or full
+# limit:    the steps the query may spend so far, `STEPS` but within a walk given a share of them
 # cut:      a bound on the query's steps or depth answered full
 rec Walk {
     r:        *Ranges;
     body:     *Body;
     steps:    u32;
+    limit:    u32;
     depth:    u32;
     seen:     [12]u32;
     assumed:  [12]Range;
@@ -162,8 +174,16 @@ rec Walk {
 }
 
 # an empty set of ranges over a function's analyses, keeping what it finds in the module's allocator until `dnit`
-pub fun make(m: *Module, f: Function, g: *Graph, d: *Dominance, l: *Loops) Ranges {
-    ret Ranges{m: m, f: f, g: g, d: d, l: l, known: map.init[u32, Range](m.a), stamp: 0};
+# ---
+# m:   the module
+# f:   the function
+# g:   its graph
+# d:   its dominance
+# l:   its loops
+# lay: the target's layout
+# ret: the ranges, none found yet
+pub fun make(m: *Module, f: Function, g: *Graph, d: *Dominance, l: *Loops, lay: Layout) Ranges {
+    ret Ranges{m: m, f: f, g: g, d: d, l: l, known: map.init[u32, Range](m.a), stamp: 0, lay: lay};
 }
 
 # give back the ranges a set kept
@@ -431,12 +451,13 @@ fun transfer(w: *Walk, ins: *InstructionData, bits: u32, at: Block) Range {
         val r: Range = covering(a, b, bits);
         ret Range{lo: larger(a.lo, b.lo), hi: r.hi};
     }
-    if (sel op.differ)        { ret covering(operand(w, ins, 0, at), operand(w, ins, 1, at), bits); }
-    if (sel op.shift_left)    { ret shifted_left(operand(w, ins, 0, at), operand(w, ins, 1, at), bits); }
-    if (sel op.shift_right_u) { ret shifted_right(operand(w, ins, 0, at), operand(w, ins, 1, at), bits); }
-    if (sel op.quotient_u)    { ret quotient(operand(w, ins, 0, at), operand(w, ins, 1, at), bits); }
-    if (sel op.remainder_u)   { ret remainder(operand(w, ins, 0, at), operand(w, ins, 1, at), bits); }
-    if (sel op.extend_u)      { ret operand(w, ins, 0, at); }
+    if (sel op.differ)                                                   { ret covering(operand(w, ins, 0, at), operand(w, ins, 1, at), bits); }
+    if (sel op.shift_left)                                               { ret shifted_left(operand(w, ins, 0, at), operand(w, ins, 1, at), bits); }
+    if (sel op.shift_right_u)                                            { ret shifted_right(operand(w, ins, 0, at), operand(w, ins, 1, at), bits); }
+    if (sel op.quotient_u)                                               { ret quotient(operand(w, ins, 0, at), operand(w, ins, 1, at), bits); }
+    if (sel op.remainder_u)                                              { ret remainder(operand(w, ins, 0, at), operand(w, ins, 1, at), bits); }
+    if (sel op.shift_right_s || sel op.quotient_s || sel op.remainder_s) { ret signless(w, op, ins, bits, at); }
+    if (sel op.extend_u)                                                 { ret operand(w, ins, 0, at); }
     if (sel op.truncate) {
         val a: Range = operand(w, ins, 0, at);
         if (word.compare(a.hi, word.ones(bits)) > 0) { ret full(bits); }
@@ -449,6 +470,23 @@ fun transfer(w: *Walk, ins: *InstructionData, bits: u32, at: Block) Range {
     }
     if (algebra.counts(op)) { ret count(op, operand(w, ins, 0, at), bits); }
     ret full(bits);
+}
+
+# whether every value of a range is at most 2^(bits-1) - 1, so it reads the same signed and unsigned
+fun signless_range(r: Range, bits: u32) bool {
+    ret !wraps(r) && word.compare(r.hi, word.least(bits)) < 0;
+}
+
+# the range of a signed shift right, quotient or remainder whose operands read the same signed and unsigned: the
+# unsigned operation's, which gives the same bits for such operands. a divisor that may be negative leaves it full
+fun signless(w: *Walk, op: Op, ins: *InstructionData, bits: u32, at: Block) Range {
+    val a: Range = operand(w, ins, 0, at);
+    if (!signless_range(a, bits)) { ret full(bits); }
+    val b: Range = operand(w, ins, 1, at);
+    if (sel op.shift_right_s)                                  { ret shifted_right(a, b, bits); }
+    if (!signless_range(b, width_of(w, ins.operands.data[1]))) { ret full(bits); }
+    if (sel op.quotient_s)                                     { ret quotient(a, b, bits); }
+    ret remainder(a, b, bits);
 }
 
 # the range of a count of the bits of a value of range a: a population count is at most the length of the greatest
@@ -466,6 +504,36 @@ fun count(op: Op, a: Range, bits: u32) Range {
     ret Range{lo: word.zero(), hi: word.small((longest - 1)::u64)};
 }
 
+# the range of a value the edge from block `from` into block `to` passes: where `from` reads it, narrowed by the test
+# that takes the edge, as a loop's latch bounds the argument it passes back
+fun edged(w: *Walk, v: Value, from: Block, to: Block) Range {
+    val r: Range = eval(w, v, from);
+    if (w.failed) { ret r; }
+    ret by_edge(w, v, width_of(w, v), from, to, r);
+}
+
+# what the tests that take the edge from block `from` into block `to`, and those whose edges dominate it, state of a
+# value it passes, whatever defines the value
+fun bound_on(w: *Walk, v: Value, from: Block, to: Block, bits: u32) Range {
+    ret by_edge(w, v, bits, from, to, guarded(w, v, bits, from, full(bits)));
+}
+
+# the values two ranges of one value both hold, either of which may wrap: as unsigned numbers where neither wraps,
+# else as numbers read signed, none where they share none
+fun meet_range(a: Range, b: Range, bits: u32) opt[Range] {
+    var x: Range = a;
+    var y: Range = b;
+    if (wraps(a) || wraps(b)) {
+        x = biased(a, bits);
+        y = biased(b, bits);
+    }
+    val lo: Wide = larger(x.lo, y.lo);
+    val hi: Wide = smaller(x.hi, y.hi);
+    if (word.compare(lo, hi) > 0) { ret opt[Range].none{}; }
+    if (!wraps(a) && !wraps(b))   { ret opt[Range].some{Range{lo: lo, hi: hi}}; }
+    ret opt[Range].some{unbiased(Range{lo: lo, hi: hi}, bits)};
+}
+
 # the range of a block parameter over the arguments the predecessors pass it
 fun merged(w: *Walk, blk: Block, index: u32, bits: u32) Range {
     val bd:  *BlockData = ?w.body.blocks.data[blk];
@@ -479,7 +547,7 @@ fun merged(w: *Walk, blk: Block, index: u32, bits: u32) Range {
             var e:    usize = 0;
             for (e < ins.edges.len) {
                 if (ins.edges.data[e].block == blk && dominance.reachable(w.r.d, from)) {
-                    val r: Range = eval(w, ins.edges.data[e].arguments.data[index], from);
+                    val r: Range = edged(w, ins.edges.data[e].arguments.data[index], from, blk);
                     if (any) { out = hull_at(out, r, bits); }
                     or       { out = r; }
                     any = true;
@@ -556,9 +624,9 @@ fun counted(w: *Walk, blk: Block, index: u32, v: Value, lp: u32, bits: u32, k: u
                     if (loops.contains(w.r.l, lp, from)) {
                         val step: Wide = stepped(w, arg, v, bits);
                         if (!word.is_zero(step)) { stepping(w, ?s, step, ins, e, from, arg, blk, bits); }
-                        or                       { sources(w, ?s, arg, v, ins, e, from, blk, lp, bits, k, seeding, DEPTH); }
+                        or                       { back(w, ?s, arg, v, ins, e, from, blk, lp, bits, k, seeding); }
                     }
-                    or { entered(w, ?s, arg, from, bits, k, seeding); }
+                    or { entered(w, ?s, arg, from, blk, bits, k, seeding, full(bits)); }
                 }
                 e = e + 1;
             }
@@ -566,14 +634,20 @@ fun counted(w: *Walk, blk: Block, index: u32, v: Value, lp: u32, bits: u32, k: u
         i = i + 1;
     }
     @dropped = s.dropped;
-    if (s.broken || !s.any || (s.up && s.down) || wraps(s.entry)) { ret full(bits); }
+    if (s.broken || !s.any || (s.up && s.down)) { ret full(bits); }
     val entry: Range = s.entry;
     val step:  Wide  = s.step;
     if (word.is_zero(step)) { ret entry; }
-    if (s.down)             { ret descending(w, blk, v, lp, step, entry, s.latched && !s.unsigned, s.least, bits); }
-    val bound: Range = bounded(w, blk, v, lp, step, entry, bits);
+    # an entry that wraps holds numbers below zero, which only a signed bound counts up from
+    val below_zero: bool = wraps(entry);
+    if (s.down) {
+        if (below_zero) { ret full(bits); }
+        ret descending(w, blk, v, lp, step, entry, s.latched && !s.unsigned, s.least, bits);
+    }
+    val bound: Range = bounded(w, blk, v, lp, step, entry, below_zero, bits);
     if (word.compare(bound.hi, word.ones(bits)) != 0 || !word.is_zero(bound.lo)) { ret Range{lo: entry.lo, hi: larger(entry.hi, bound.hi)}; }
     if (!s.latched)                                                              { ret full(bits); }
+    if (below_zero && (!s.signed || s.unsigned || s.unequal))                    { ret full(bits); }
     val most:  Wide = larger(entry.hi, s.top);
     var over:  bool = false;
     val reach: Wide = word.add_ov_u(most, step, bits, ?over);
@@ -585,6 +659,32 @@ fun counted(w: *Walk, blk: Block, index: u32, v: Value, lp: u32, bits: u32, k: u
         if (word.compare(entry.hi, half) >= 0 || word.compare(reach, half) >= 0) { ret full(bits); }
     }
     ret Range{lo: entry.lo, hi: most};
+}
+
+# what a back edge's argument `arg`, no step of the parameter, passed on edge `e` of branch `ins` in block `from`,
+# adds to the sources: what it is made of (`sources`), each within what the tests on the edge state of it. where those
+# state a bound, the walk is given a share of the query's steps, and the bound stands for the edge where the share
+# runs out, since every value the edge passes lies within it
+fun back(w: *Walk, s: *Sources, arg: Value, v: Value, ins: *InstructionData, e: usize, from: Block, header: Block, lp: u32, bits: u32, k: u32, seeding: bool) {
+    val bound: Range = bound_on(w, arg, from, header, bits);
+    if (word.is_zero(bound.lo) && word.compare(bound.hi, word.ones(bits)) == 0) {
+        sources(w, s, arg, v, ins, e, from, header, lp, bits, k, seeding, DEPTH, bound);
+        ret;
+    }
+    val kept:  Sources = @s;
+    val limit: u32     = w.limit;
+    val cut:   bool    = w.cut;
+    w.cut = false;
+    if (w.steps + SHARE < limit) { w.limit = w.steps + SHARE; }
+    sources(w, s, arg, v, ins, e, from, header, lp, bits, k, seeding, DEPTH, bound);
+    val ran_out: bool = w.cut;
+    w.limit = limit;
+    w.cut   = cut;
+    if (!ran_out) { ret; }
+    @s = kept;
+    if (s.any) { s.entry = hull_at(s.entry, bound, bits); }
+    or         { s.entry = bound; }
+    s.any = true;
 }
 
 # a back edge that adds `k` to the parameter, read modulo 2^bits, passing `arg` on edge `e` of branch `ins` in block
@@ -632,18 +732,22 @@ fun unequal(w: *Walk, t: Test, at: Block) opt[Wide] {
 }
 
 # an argument of an edge into the header from outside the loop, or a value a back edge passes that is no step of the
-# parameter, read where block `from` reads it into the entry's hull, left out where `seeding` and it read the
-# parameter, the `k`th seen, again with no assumed range
-fun entered(w: *Walk, s: *Sources, arg: Value, from: Block, bits: u32, k: u32, seeding: bool) {
+# parameter, as the edge from block `from` into block `to` passes it and within `bound`, what the tests on the back
+# edge it reaches the header by state of what it passes, into the entry's hull, left out where `seeding` and it read
+# the parameter, the `k`th seen, again with no assumed range
+fun entered(w: *Walk, s: *Sources, arg: Value, from: Block, to: Block, bits: u32, k: u32, seeding: bool, bound: Range) {
     val before: u32 = w.touched;
     w.touched = 0;
-    val r:       Range = eval(w, arg, from);
-    val touched: u32   = w.touched;
+    val opt_met: opt[Range] = meet_range(edged(w, arg, from, to), bound, bits);
+    val touched: u32        = w.touched;
     w.touched = before | touched;
     if (seeding && (touched & (1::u32 << k)) != 0) {
         s.dropped = true;
         ret;
     }
+    # a value outside what the back edge lets through never reaches the header by it
+    if (sel opt_met.none) { ret; }
+    val r: Range = opt_met.some;
     if (s.any) { s.entry = hull_at(s.entry, r, bits); }
     or         { s.entry = r; }
     s.any = true;
@@ -653,10 +757,10 @@ fun entered(w: *Walk, s: *Sources, arg: Value, from: Block, bits: u32, k: u32, s
 # what a back edge's argument `cur`, passed on edge `e` of branch `ins` in block `from`, is made of: the parameter
 # itself, which adds nothing, a step of it, or through the parameters of blocks within the loop that head no loop,
 # each edge into them, and anything else a value the parameter starts again from
-fun sources(w: *Walk, s: *Sources, cur: Value, v: Value, ins: *InstructionData, e: usize, from: Block, header: Block, lp: u32, bits: u32, k: u32, seeding: bool, depth: u32) {
+fun sources(w: *Walk, s: *Sources, cur: Value, v: Value, ins: *InstructionData, e: usize, from: Block, header: Block, lp: u32, bits: u32, k: u32, seeding: bool, depth: u32, bound: Range) {
     if (w.failed || s.broken || cur == v) { ret; }
-    if (depth == 0 || w.steps >= STEPS) {
-        if (w.steps >= STEPS) { w.cut = true; }
+    if (depth == 0 || w.steps >= w.limit) {
+        if (w.steps >= w.limit) { w.cut = true; }
         s.broken = true;
         ret;
     }
@@ -681,7 +785,7 @@ fun sources(w: *Walk, s: *Sources, cur: Value, v: Value, ins: *InstructionData, 
                             s.broken = true;
                             ret;
                         }
-                        sources(w, s, into.edges.data[x].arguments.data[index], v, into, x, into.place.placed, header, lp, bits, k, seeding, depth - 1);
+                        sources(w, s, into.edges.data[x].arguments.data[index], v, into, x, into.place.placed, header, lp, bits, k, seeding, depth - 1, bound);
                     }
                     x = x + 1;
                 }
@@ -697,7 +801,7 @@ fun sources(w: *Walk, s: *Sources, cur: Value, v: Value, ins: *InstructionData, 
             ret;
         }
     }
-    entered(w, s, cur, from, bits, k, seeding);
+    entered(w, s, cur, from, ins.edges.data[e].block, bits, k, seeding, bound);
 }
 
 # whether a block heads a loop
@@ -757,7 +861,7 @@ fun stepped_within(w: *Walk, arg: Value, param: Value, bits: u32, depth: u32) Wi
     var total: Wide  = word.zero();
     var cur:   Value = arg;
     var hops:  u32   = 0;
-    for (hops < depth && w.steps < STEPS && !w.failed) {
+    for (hops < depth && w.steps < w.limit && !w.failed) {
         w.steps = w.steps + 1;
         if (cur == param) { ret total; }
         var k:        Konst                 = Konst{};
@@ -788,7 +892,7 @@ fun stepped_within(w: *Walk, arg: Value, param: Value, bits: u32, depth: u32) Wi
         cur  = next;
         hops = hops + 1;
     }
-    if (w.steps >= STEPS) { w.cut = true; }
+    if (w.steps >= w.limit) { w.cut = true; }
     ret word.zero();
 }
 
@@ -980,8 +1084,9 @@ fun ceiling(w: *Walk, t: Test, at: Block) opt[Latch] {
 }
 
 # the greatest value the parameter can reach at its header, as a range whose
-# hi is that value, or the full range when the header does not bound it
-fun bounded(w: *Walk, blk: Block, v: Value, lp: u32, step: Wide, entry: Range, bits: u32) Range {
+# hi is that value, or the full range when the header does not bound it, or
+# bounds it by an unsigned test where `signed_only`
+fun bounded(w: *Walk, blk: Block, v: Value, lp: u32, step: Wide, entry: Range, signed_only: bool, bits: u32) Range {
     val bd: *BlockData = ?w.body.blocks.data[blk];
     if (bd.last == NO_INSTRUCTION) { ret full(bits); }
     val last: *InstructionData = ?w.body.instructions.data[bd.last];
@@ -994,7 +1099,8 @@ fun bounded(w: *Walk, blk: Block, v: Value, lp: u32, step: Wide, entry: Range, b
     val opt_test: opt[Test] = tested(w, last, arm, v);
     if (sel opt_test.none) { ret full(bits); }
     val opt_ceiling: opt[Latch] = ceiling(w, opt_test.some, blk);
-    if (sel opt_ceiling.none) { ret full(bits); }
+    if (sel opt_ceiling.none)                    { ret full(bits); }
+    if (signed_only && !opt_ceiling.some.signed) { ret full(bits); }
     var over:  bool = false;
     val reach: Wide = word.add_ov_u(opt_ceiling.some.top, step, bits, ?over);
     if (over) { ret full(bits); }
@@ -1068,28 +1174,53 @@ fun parameter(w: *Walk, v: Value, blk: Block, index: u32, bits: u32) Range {
 
 # the range of a loop header's parameter, the `k`th seen. where an argument
 # reads the parameter again, as a loop nest carries a counter from the inner
-# loop to the outer and back, the first count leaves those arguments out, and
-# each later count assumes the parameter takes the range the one before found
-# and reads every argument. a count within its assumption holds: the entry
-# lies within it, and every value a trip passes back is found from values
-# within it, so by induction on the trips no value leaves it
+# loop to the outer and back or a bisection moves one bound to a value read
+# from both, the first count leaves those arguments out, and each later count
+# assumes the parameter takes a range and reads every argument: first the
+# range the count before found, then that range widened to the least or the
+# greatest number read signed on each side a count left it (`widened`), which
+# bounds a parameter whose trips move it by amounts no step states. a count
+# within its assumption holds: the entry lies within it, and every value a
+# trip passes back is found from values within it, so by induction on the
+# trips no value leaves it, and the count, which holds every such value, is
+# the range
 fun inductive(w: *Walk, blk: Block, index: u32, v: Value, lp: u32, bits: u32, k: u32) Range {
     var dropped: bool  = false;
     var out:     Range = counted(w, blk, index, v, lp, bits, k, true, ?dropped);
-    if (!dropped) { ret out; }
+    if (!dropped)                                                           { ret out; }
+    if (word.is_zero(out.lo) && word.compare(out.hi, word.ones(bits)) == 0) { ret full(bits); }
     var round: u32 = 1;
     for (round < ROUNDS && !w.failed) {
-        if (wraps(out) || (word.is_zero(out.lo) && word.compare(out.hi, word.ones(bits)) == 0)) { ret full(bits); }
         w.assumed[k]  = out;
         w.assuming[k] = true;
         val next: Range = counted(w, blk, index, v, lp, bits, k, false, ?dropped);
         w.assuming[k] = false;
-        if (wraps(next))                                { ret full(bits); }
-        if (holds(out, next.lo) && holds(out, next.hi)) { ret next; }
-        out   = hull(out, next);
+        if (within(next, out, bits)) { ret next; }
+        out   = widened(out, next, bits);
         round = round + 1;
     }
     ret full(bits);
+}
+
+# whether every value of range `inner` lies in range `outer`, either of which may wrap: as unsigned numbers where
+# neither wraps, else as numbers read signed
+fun within(inner: Range, outer: Range, bits: u32) bool {
+    if (!wraps(inner) && !wraps(outer)) { ret holds(outer, inner.lo) && holds(outer, inner.hi); }
+    val i: Range = biased(inner, bits);
+    val o: Range = biased(outer, bits);
+    ret holds(o, i.lo) && holds(o, i.hi);
+}
+
+# range `out` widened where `next` passes it, read signed: to the least number on the side below, to the greatest
+# on the side above
+fun widened(out: Range, next: Range, bits: u32) Range {
+    val o:  Range = biased(out, bits);
+    val n:  Range = biased(hull_at(out, next, bits), bits);
+    var lo: Wide  = o.lo;
+    var hi: Wide  = o.hi;
+    if (word.compare(n.lo, o.lo) < 0) { lo = word.zero(); }
+    if (word.compare(n.hi, o.hi) > 0) { hi = word.ones(bits); }
+    ret unbiased(Range{lo: lo, hi: hi}, bits);
 }
 
 # the range a value takes from what defines it, before any guard narrows it
@@ -1103,9 +1234,28 @@ fun definition(w: *Walk, v: Value, bits: u32, at: Block) Range {
     if (sel vd.def.parameter) { ret parameter(w, v, vd.def.parameter.block, vd.def.parameter.index, bits); }
     if (sel vd.def.result && vd.def.result.index == 0) {
         val opt_made: opt[*InstructionData] = instruction(w, v);
-        if (sel opt_made.some) { ret transfer(w, opt_made.some, bits, at); }
+        if (sel opt_made.some) {
+            if (opt_made.some.opcode == opcode_table.PTRTOINT && slot_address(w, opt_made.some, bits)) { ret Range{lo: word.small(1), hi: word.ones(bits)}; }
+            ret transfer(w, opt_made.some, bits, at);
+        }
     }
     ret full(bits);
+}
+
+# whether a conversion of an address to an integer of `bits` reads the address of a stack slot whole: a slot is
+# storage of its own, which a frame places where no address is zero, and the integer holds every bit of the address
+fun slot_address(w: *Walk, ins: *InstructionData, bits: u32) bool {
+    if (ins.operands.len != 1) { ret false; }
+    val a:        Value                 = ins.operands.data[0];
+    val opt_made: opt[*InstructionData] = instruction(w, a);
+    if (sel opt_made.none)                           { ret false; }
+    if (opt_made.some.opcode != opcode_table.ALLOCA) { ret false; }
+    val res_space: res[u32, type_table.Error] = type_table.space(?w.r.m.types, w.body.values.data[a].type);
+    if (sel res_space.err) { ret false; }
+    val res_bits: res[opt[u32], TargetError] = layout.address_bits(?w.r.lay, res_space.ok);
+    if (sel res_bits.err)     { ret false; }
+    if (sel res_bits.ok.none) { ret false; }
+    ret bits >= res_bits.ok.some;
 }
 
 # narrow a range of v by what a relation to another range states: a signed
@@ -1204,7 +1354,7 @@ fun guarded(w: *Walk, v: Value, bits: u32, at: Block, cur: Range) Range {
 fun eval(w: *Walk, v: Value, at: Block) Range {
     val bits: u32 = width_of(w, v);
     if (w.failed) { ret full(bits); }
-    if (w.steps >= STEPS || w.depth >= DEPTH) {
+    if (w.steps >= w.limit || w.depth >= DEPTH) {
         w.cut = true;
         ret full(bits);
     }
@@ -1224,20 +1374,111 @@ fun eval(w: *Walk, v: Value, at: Block) Range {
 # ret: its range, or why the query was refused: a value or block the function
 #      does not have, or a value that is not an integer
 pub fun range_at(r: *Ranges, v: Value, at: Block) res[Range, refusal.Error] {
+    var w:       Walk;
+    val err_set: err[refusal.Error] = begin(r, ?w, at);
+    if (sel err_set.err) { ret res[Range, refusal.Error].err{err_set.err}; }
+    val out: Range = eval(?w, v, at);
+    if (w.failed) { ret res[Range, refusal.Error].err{w.why}; }
+    ret res[Range, refusal.Error].ok{plain(out, width_of(?w, v))};
+}
+
+# a query of function r over its body as it stands, refused where block `at` is none of the body's
+fun begin(r: *Ranges, w: *Walk, at: Block) err[refusal.Error] {
     val res_body: res[*Body, module.Error] = module.body(r.m, r.f);
-    if (sel res_body.err)                    { ret res[Range, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
-    if (at::usize >= res_body.ok.blocks.len) { ret res[Range, refusal.Error].err{refusal.Error.ir{module.Error.block{at}}}; }
+    if (sel res_body.err)                    { ret err[refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    if (at::usize >= res_body.ok.blocks.len) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.block{at}}}; }
     if (res_body.ok.stamp != r.stamp) {
         map.clear[u32, Range](?r.known);
         r.stamp = res_body.ok.stamp;
     }
-    var w: Walk;
     w.r       = r;
     w.body    = res_body.ok;
     w.touched = 0;
     w.leaned  = 0;
     w.cut     = false;
-    val out: Range = eval(?w, v, at);
-    if (w.failed) { ret res[Range, refusal.Error].err{w.why}; }
-    ret res[Range, refusal.Error].ok{plain(out, width_of(?w, v))};
+    w.limit   = STEPS;
+    ret err[refusal.Error].ok{};
+}
+
+# the orderings two ranges read in one order leave possible between a value of the first and one of the second
+fun ordered(x: Range, y: Range) Relation {
+    val less:    bool = word.compare(x.lo, y.hi) < 0;
+    val greater: bool = word.compare(x.hi, y.lo) > 0;
+    val equal:   bool = word.compare(x.lo, y.hi) <= 0 && word.compare(y.lo, x.hi) <= 0;
+    ret Relation{less: less, equal: equal, greater: greater};
+}
+
+fun meet(a: Relation, b: Relation) Relation {
+    ret Relation{less: a.less && b.less, equal: a.equal && b.equal, greater: a.greater && b.greater};
+}
+
+# a relation known in one reading, signed or not, as it reads in the other: equality and inequality read alike in
+# both, and a relation that excludes equality still states the values differ
+fun reread(r: Relation, from: bool, to: bool) Relation {
+    if (from == to || same(r) || (r.less && r.greater && !r.equal)) { ret r; }
+    if (!r.equal)                                                   { ret Relation{less: true, equal: false, greater: true}; }
+    ret Relation{less: true, equal: true, greater: true};
+}
+
+# narrow the orderings possible between `a` and `b`, read signed where `signed`, by the test that takes the edge from
+# block `p` into block `n`, where it compares the two
+fun related(w: *Walk, a: Value, b: Value, signed: bool, p: Block, n: Block, cur: Relation) Relation {
+    val opt_arm: opt[usize] = arm_to(w, p, n);
+    if (sel opt_arm.none) { ret cur; }
+    val opt_test: opt[Test] = tested(w, ?w.body.instructions.data[w.body.blocks.data[p].last], opt_arm.some, a);
+    if (sel opt_test.none)        { ret cur; }
+    if (opt_test.some.other != b) { ret cur; }
+    ret meet(cur, reread(opt_test.some.rel, opt_test.some.signed, signed));
+}
+
+# what an integer comparison of `a` with `b` answers where block `at` reads them, or on the edge from `at` into
+# block `to` where `to` is some, none where the facts there leave it open. the facts are the ranges of the two read
+# alike, signed for a signed comparison, and the tests that compare the two whose edges dominate the reader, or are
+# the edge itself: the comparison holds where every ordering they leave possible meets it, and fails where none does
+# ---
+# r:   the ranges of the function
+# c:   the comparison
+# a:   its first operand
+# b:   its second
+# at:  the block that reads them, or the block the edge leaves
+# to:  the block the edge enters, none for the block itself
+# ret: whether the comparison holds, none where it is open or either operand is no integer, or why the query was
+#      refused
+pub fun compared(r: *Ranges, c: Comparison, a: Value, b: Value, at: Block, to: opt[Block]) res[opt[bool], refusal.Error] {
+    val open:    res[opt[bool], refusal.Error] = res[opt[bool], refusal.Error].ok{opt[bool].none{}};
+    var w:       Walk;
+    val err_set: err[refusal.Error]            = begin(r, ?w, at);
+    if (sel err_set.err)                                                { ret res[opt[bool], refusal.Error].err{err_set.err}; }
+    if (a::usize >= w.body.values.len || b::usize >= w.body.values.len) { ret open; }
+    val res_kind: res[type_table.Kind, type_table.Error] = type_table.kind(?r.m.types, w.body.values.data[a].type);
+    if (sel res_kind.err)           { ret res[opt[bool], refusal.Error].err{refusal.Error.ir{module.Error.types{res_kind.err}}}; }
+    if (!(sel res_kind.ok.integer)) { ret open; }
+    var known: Relation = Relation{less: false, equal: true, greater: false};
+    if (a != b) {
+        val bits: u32   = width_of(?w, a);
+        var ra:   Range = eval(?w, a, at);
+        var rb:   Range = eval(?w, b, at);
+        if (sel to.some) {
+            ra = by_edge(?w, a, bits, at, to.some, ra);
+            rb = by_edge(?w, b, bits, at, to.some, rb);
+        }
+        if (c.signed)    { known = ordered(biased(ra, bits), biased(rb, bits)); }
+        or               { known = ordered(plain(ra, bits), plain(rb, bits)); }
+        if (sel to.some) { known = related(?w, a, b, c.signed, at, to.some, known); }
+        var n:    u32 = at;
+        var hops: u32 = 0;
+        for (hops < GUARDS && !w.failed) {
+            val preds: Slice[u32] = graph.predecessors(w.r.g, n);
+            if (preds.size == 1 && dominance.reachable(w.r.d, n)) { known = related(?w, a, b, c.signed, preds.data[0], n, known); }
+            val opt_idom: opt[u32] = dominance.idom(w.r.d, n);
+            if (sel opt_idom.none) { brk; }
+            n    = opt_idom.some;
+            hops = hops + 1;
+        }
+    }
+    if (w.failed) { ret res[opt[bool], refusal.Error].err{w.why}; }
+    val q: Relation = c.relation;
+    if ((!known.less || q.less) && (!known.equal || q.equal) && (!known.greater || q.greater)) { ret res[opt[bool], refusal.Error].ok{opt[bool].some{true}}; }
+    if (!(known.less && q.less) && !(known.equal && q.equal) && !(known.greater && q.greater)) { ret res[opt[bool], refusal.Error].ok{opt[bool].some{false}}; }
+    ret open;
 }
