@@ -15,10 +15,14 @@ the loop or comes back to the header, with nothing ahead of it on the way, the h
 writes or traps but a plain read that may only fault (`mirl.opt.instance.past`), so the guard runs it only where
 the first trip would have.
 
-every instruction of the loop that writes memory is a plain store of a stated size outside the header. a store at an
-address the loop defines moves: its address splits, at the word's width through sums, differences, and products and
-left shifts by constants, into the stepping parameter times a positive stride, terms the guard forms each times a
-constant, and a constant, all added to a root the guard forms. a store at an address the loop does not define is
+the guard reads every address as a number of one word, as wide as an address of the space the address is in
+(`mirl.target.layout.address_bits`), never at the stepping parameter's width, and the loop is not taken where the
+accesses its runs are formed of lie in spaces of two widths. every instruction of the loop that writes memory is a
+plain store of a stated size outside the header. a store at an address the loop defines moves: its address splits,
+at the word's width through sums, differences, and products and left shifts by constants, into the stepping parameter
+times a positive stride, terms the guard forms each times a constant, and a constant, all added to a root the guard
+forms. a stepping parameter narrower than the word stands in an address only zero extended, as the loop's unsigned
+compare reads it, and one wider than the word moves no access. a store at an address the loop does not define is
 fixed, on a record whose root is that address less a constant. the loads at an address the loop does not define that
 a store may touch (`mirl.pass.analysis.memory.alias`) are of three kinds: a load of a fixed store's own record, which
 stays in the loop, a field of a record no fixed store has and no loop around defines the root of, and a held load,
@@ -31,7 +35,8 @@ bytes) need no test.
 the guard stands ahead of the header, entered from every edge into it from outside the loop, in two blocks. the
 first forms the bound and enters an unchanged copy of the loop where the trips are fewer than the test is worth. the
 second forms every run: a moving access's from its root plus its terms plus the start times the stride plus the
-constant up to the same at the bound less one plus its size, and a record's from the least to the greatest byte read
+constant up to the same at the bound less one plus its size, the start and bound zero extended to the word where the
+parameter is narrower, and a record's from the least to the greatest byte read
 or written in it. it enters the copy where two runs share a byte (`mirl.transform.overlap.test`): a moving or fixed
 store's against a field's record, the same against a held load's, and a fixed store's record against a near access.
 the loop is entered through a block of its own otherwise. the copy is made before any side is written, so it stands
@@ -39,7 +44,9 @@ on none.
 
 why it is right: where the guard enters the loop, every store of each trip lands in its run as long as the loads its
 address is formed from read what the guard's copies read, since the parameter runs from the start to below the
-bound the header read, and a fixed store lands in its record. those loads read what the guard read as long as no
+bound the header read, and a fixed store lands in its record. a narrower parameter never wraps on the way, since it
+steps by one from the start while below the bound under an unsigned compare, so its zero extension runs from the
+extended start up to the extended bound less one, as the run counts it. those loads read what the guard read as long as no
 store landed in their bytes, and each such byte is in a field's or held load's record, or in no store's reach, so no
 store did, since its run shares no byte with those records. so by induction over the loop's accesses in order, no
 store ever touches a field or a byte the runs are formed from, and no near access touches a fixed record. the guard
