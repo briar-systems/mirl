@@ -1,0 +1,248 @@
+# the packing of isomorphic operations of one block into vector operations (doc/analysis/pack.md)
+
+use mirl.build.builder;
+use mirl.ir.body;
+use mirl.ir.contents;
+use mirl.ir.form;
+use mirl.ir.function.Body;
+use mirl.ir.function.FunctionData;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.metadata;
+use mirl.ir.module;
+use mirl.ir.opcode.row;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.opt.pack.cost.served;
+use mirl.opt.pack.make.make;
+use mirl.opt.pack.make.vector_align;
+use mirl.opt.pack.model.Node;
+use mirl.opt.pack.model.Seat;
+use mirl.opt.pack.model.Work;
+use mirl.opt.pack.model.alloc;
+use mirl.opt.pack.model.plain_place;
+use mirl.opt.pack.model.scalar_bytes;
+use mirl.opt.pack.order.movable;
+use mirl.opt.pack.seat.beside;
+use mirl.opt.pack.seat.seats_of;
+use mirl.opt.pack.tree.node;
+use mirl.opt.pack.tree.took;
+use mirl.opt.packs;
+use mirl.pass.analysis;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.memory.Place;
+use mirl.pass.record;
+use mirl.pass.record.Context;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+use target_layout: mirl.target.layout;
+use target_record: mirl.target.record;
+use mirl.transform.emit;
+use std.allocator;
+use std.allocator.arena;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# the pass: it adds instructions in front of each group it takes and changes no edge
+pub val PACK: Pass = Pass{name: "pack", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_MEMORY, preserves: analysis.FLOW, time: Time.guards{}, applies: physical, counts: "groups packed"};
+
+# whether a target's addresses are numbers, so adjacent elements lie a size apart
+fun physical(g: *Ground) bool {
+    ret sel g.t.caps.addressing.physical;
+}
+
+# take the group of `count` lanes whose stores are seats `stores` of block `at`, lane order, if the target serves it
+# and it pays, answering whether it was taken
+fun group(w: *Work, at: Block, seats: *vector.Vector[Seat], stores: *usize, count: u32) res[bool, refusal.Error] {
+    val no: res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    w.count = count;
+    w.lane  = seats.data[stores[0]].ty;
+    vector.truncate[Node](?w.nodes, 0);
+    vector.truncate[Instruction](?w.taken, 0);
+
+    val res_piece: res[u32, refusal.Error] = packs.piece_of(w.c, w.f, w.lane, count);
+    if (sel res_piece.err)     { ret res[bool, refusal.Error].err{res_piece.err}; }
+    if (res_piece.ok != count) { ret no; }
+    val res_vec: res[Type, type_table.Error] = type_table.intern(?w.site.m.types, type_table.Shape.vector{type_table.Vector{lanes: count, element: w.lane}});
+    if (sel res_vec.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.types{res_vec.err}}}; }
+    val c:         usize                        = count::usize;
+    val res_lanes: res[*Value, allocator.Error] = allocator.zallocate[Value](w.a, c);
+    if (sel res_lanes.err) { ret res[bool, refusal.Error].err{alloc(res_lanes.err)}; }
+    val res_readers: res[*Instruction, allocator.Error] = allocator.zallocate[Instruction](w.a, c);
+    if (sel res_readers.err) { ret res[bool, refusal.Error].err{alloc(res_readers.err)}; }
+    var k: usize = 0;
+    for (k < c) {
+        val st: Instruction = seats.data[stores[k]].at;
+        if (!metadata.same_flags(w.site.b.instructions.data[st].metadata.flags, w.site.b.instructions.data[seats.data[stores[0]].at].metadata.flags)) { ret no; }
+        res_lanes.ok[k]   = w.site.b.instructions.data[st].operands.data[1];
+        res_readers.ok[k] = st;
+        val err_took: err[refusal.Error] = took(w, st);
+        if (sel err_took.err) { ret res[bool, refusal.Error].err{err_took.err}; }
+        k = k + 1;
+    }
+
+    val res_root: res[opt[usize], refusal.Error] = node(w, at, res_lanes.ok, res_readers.ok);
+    if (sel res_root.err)     { ret res[bool, refusal.Error].err{res_root.err}; }
+    if (sel res_root.ok.none) { ret no; }
+
+    val res_served: res[bool, refusal.Error] = served(w);
+    if (sel res_served.err) { ret res_served; }
+    if (!res_served.ok)     { ret no; }
+
+    # the store last in the block, where the vector form is made
+    var last: Instruction = NO_INSTRUCTION;
+    var i:    Instruction = w.site.b.blocks.data[at].first;
+    for (i != NO_INSTRUCTION) {
+        k = 0;
+        for (k < c) {
+            if (seats.data[stores[k]].at == i) { last = i; }
+            k = k + 1;
+        }
+        i = w.site.b.instructions.data[i].next;
+    }
+
+    val res_movable: res[bool, refusal.Error] = movable(w, at, last);
+    if (sel res_movable.err) { ret res_movable; }
+    if (!res_movable.ok)     { ret no; }
+
+    val res_aligns: res[*u64, allocator.Error] = allocator.zallocate[u64](w.a, w.nodes.len);
+    if (sel res_aligns.err) { ret res[bool, refusal.Error].err{alloc(res_aligns.err)}; }
+    k = 0;
+    for (k < w.nodes.len) {
+        if (sel w.nodes.data[k].form.load) {
+            val opt_bytes: opt[u64] = scalar_bytes(w, w.lane);
+            if (sel opt_bytes.none) { ret no; }
+            val res_place: res[opt[Place], refusal.Error] = plain_place(w, w.nodes.data[k].form.load, opt_bytes.some);
+            if (sel res_place.err)     { ret res[bool, refusal.Error].err{res_place.err}; }
+            if (sel res_place.ok.none) { ret no; }
+            val opt_align: opt[u64] = vector_align(w, w.nodes.data[k].form.load, ?res_place.ok.some);
+            if (sel opt_align.none) { ret no; }
+            res_aligns.ok[k] = opt_align.some;
+        }
+        k = k + 1;
+    }
+    val opt_store: opt[u64] = vector_align(w, seats.data[stores[0]].at, ?seats.data[stores[0]].place);
+    if (sel opt_store.none) { ret no; }
+
+    val err_made: err[refusal.Error] = make(w, stores, seats, res_vec.ok, last, res_aligns.ok, opt_store.some);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{err_made.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# take the groups of block `at`: from each candidate store no other lies one element below, the run of stores at the
+# elements past it, at the most lanes a group of it takes, again from where a group stopped
+fun block(w: *Work, ar: *arena.Arena, at: Block) err[refusal.Error] {
+    var seats: vector.Vector[Seat] = vector.init[Seat](w.site.m.a);
+    fin { vector.dnit[Seat](?seats); }
+    val err_seated: err[refusal.Error] = seats_of(w, at, ?seats);
+    if (sel err_seated.err) { ret err_seated; }
+    if (seats.len < 2)      { ret err[refusal.Error].ok{}; }
+
+    var run: vector.Vector[usize] = vector.init[usize](w.site.m.a);
+    fin { vector.dnit[usize](?run); }
+    var s: usize = 0;
+    for (s < seats.len) {
+        val head: usize = s;
+        s = s + 1;
+        if (seats.data[head].taken) { cnt; }
+        # a run starts where no store lies one element below it
+        var below: bool  = false;
+        var k:     usize = 0;
+        for (!below && k < seats.len) {
+            if (k != head && !seats.data[k].taken && seats.data[k].ty == seats.data[head].ty) {
+                val opt_apart: opt[i64] = memory.distance(seats.data[k].place, seats.data[head].place);
+                if (sel opt_apart.some && opt_apart.some == seats.data[head].size::i64) { below = true; }
+            }
+            k = k + 1;
+        }
+        if (below) { cnt; }
+
+        vector.truncate[usize](?run, 0);
+        val res_first: res[usize, allocator.Error] = vector.push[usize](?run, head);
+        if (sel res_first.err) { ret err[refusal.Error].err{alloc(res_first.err)}; }
+        var more: bool = true;
+        for (more) {
+            val opt_next: opt[usize] = beside(?seats, head, run.len::u64);
+            if (sel opt_next.none) { more = false; }
+            or {
+                val res_pushed: res[usize, allocator.Error] = vector.push[usize](?run, opt_next.some);
+                if (sel res_pushed.err) { ret err[refusal.Error].err{alloc(res_pushed.err)}; }
+            }
+        }
+
+        var from: usize = 0;
+        for (from + 1 < run.len) {
+            var count: usize = 1;
+            for (count * 2 <= run.len - from) { count = count * 2; }
+            var taken: bool = false;
+            for (!taken && count >= 2) {
+                arena.reset(ar);
+                val res_taken: res[bool, refusal.Error] = group(w, at, ?seats, ?run.data[from], count::u32);
+                if (sel res_taken.err) { ret err[refusal.Error].err{res_taken.err}; }
+                taken = res_taken.ok;
+                if (!taken) { count = count / 2; }
+            }
+            if (taken) {
+                w.changed = true;
+                record.did(w.c, w.f, 1);
+                from = from + count;
+            }
+            or { from = from + 1; }
+        }
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# take each group of one function
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:      *Context      = u.context;
+    val stated: *FunctionData = ?c.m.functions.data[u.f].data;
+    if (sel stated.vectorising.never)  { ret res[bool, refusal.Error].ok{false}; }
+    if (!(sel c.t.caps.vectors.units)) { ret res[bool, refusal.Error].ok{false}; }
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val b: *Body = res_body.ok;
+    if (!contents.has_opcode(?b.contents, table.STORE)) { ret res[bool, refusal.Error].ok{false}; }
+    val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(c.cache, u.f);
+    if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
+
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{alloc(err_made.err)}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+
+    var w: Work = Work{c: c, f: u.f, site: emit.init(c.m, u.f, b, c.m.a), mem: res_memory_of.ok, a: ?scratch, nodes: vector.init[Node](c.m.a), count: 0, lane: 0, taken: vector.init[Instruction](c.m.a), changed: false};
+    fin {
+        emit.dnit(?w.site);
+        vector.dnit[Node](?w.nodes);
+        vector.dnit[Instruction](?w.taken);
+    }
+
+    val blocks: usize = b.blocks.len;
+    var k:      usize = 0;
+    for (k < blocks) {
+        if (!b.blocks.data[k].erased) {
+            val err_block: err[refusal.Error] = block(?w, ?ar, k::Block);
+            if (sel err_block.err) { ret res[bool, refusal.Error].err{err_block.err}; }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{w.changed};
+}
