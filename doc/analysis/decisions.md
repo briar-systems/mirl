@@ -1,0 +1,29 @@
+# Decisions
+
+A decision is the answer the facts at a point give to an integer compare: holds, fails, or open. The range analysis (`mirl.pass.analysis.range`) gives it through `compared`, and every pass that removes a compare or a branch by what it knows asks there rather than reading facts of its own. This document is the contract between that query and its readers. Where it and the code disagree, one of them is wrong.
+
+## The point
+
+A decision is asked at a block, of a compare its instructions make, or on an edge, of a compare the edge's target makes of values the edge passes. The facts at a block hold for every execution that reaches it. The facts on an edge are those of its source block and the test that takes the edge, so they hold for every execution that takes it.
+
+## The facts
+
+Two kinds, both read where the point stands:
+
+- **ranges.** The range of each operand where the point reads it, read signed for a signed compare and unsigned otherwise (equality reads alike in both). Two ranges leave possible the orderings some pair of their values takes.
+- **tests of the same two values.** Each two-way branch whose edge dominates the point, and the edge itself on an edge, that compares the same two operands (in either order) states the orderings its arm allows. A test of the other signedness states only whether the two are equal: a relation without equality states that they differ, and one that is equality alone states that they are equal.
+
+The orderings the facts leave possible are the meet of all of them. The compare holds where every possible ordering meets its relation and fails where none does. Two operands that are one value are equal.
+
+## The ranges the decision reads
+
+These are facts of the range analysis that the decisions lean on. Each is sound alone.
+
+- **an argument on its edge.** A value an edge passes is narrowed by the test that takes the edge, as a loop's latch bounds the argument it passes back.
+- **a back edge's bound.** Every value a back edge passes lies within what its tests state of it, whatever defines the value. The walk of what the edge passes (`sources`) meets each value it finds with that bound, and leaves out a value that lies wholly outside it, which never reaches the header by that edge. Where the bound is not the full width, the walk is given a share of the query's steps (`SHARE`), and the bound stands for the edge where the share runs out.
+- **a count from below zero.** A parameter that starts at numbers read signed below zero and counts up under a signed bound keeps a wrapping range from its least start to that bound.
+
+## The readers
+
+- **algebraic simplification** (`mirl.opt.algebraic`) makes a scalar integer compare the facts at its block decide its constant truth, and folding makes a branch on it a jump.
+- **jump threading** (`mirl.opt.thread`) moves an edge into a block that only compares and branches, past it to the target the compare takes, where the facts on the edge decide the compare of the values the edge passes. The compare's operands are the block's parameters, members of them, or values that stand above the block. A compare of a truth or its widening is left alone, since if-conversion makes the join of truths a front end passes for `&&` and `||` the logic of its compares.
