@@ -24,6 +24,7 @@ These are facts of the range analysis that the decisions lean on. Each is sound 
 - **induction with widening.** A loop header's parameter whose back edges are no steps of it is counted assuming a range: first what the entry and the arguments that do not read it again give, then that range widened, on each side a count passed it, to the least or greatest number read signed. A count within its assumption is the range, since by induction on the trips no value leaves it. This bounds a bisection's two bounds, each moved to a value read from both.
 - **a count from below zero.** A parameter that starts at numbers read signed below zero and counts up under a signed bound keeps a wrapping range from its least start to that bound.
 - **signed operations of numbers that are not negative.** A signed shift right, quotient or remainder whose operands are at most 2^(n-1) - 1 gives what the unsigned one gives.
+- **a slot's address.** An address of a stack slot converted to an integer that holds the whole address is not zero, since a frame places no slot at address zero.
 
 ## The readers
 
