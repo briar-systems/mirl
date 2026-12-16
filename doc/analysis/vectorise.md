@@ -9,7 +9,7 @@ or unsigned), its header holding only that compare and its branch, and its other
 through, the last the latch, holding only exits, the step and accesses through element addresses `ptr.index(base,
 index)` of a base the loop does not define, each element of the access's own size, and the integer operations that
 compute their indices. the step is read by the branch back and otherwise only to compute indices (`a[i + 1]` sharing
-the step `i + 1`), so no lane of it is needed. nothing volatile or kept takes part. a function that states `scalar` is
+the step `i + 1`), so no lane of it is needed. nothing volatile or kept takes part. a function that states `vectorise(never)` is
 left alone. a secret takes part as any other value, its secrecy kept on every vector made of it and every access made
 in a scalar one's place stating what that one stated.
 
