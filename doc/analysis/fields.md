@@ -1,51 +1,62 @@
 # Field load versioning
 
-loop versioning on a record's fields: a loop that stores through a buffer and reloads fields of a record on every
-trip, since a store might land in the record, is entered on a test that its stores' runs share no byte with the
-fields, and the guard records what it proved, so the rows after it hold the fields in registers
+loop versioning on the records a loop reads its pointers, bound and fields from: a loop that stores through a buffer
+it reaches through a record, or into a record, and reloads what the record holds on every trip, since a store might
+land in it, is entered on a test that the bytes its stores reach share none with the bytes it reads that way, and the
+guard records what it proved, so the rows after it hold those values in registers
 
 a loop is taken where it is the innermost and its header ends in a branch on an unsigned compare of a parameter
 stepping by one (`mirl.pass.analysis.induction`) below a bound, into a block of the loop only the header enters and
-out of the loop, and every edge into the header from outside passes the parameter one start. the bound is a value
-the loop does not define or the result of a plain load of the header at an address it does not define. every
-instruction of the loop that writes memory is a plain store outside the header, at that parameter scaled by a
-positive stride, plus a constant, from a base that is a value the loop does not define or the result of a plain load
-of the header or the block it enters, at an address it does not define. the fields are its plain loads at an address
-the loop does not define that a store may touch (`mirl.pass.analysis.memory.alias`), whose root no loop around it
-defines either, and there is at least one. the held loads are the loads of the bound and the bases that a store may
-touch and that are no field, since a loop around it defines their root, and each load of the bound or a base has one
-place of a known size, so the guard can test it. no value of the loop is read after it, and it holds at most GROWTH
-instructions.
+out of the loop, and every edge into the header from outside passes the parameter one start. what the guard forms is
+a value the loop does not define, a plain public load at an address the guard forms of a value the loop does not
+define, or an operation that may run anywhere over such values, followed DEPTH deep. the bound's loads stand in the
+header. any other load the guard forms stands in the header, or past it where every trip runs it before it leaves
+the loop or comes back to the header, with nothing ahead of it on the way, the header's instructions included, that
+writes or traps but a plain read that may only fault (`mirl.opt.instance.past`), so the guard runs it only where
+the first trip would have.
+
+every instruction of the loop that writes memory is a plain store of a stated size outside the header. a store at an
+address the loop defines moves: its address splits, at the word's width through sums, differences, and products and
+left shifts by constants, into the stepping parameter times a positive stride, terms the guard forms each times a
+constant, and a constant, all added to a root the guard forms. a store at an address the loop does not define is
+fixed, on a record whose root is that address less a constant. the loads at an address the loop does not define that
+a store may touch (`mirl.pass.analysis.memory.alias`) are of three kinds: a load of a fixed store's own record, which
+stays in the loop, a field of a record no fixed store has and no loop around defines the root of, and a held load,
+one the guard forms a run from whose root a loop around defines. no run is formed from a load of a fixed store's own
+record. the loads the loop moves that may touch a fixed store are near, each split as a moving store is, so the
+guard runs them too. a loop is taken where it has a field or a near access, no value of it is read after it, and the pairs it tests cost no more than
+GROWTH allows. two places the call already holds apart (`memory.owned`) need no test, a query that reads no fact yet
+and that a parameter's pointee fact will answer.
 
 the guard stands ahead of the header, entered from every edge into it from outside the loop, in two blocks. the
-first loads the bound, at the address the loop loads it, and enters an unchanged copy of the loop where the start
-is not below it. the second loads the bases, runs each store's run from the base plus the start times the stride
-plus the constant up to the base plus the bound less one times the stride plus the constant and the store's size,
-and the run of each root the fields are read from, and of each root the held loads are read from, from the least to
-the greatest byte read from it. it enters the copy where any store's run shares a byte with any of those runs
-(`mirl.transform.overlap.test`), and the loop through a block of its own otherwise. the copy is made before any side is
-written, so it stands on none.
+first forms the bound and enters an unchanged copy of the loop where the trips are fewer than the test is worth. the
+second forms every run: a moving access's from its root plus its terms plus the start times the stride plus the
+constant up to the same at the bound less one plus its size, and a record's from the least to the greatest byte read
+or written in it. it enters the copy where two runs share a byte (`mirl.transform.overlap.test`): a moving or fixed
+store's against a field's record, the same against a held load's, and a fixed store's record against a near access.
+the loop is entered through a block of its own otherwise. the copy is made before any side is written, so it stands
+on none.
 
-why it is right: where the guard enters the loop, the stores of each trip land in their runs as long as the base and
-bound loads read what the guard read, since the parameter is the start on the first trip, which the guard found
-below the bound, and below the bound the header read on every trip that reaches a store. those loads read what the
-guard read as long as no store landed in the bytes they read. each of them is a field, a held load, or one no store
-may touch, so no store did, since each landed in its run, which the guard found shares no byte with a field or a
-held load. so by induction over the loop's accesses in order, no store of it ever touches a field or the bytes its
-runs are formed from, and the guard records that as proofs (`mirl.transform.overlap.prove`, doc/analysis/proofs.md): the
-stores on one side and the fields on the other, and the stores and the held loads in a second, under the block the
-guard enters the loop through, which rotation and unrolling keep ahead of every block they make of the loop. the
-guard loads only what the loop loads on its first trip, the second block only where that trip enters the body, so
-it faults only where the loop would have.
+why it is right: where the guard enters the loop, every store of each trip lands in its run as long as the loads its
+address is formed from read what the guard's copies read, since the parameter runs from the start to below the
+bound the header read, and a fixed store lands in its record. those loads read what the guard read as long as no
+store landed in their bytes, and each such byte is in a field's or held load's record, or in no store's reach, so no
+store did, since its run shares no byte with those records. so by induction over the loop's accesses in order, no
+store ever touches a field or a byte the runs are formed from, and no near access touches a fixed record. the guard
+records that as proofs (`mirl.transform.overlap.prove`, doc/analysis/proofs.md), the stores on one side and the fields
+on the other, then the stores and the held loads, then the fixed stores and their own loads against the near
+accesses, under the block the guard enters the loop through, which rotation and unrolling keep ahead of every block
+they make of the loop. the loads the runs are formed from then read the guard's copies in the loop, and each field
+and held load the loop's first trip runs ahead of any write or other trap is moved to the end of the entering
+block, which runs only where the loop runs a trip.
 
-coverage: the fields' runs read only their roots, which the loop does not define. a field is claimed only where no
-loop around the loop defines its root either, so its run is the same on every trip of the loops around the guard and
-the per-trip test covers every pair of trips (`overlap.prove`). a held load's root changes over the trips of a loop
-around it, so the second proof is recorded only where the stores' runs do not, and is otherwise a test alone. a loop
-with no field is left alone, since its copy would gain nothing.
+coverage: a field's record is the same on every trip of the loops around the guard, so the per-trip test covers every
+pair of trips (`overlap.prove`). a held load's root changes over the trips of a loop around it, so the second proof
+is recorded only where the stores' runs do not, and is otherwise a test alone.
 
 it runs ahead of vectorisation, unrolling and rotation, so each sees the loop it entered, and loop invariant code
-motion and common subexpression elimination follow it over the functions it changed, taking the fields the proof
-holds apart out of the loop. a target whose addresses are not numbers has no test, and the pass does not apply
-there. the guard runs on every entry, where the loop may run no trip, so it breaks constant time and every function
-that requires it is skipped.
+motion and common subexpression elimination follow it over the functions it changed. carrying, after rotation, keeps
+a fixed store's record in a register across the loop where the proofs hold every other access apart from it
+(doc/analysis/carry.md). a target whose addresses are not numbers has no test, and the pass does not apply there. the
+guard runs on every entry, where the loop may run no trip, so it breaks constant time and every function that
+requires it is skipped.

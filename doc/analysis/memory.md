@@ -43,6 +43,12 @@ proof, of a parameter its declaration promises apart, names its sides by its roo
 value formed from the parameter stands on its first side, and one whose base is a value the fresh analysis holds
 apart from the parameter, a slot, a fresh object or a symbol on its second, each place by its own base.
 
+What the call holds of a place's bytes (`owned`) is the one question a pass asks before it tests a place apart from
+a loop's other accesses or writes it where the loop may not have: whether the call holds it apart from every other
+access, and whether it holds it readable and writable throughout. field load versioning skips the test of a place
+held apart (doc/analysis/fields.md), and carrying stores a place held writable on every exit rather than only where
+its value changed (doc/analysis/carry.md). no fact of the language states either yet, so the answer is nothing held.
+
 A slot whose address never escapes (`mirl.pass.analysis.slots`) is reached by
 nothing but the accesses whose address is formed from it, so an access that
 touches memory through no address, as a call, touches every byte but those
