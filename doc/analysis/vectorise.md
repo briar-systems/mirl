@@ -126,7 +126,7 @@ above, every element a vector reads was written, if at all, by an earlier vector
 Every other header parameter of a lanewise loop must be an accumulator: the latch reads it once, in a lanewise
 operation combining it with one other value, whose result only the branch back reads, and the operation regroups
 exactly (integer sum, product, and, or, exclusive or) or is a float sum or product in a build that permits float
-reassociation (`mirl.pass.relaxation`). without that permission a float sum keeps its order and the loop is left
+reassociation (`mirl.ir.relaxation`). without that permission a float sum keeps its order and the loop is left
 alone. or the branch back passes a select, by a comparison of the latch, between the parameter and its integer sum,
 or or exclusive or with one other value, read by nothing else: the trip combines `select(c, v, 0)`, zero being the
 operation's identity, which the vector loop forms as `and(v, m)` of the comparison's mask sign extended to v's lanes,
