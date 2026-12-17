@@ -56,10 +56,38 @@ needs up to date first, then hands the row the entries since its revision:
   that far back, and the analysis is dropped with every one that needs it and
   computed again
 
-so a stale read is impossible by construction: every read goes through `get`,
-and `get` never answers for a revision other than the body's. a pointer a pass
-held from an earlier `get` stays valid only while the analysis is updated in
-place. a pass that edits reads the analysis again before it trusts it.
+so `get` never answers for a revision other than the body's.
+
+## views
+
+what `get` hands out is a view tied to the revision it was read at. every
+analysis record carries a stamp (`mirl.ir.stamp`): the function, named by its
+index so a module that grows cannot leave it dangling, and the revision the
+record answers for. the cache sets the stamp when it computes or updates the
+record, and every accessor of the record checks it (`stamp.vouch`). so a pass
+that edits and then reads through a record it got before the edit, or through
+a slice it took from one, traps in a debug build, and a stale read cannot pass
+unseen. a release build checks nothing. a pass that edits reads the analysis
+again from the cache, or pins it.
+
+## pins
+
+some passes decide a run of edits over the analyses as they stood when the run
+began: a round of rotation over the loops found at its start, a walk of the
+dominator tree that merges as it goes. reading those live would compute them
+again on every edit and change what the pass decides. such a read is declared:
+`cache.pin(c, f, rows)` brings the rows and the rows they need up to date and
+holds them, and until `cache.unpin` restores what was pinned before, `get`
+hands out the held records as they stood, unchecked by the stamp. the rules:
+
+- a pin names the rows it holds. a row it does not name is read live, and one
+  that would be brought up to date over a pinned row the body moved past
+  traps, since it would be built over a snapshot
+- pins nest, each restoring the set it was given, and hold one function
+- `unpin` leaves the held records stamped at the revision they were pinned at,
+  so a read through them after the unpin traps until the row is read again
+- the pass states in a comment why the snapshot is what it decides over. the
+  cache cannot check that, only that every read outside a pin is live
 
 the driver settles each function a pass changed (`cache.settle`): analyses of
 rows with no `update` that the body moved past are dropped there, the rest
@@ -74,8 +102,8 @@ analyses of the functions whose callees' effects changed.
 | row | dirty part | update |
 |---|---|---|
 | graph | sources of `linked`, `unlinked`, `erased`, and blocks made | successor lists of dirty blocks read from the body, every other block's taken from the graph, the graph rebuilt in place over them, no walk of the body |
-| dominance | targets of `linked`, `unlinked`, blocks made | a full depth first walk for the exact reverse postorder, the dominators iterated only over the blocks the changed edges reach, tree and frontiers regrouped in place (`dominance.update`) |
-| loops | any change of edges or blocks | found again in place over the graph and dominance brought up to date, since their order follows the walk |
+| dominance | ends of `linked` and `unlinked` the entry reached, blocks made | the subtree under the nearest common dominator of the changed edges, widened while an edge out of it adds or takes away a path to a block outside, walked again and its dominators found over that walk alone. the tree is relabelled inside the subtree's interval where it fits, so `dominates` stays a compare of two labels (`dominance.update`) |
+| loops | any change of edges or blocks | stand while the dominator tree is unchanged, found again in place over the storage they hold otherwise, since their order follows the walk |
 | addresses | blocks of `contents`, carried along `moved` | stands unless a dirty block reached a slot when found or reaches one now. a move changes no operand, so it only notes its target may now reach one |
 | slots | blocks of `contents`, sources of `moved`, edges where the function has a slot | stands unless a dirty block reached a slot since the addresses were found |
 | fresh | anything but `moved` and `records` | stands across moves and records, computed again otherwise |
@@ -85,6 +113,15 @@ analyses of the functions whose callees' effects changed.
 
 `whole` and `values` make every row with an `update` compute again, but the
 graph, dominance, loops and structure, which ignore `values`.
+
+the reverse postorder and the ranks over it, the children of each node in
+that order, and the dominance frontiers are made only when a reader asks for
+them (`analysis.ordered_of`, `analysis.frontier_of`), and an update drops them.
+reading one that was not made traps. most edits are read by passes that only
+ask whether one block dominates another, which needs none of them.
+
+every update works in storage the analysis keeps across updates, reset by a
+generation count, so an update allocates only as the function grows.
 
 ## checking
 
