@@ -1,0 +1,240 @@
+# address sinking: a constant step of an address that a load or store in another block reads is formed again in that
+# block, so selection names it in the access's memory operand
+#
+# selection covers the instructions of one block at a time (`mirl.machine.select.engine`), so a `ptr.add` of a
+# constant becomes part of an access's memory operand only where it stands in the access's block. common
+# subexpression elimination and loop invariant code motion merge and move such steps across blocks, as they should
+# for what costs an instruction, and a step of one block that an access of another reads is then formed in a register
+# and held from its block to the access: across a call, in a register the callee saves, which pushes another value
+# into the frame. the step costs nothing where the access names it, so this pass makes a copy of it ahead of the first
+# access of each other block that reads it, and those accesses read the copy. the step's own block keeps it for its
+# own reads, and a step nothing reads after is erased.
+#
+# an access is one whose address operand is the step's result and no other operand is, and whose address the family
+# names in the access's memory operand as a displacement of the step's constant from a register (`mirl.target.folding`),
+# asked of the family's own description of its addresses, so a constant no displacement holds keeps the register. the
+# base the step reads dominates the step, which dominates the access, so the copy reads a value every path to it
+# defined. a step from a slot's address is left alone: the allocator makes a frame address again at each read
+# (`mirl.machine.alloc.remade`) and the frame walk follows it (`mirl.machine.addressed`).
+#
+# it runs after the family's last common subexpression elimination, which would merge the copies back, and adds no
+# block, edge or frame access. it changes which registers the code holds, so every function that requires constant
+# time is skipped.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.build.builder;
+use mirl.build.builder.Builder;
+use mirl.build.failure;
+use mirl.ir.body;
+use mirl.ir.contents;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Request;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.value.Def;
+use mirl.pass.analysis;
+use mirl.pass.record.Context;
+use mirl.pass.record.Frames;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.target.basis;
+use mirl.target.basis.Basis;
+use mirl.target.folding.Folds;
+use mirl.target.folding.Reach;
+use mirl.target.layout;
+use mirl.target.layout.Layout;
+use mirl.target.steps;
+use TargetError: mirl.target.record.Error;
+
+# the pass: it copies steps into the blocks of their accesses and erases the ones left unread, never an edge
+pub val SINK: Pass = Pass{name: "sink", kind: Kind.optimise{}, scope: Scope.function{visit}, preserves: analysis.FLOW, time: Time.breaks{}, applies: physical, counts: "addresses formed at their accesses", frames: Frames.kept{}};
+
+# whether a target addresses memory physically, so an address is a number a step adds to
+fun physical(g: *Ground) bool {
+    ret sel g.t.caps.addressing.physical;
+}
+
+# a step and the copy of it the block being walked reads
+# ---
+# step: the step
+# copy: the copy's result
+rec Copy {
+    step: Instruction;
+    copy: Value;
+}
+
+# one visit
+# ---
+# c:      the run's context
+# u:      the visited unit
+# b:      its body
+# l:      the target's layout under the function's selection
+# folds:  the family's answer of which addresses an access names
+# basis:  the selection it is asked under
+# copies: the copies made in the block being walked
+# steps:  every step an access stopped reading, erased once the walk ends if nothing reads it
+rec Work {
+    c:      *Context;
+    u:      *Unit;
+    b:      *Body;
+    l:      Layout;
+    folds:  Folds;
+    basis:  *Basis;
+    copies: vector.Vector[Copy];
+    steps:  vector.Vector[Instruction];
+}
+
+# the width in bits of address `v`, none where it is no pointer the layout states the width of
+fun address_bits(w: *Work, v: Value) opt[u32] {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?w.c.m.types, w.b.values.data[v].type);
+    if (sel res_shape.err)           { ret opt[u32].none{}; }
+    if (!(sel res_shape.ok.pointer)) { ret opt[u32].none{}; }
+    val res_bits: res[opt[u32], TargetError] = layout.address_bits(?w.l, res_shape.ok.pointer.space);
+    if (sel res_bits.err)      { ret opt[u32].none{}; }
+    if (sel res_bits.ok.none)  { ret opt[u32].none{}; }
+    if (res_bits.ok.some > 64) { ret opt[u32].none{}; }
+    ret res_bits.ok;
+}
+
+# the step access `i` of block `k` reads its address through that the pass copies into `k`: a `ptr.add` of a
+# constant of another block, from no slot's address, that the access reads at its address alone and names in its
+# memory operand. none for any other
+fun sunk(w: *Work, k: Block, i: Instruction) opt[Instruction] {
+    val d: *InstructionData = ?w.b.instructions.data[i];
+    if (d.opcode != table.LOAD && d.opcode != table.STORE) { ret opt[Instruction].none{}; }
+    if (d.operands.len == 0)                               { ret opt[Instruction].none{}; }
+    val at:       Value            = d.operands.data[0];
+    val opt_step: opt[Instruction] = steps.former(w.b, at);
+    if (sel opt_step.none) { ret opt_step; }
+    val s: *InstructionData = ?w.b.instructions.data[opt_step.some];
+    if (s.opcode != table.PTR_ADD)  { ret opt[Instruction].none{}; }
+    if (!(sel s.place.placed))      { ret opt[Instruction].none{}; }
+    if (s.place.placed == k)        { ret opt[Instruction].none{}; }
+    var o: usize = 1;
+    for (o < d.operands.len) {
+        if (d.operands.data[o] == at) { ret opt[Instruction].none{}; }
+        o = o + 1;
+    }
+    val root: Def = w.b.values.data[steps.root_of(w.b, at)].def;
+    if (sel root.result && w.b.instructions.data[root.result.instruction].opcode == table.ALLOCA) { ret opt[Instruction].none{}; }
+    val opt_by: opt[i64] = steps.moved_by(w.c.m, ?w.l, w.b, opt_step.some);
+    if (sel opt_by.none) { ret opt[Instruction].none{}; }
+    val opt_bits: opt[u32] = address_bits(w, at);
+    if (sel opt_bits.none) { ret opt[Instruction].none{}; }
+    val reach: Reach = Reach{disp: opt_by.some, index: false, scale: 0, store: d.opcode == table.STORE, bits: opt_bits.some};
+    if (!w.folds(w.basis, reach)) { ret opt[Instruction].none{}; }
+    ret opt_step;
+}
+
+# the copy of step `step` the block being walked reads, made ahead of access `i` where the block has none yet
+fun copy_of(w: *Work, bld: *Builder, step: Instruction, i: Instruction) res[Value, refusal.Error] {
+    var n: usize = 0;
+    for (n < w.copies.len) {
+        if (w.copies.data[n].step == step) { ret res[Value, refusal.Error].ok{w.copies.data[n].copy}; }
+        n = n + 1;
+    }
+    val s:   *InstructionData = ?w.b.instructions.data[step];
+    var ops: [2]Value         = [2]Value{s.operands.data[0], s.operands.data[1]};
+    builder.derive(bld, step);
+    builder.flags(bld, s.metadata.flags);
+    builder.before(bld, i);
+    val made:      Value              = builder.value(bld, Request{opcode: table.PTR_ADD, operands: Slice[Value]{data: ?ops[0], size: 2}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: nil, size: 0}});
+    val err_built: err[failure.Error] = builder.done(bld);
+    if (sel err_built.err) { ret res[Value, refusal.Error].err{refusal.Error.build{err_built.err}}; }
+    val res_copy: res[usize, allocator.Error] = vector.push[Copy](?w.copies, Copy{step: step, copy: made});
+    if (sel res_copy.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_copy.err}}; }
+    var seen: bool = false;
+    n = 0;
+    for (n < w.steps.len) {
+        if (w.steps.data[n] == step) { seen = true; }
+        n = n + 1;
+    }
+    if (!seen) {
+        val res_step: res[usize, allocator.Error] = vector.push[Instruction](?w.steps, step);
+        if (sel res_step.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_step.err}}; }
+    }
+    ret res[Value, refusal.Error].ok{made};
+}
+
+# form each step of one function again in the blocks of the accesses that read it
+# ---
+# u:   the unit, one function
+# ret: whether it changed the function, or why it was refused
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val b: *Body = res_body.ok;
+    if (!contents.has_opcode(?b.contents, table.PTR_ADD)) { ret res[bool, refusal.Error].ok{false}; }
+    val opt_folds: opt[Folds]  = c.folds;
+    val opt_basis: opt[*Basis] = c.basis;
+    if (sel opt_folds.none) { ret res[bool, refusal.Error].ok{false}; }
+    if (sel opt_basis.none) { ret res[bool, refusal.Error].ok{false}; }
+    var w: Work = Work{c: c, u: u, b: b, l: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), folds: opt_folds.some, basis: opt_basis.some, copies: vector.init[Copy](c.m.a), steps: vector.init[Instruction](c.m.a)};
+    fin {
+        vector.dnit[Copy](?w.copies);
+        vector.dnit[Instruction](?w.steps);
+    }
+
+    var bld: Builder = builder.make(c.m);
+    builder.enter(?bld, u.f);
+    var count: u64   = 0;
+    var k:     usize = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            vector.truncate[Copy](?w.copies, 0);
+            var i: Instruction = b.blocks.data[k].first;
+            for (i != NO_INSTRUCTION) {
+                val opt_step: opt[Instruction] = sunk(?w, k::Block, i);
+                if (sel opt_step.some) {
+                    val old:      Value                   = b.instructions.data[opt_step.some].results.data[0];
+                    val res_copy: res[Value, refusal.Error] = copy_of(?w, ?bld, opt_step.some, i);
+                    if (sel res_copy.err) { ret res[bool, refusal.Error].err{res_copy.err}; }
+                    val err_read: err[refusal.Error] = refusal.edit(body.substitute(c.m, u.f, i, old, res_copy.ok));
+                    if (sel err_read.err) { ret res[bool, refusal.Error].err{err_read.err}; }
+                    count = count + 1;
+                }
+                i = b.instructions.data[i].next;
+            }
+        }
+        k = k + 1;
+    }
+
+    var n: usize = 0;
+    for (n < w.steps.len) {
+        val step: Instruction = w.steps.data[n];
+        if (b.values.data[b.instructions.data[step].results.data[0]].uses.len == 0) {
+            val err_erased: err[refusal.Error] = refusal.edit(body.erase(c.m, u.f, step));
+            if (sel err_erased.err) { ret res[bool, refusal.Error].err{err_erased.err}; }
+        }
+        n = n + 1;
+    }
+
+    did(c, u.f, count);
+    ret res[bool, refusal.Error].ok{count != 0};
+}
