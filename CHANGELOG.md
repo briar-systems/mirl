@@ -9,6 +9,18 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-17
+
+### Added
+
+- A target's hold row can state `zeroing`, the width of a write that zeroes every bit above it. x86 states 32, so an integer of 32 bits or fewer is copied with `mov r32, r32` and loses the REX.W byte. mach's compiler is 15.4 KB smaller (#1404).
+
+### Changed
+
+- A large copy or fill calls one shared routine per program, `__mirl_shared_copy64` or `__mirl_shared_fill64`, instead of expanding a loop or a string instruction at every site. Short copies and fills, and those in constant-time functions, stay in place. The routine moves four vectors a pass, paired on aarch64. On x86 it uses `rep movsb` from 1 KiB and `rep stosb` from 2 KiB, except where the destination sits within 64 bytes above the source modulo 4096. mach's compiler is 2.45% larger than with string instructions at every site, and compiling mirl takes 6.4% fewer cycles (#751).
+- A loop keeps a local aggregate's fields in registers when its address goes only to calls that neither keep nor return it. It stores them before such a call and reloads them after. A pointer that's only compared no longer counts as escaping, and a call to an unseen callee leaks only the pointers passed to it. LangArena Graph::DFS runs 14% fewer instructions (#1337).
+- Allocation reads what each value is rebuilt from once per allocation, not twice. Compiling mach runs 0.31% fewer instructions, with every object byte-identical (#1054).
+
 ## [0.31.1] - 2026-12-17
 
 ### Fixed
