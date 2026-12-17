@@ -26,8 +26,10 @@ use mirl.machine.alloc.live.Use;
 use mirl.machine.alloc.remade;
 use mirl.machine.alloc.scan.model.CLASH;
 use mirl.machine.alloc.scan.model.Error;
+use mirl.machine.alloc.scan.model.Formed;
 use mirl.machine.alloc.scan.model.Half;
 use mirl.machine.alloc.scan.model.NONE;
+use mirl.machine.alloc.scan.model.Option;
 use mirl.machine.alloc.scan.model.Scan;
 use mirl.machine.alloc.scan.model.Stuck;
 use mirl.machine.alloc.scan.model.Trial;
@@ -42,8 +44,13 @@ use mirl.machine.class.Class;
 use costs: mirl.machine.cost;
 use mirl.machine.function;
 use mirl.machine.instruction;
+use mirl.machine.instruction.Opcode;
 use mirl.machine.operand;
+use mirl.machine.operand.Instruction;
 use mirl.machine.operand.Operand;
+use mirl.machine.operand.Register;
+use mirl.machine.pseudo;
+use mirl.machine.tie;
 
 # the root of the tie union holding virtual register `v`, halving the path on the way
 fun find(s: *Scan, v: u32) u32 {
@@ -91,25 +98,120 @@ fun untie(s: *Scan, u: Use) err[Error] {
     ret own(s, Half{instruction: u.instruction, operand: u.operand, write: write});
 }
 
-# join the halves of every tie that never meet in one tie union, and give a half of each that does a value of its own
+# whether virtual register `d` is written once, at instruction `i`, by a copy of none of its writes, no use of it
+# pinned, and read by a copy or a parallel copy, which names where it is wanted
+fun wanted_once(s: *Scan, d: u32, i: Instruction) bool {
+    val us:     Slice[Use] = live.uses(s.l, d);
+    var copied: bool       = false;
+    var k:      usize      = 0;
+    for (k < us.size) {
+        val u: Use = us.data[k];
+        if (u.fixed != live.NONE)                 { ret false; }
+        if (u.write && u.instruction != i)        { ret false; }
+        if (!u.write && copies(s, u.instruction)) { copied = true; }
+        k = k + 1;
+    }
+    ret copied;
+}
+
+# whether instruction `i` is a copy or a parallel copy
+fun copies(s: *Scan, i: Instruction) bool {
+    val op: Opcode = function.data(s.f, i).opcode;
+    if (!(sel op.pseudo)) { ret false; }
+    ret op.pseudo == pseudo.COPY || op.pseudo == pseudo.PARALLEL_COPY;
+}
+
+# the virtual register form `f` of choice `c` ties at instruction `i`, where it is a value of one register, never
+# pinned there and never meeting destination `d`, NONE for any other
+fun option_source(s: *Scan, c: *tie.Choice, f: u32, i: Instruction, d: u32) u32 {
+    val given:      Slice[Operand] = function.data(s.f, i).operands;
+    val opt_source: opt[Register]  = tie.source(c, f, given);
+    if (sel opt_source.none) { ret NONE; }
+    val r: Register = opt_source.some;
+    if (!(sel r.virtual)) { ret NONE; }
+    val t: u32 = r.virtual;
+    if (t == d || s.kinds.data[t] == spill.OWN || live.span(s.l, t) > 1) { ret NONE; }
+    val us: Slice[Use] = live.uses(s.l, t);
+    var k:  usize      = 0;
+    for (k < us.size) {
+        if (us.data[k].instruction == i && us.data[k].fixed != live.NONE) { ret NONE; }
+        k = k + 1;
+    }
+    val opt_met: opt[u32] = live.overlap(s.l, d, t);
+    if (sel opt_met.some) { ret NONE; }
+    ret t;
+}
+
+# the tie at use `u`, the write of destination `d` by an instruction whose tie is a choice: where more than one form
+# ties a register that never meets `d` and `d` is wanted where a copy names, the walk chooses among them by the
+# location it gives `d`, so nothing joins them here and each such register is an option of `d`. where one form alone
+# does, that form is taken and its register joined. otherwise the tie stands as it is
+# ---
+# s:   the scan
+# d:   the destination
+# u:   its write
+# ci:  the instruction's choice, by index
+# ret: whether the tie was handled here, or why the round was refused
+fun choose_tie(s: *Scan, d: u32, u: Use, ci: u32) res[bool, Error] {
+    val c:     *tie.Choice = ?s.ties.data[ci];
+    val first: usize       = s.options.len;
+    var f:     u32         = 0;
+    for (f < c.count) {
+        val t: u32   = option_source(s, c, f, u.instruction, d);
+        var o: usize = first;
+        for (o < s.options.len && s.options.data[o].source != t) { o = o + 1; }
+        if (t != NONE && o == s.options.len) {
+            val err_pushed: err[Error] = pushed(vector.push[Option](s.options, Option{dest: d, instruction: u.instruction, choice: ci, form: f, source: t}));
+            if (sel err_pushed.err) { ret res[bool, Error].err{err_pushed.err}; }
+        }
+        f = f + 1;
+    }
+    val found: usize = s.options.len - first;
+    if (found > 1 && live.span(s.l, d) == 1 && wanted_once(s, d, u.instruction)) {
+        s.pending.data[d] = first::u32;
+        ret res[bool, Error].ok{true};
+    }
+    vector.truncate[Option](s.options, first);
+    if (found == 0) { ret res[bool, Error].ok{false}; }
+    val o: Option = s.options.data[first];
+    if (o.form == 0) { ret res[bool, Error].ok{false}; }
+    unite(s, d, o.source);
+    val err_formed: err[Error] = pushed(vector.push[Formed](?s.out.forms, Formed{instruction: u.instruction, choice: ci, form: o.form}));
+    if (sel err_formed.err) { ret res[bool, Error].err{err_formed.err}; }
+    ret res[bool, Error].ok{true};
+}
+
+# join the halves of every tie that never meet in one tie union, and give a half of each that does a value of its own.
+# a tie that is a choice is handled by `choose_tie` first
 # ---
 # s:   the scan, every virtual register its own union
 # ret: ok, or why the round was refused
 pub fun join_ties(s: *Scan) err[Error] {
-    val count: u32 = s.f.virtuals.len::u32;
-    var v:     u32 = 0;
+    val count:       u32                  = s.f.virtuals.len::u32;
+    val err_pending: err[allocator.Error] = slice.fill[u32](s.pending, count::usize, NONE);
+    if (sel err_pending.err) { ret alloc_err(err_pending.err); }
+    vector.clear[Option](s.options);
+    var v: u32 = 0;
     for (v < count) {
         val us: Slice[Use] = live.uses(s.l, v);
         var k:  usize      = 0;
         for (k < us.size) {
             val u: Use = us.data[k];
             if (u.write && u.tied != live.NONE && u.tied != v) {
-                val opt_met: opt[u32] = live.overlap(s.l, v, u.tied);
-                if (sel opt_met.some) {
-                    val err_untie: err[Error] = untie(s, u);
-                    if (sel err_untie.err) { ret err_untie; }
+                var handled: bool = false;
+                if (u.instruction::usize < s.chosen.size && s.chosen.data[u.instruction] != NONE) {
+                    val res_chosen: res[bool, Error] = choose_tie(s, v, u, s.chosen.data[u.instruction]);
+                    if (sel res_chosen.err) { ret err[Error].err{res_chosen.err}; }
+                    handled = res_chosen.ok;
                 }
-                or { unite(s, v, u.tied); }
+                if (!handled) {
+                    val opt_met: opt[u32] = live.overlap(s.l, v, u.tied);
+                    if (sel opt_met.some) {
+                        val err_untie: err[Error] = untie(s, u);
+                        if (sel err_untie.err) { ret err_untie; }
+                    }
+                    or { unite(s, v, u.tied); }
+                }
             }
             k = k + 1;
         }
