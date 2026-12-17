@@ -123,6 +123,18 @@ ask whether one block dominates another, which needs none of them.
 every update works in storage the analysis keeps across updates, reset by a
 generation count, so an update allocates only as the function grows.
 
+loops are found again whole after the dominator tree changes, on purpose. a
+local repair was built and measured (#1105, #1424): the dominance recorded the
+ends of the edges each update followed and the blocks it moved, and the loops
+dropped and found again only those a change could reach, keeping 83% of the
+loops across the 32,275 repairs of a mach build. it gained nothing. compiling
+all 1,584 of mach's modules took 1,631,290,190,412 instructions against
+1,631,018,136,627 without it (+0.017%, within the 9M spread of two runs),
+because recording what the dominance moved cost what the loops saved. mach's
+functions are small, the loops list their bodies in the order of the whole
+graph's walk, which a repair reads anyway, and finding the loops again over
+that walk is cheap beside the bookkeeping a repair needs.
+
 ## checking
 
 a debug build of mirl run with `--verify` checks every update: after a row
