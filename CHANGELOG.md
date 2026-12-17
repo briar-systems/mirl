@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-17
+
+### Fixed
+
+- The analysis cache grows its slots by whole rows. A function's row could be partly allocated, and bringing analyses up to date read past its end. mach built on 0.31.0 crashed compiling itself with 16 threads (#1408).
+
 ## [0.31.0] - 2026-12-17
 
 ### Added
