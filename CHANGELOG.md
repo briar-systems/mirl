@@ -9,6 +9,26 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-17
+
+### Added
+
+- The x86-64 AVX2 and AVX-512 units slide and shuffle across their whole width: a slide is `vperm2i128` and `vpalignr` on AVX2 or `valignd`/`valignq` on AVX-512, and a shuffle of doubleword or quadword lanes is `vpermd`/`vpermq` and `vpblendd` on AVX2 or `vpermt2d`/`vpermt2q` on AVX-512. Lane-crossing AVX2 shuffles run in 1.30G cycles, from 5.66G (#1207).
+- An AVX-512F unit for builds without AVX-512BW, holding 64-byte doubleword, quadword and float vectors in zmm. Each lane row states how much of a unit's register it may fill, so bytes and words reach 256 bits there and extensions from them run at full width (#1207).
+- The riscv V unit slides with `vslidedown`/`vslideup` and shuffles with `vrgather`, at every `zvl`. A rule may name a datum computed from the instruction it covers, placed in read-only data, which the shuffles use for their indices (#1383, #1392).
+
+### Changed
+
+- Selection counts the register a constant takes and the instructions a rival rule leaves to be selected on its own, so a constant read once outside a loop is folded into its use. LangArena Compress::ArithEncode runs 4.2% fewer instructions and Binarytrees::Arena 0.6% (#1368).
+- Of a tied row's same-cost forms, allocation picks the one whose tied operand dies where the result is wanted, so an FMA or a two-operand operation needs no copy before it (#1283).
+- A callee that promises a fresh result is inlined like any other call, and the promise follows its result through the inlined body (#1184).
+- A test after any register or memory form of and, or, xor, add or sub reuses its flags, and so does a test at the start of a block with a single predecessor (#1384, #1388).
+
+### Fixed
+
+- SysV x86-64 passes 256-bit and 512-bit vectors and records wrapping one in ymm and zmm registers where the build has them, as psABI 3.2.3 says. They used to go on the stack in 8-byte pieces, which disagreed with C. Code that passes such a vector across a `#[symbol]`, `ext` or `#[export]` boundary must be rebuilt on both sides (#1207).
+- `inttoptr` of an integer narrower than a pointer zero-extends it. x86-64 carried the register's upper bits into the address, and aarch64 and riscv refused it. `doc/ir.md` states both address conversions (#1381).
+
 ## [0.28.0] - 2026-12-17
 
 mirl takes masc `^0.9.6`.
