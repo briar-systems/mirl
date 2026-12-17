@@ -9,6 +9,23 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-17
+
+### Added
+
+- A function result can state `cases N`. Under mach's own convention on x86-64 System V and AArch64, a two-case tag's case returns in the carry flag, with the payload alone in the result registers. A caller branches or selects on the flag directly, a tag passed straight on from a call compiles to `call` then `jae`, and on x86-64 a caller storing the case writes `setb` to memory. mach's self-build runs 1.38% fewer instructions and its `.text` is 28.5 KB smaller. The win64 own row, RISC-V, wasm and SPIR-V are excluded (#1217).
+
+### Changed
+
+- A value the input stores to a frame slot, including a field of a record slot, is reloaded from that slot where it would be spilled, with no second slot and no second store. Spilling such a value costs only its reloads, so the scan prefers it to a callee-saved register. A stored value now forwards across any edge, and across a join when every incoming edge carries it. mach's release binary is 101 KB smaller (#820).
+- Integers of 32 bits or fewer spill in 4 bytes on x86-64, AArch64 and RISC-V. `doc/machine/alloc.md` states each target's extension rule (#1077).
+- The allocation checker's contents proof is one strict pass. The looser second pass is removed (#1077).
+- `and(ext.u(x), k)` folds to `ext.u(x)` when `k` keeps every bit of `x` (#1217).
+
+### Fixed
+
+- A frame address that in-place accesses use as a slot was also formed on its own at entry, with nothing reading it (#820).
+
 ## [0.33.0] - 2026-12-17
 
 ### Changed
