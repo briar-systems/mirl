@@ -1,6 +1,6 @@
 # Proofs
 
-A proof is the record that two sets of accesses touch no byte in common. It has two sources. A versioning guard tests at run time that two runs of bytes share none, and enters a copy of a loop where they don't, and its proof records what that test established. A declaration's promise that a parameter is apart (`#[param(0, apart)]`, mach's `#[param("n", "apart")]`, mach#5390) states it as the author's word, and its proof records the promise for the call. It is written so the memory analysis (`mirl.pass.analysis.memory`) can answer from it, and every pass that asks `alias`, `conflicts`, `effect_of` or `invariant_load` gains without a change of its own: `forward`, `dse`, `licm`, `cse`, `carry`, `jam` and the vectoriser. This document is the contract between the passes that write proofs, the passes that copy, move or erase accesses, and the analysis that reads them. Where it and the code disagree, one of them is wrong.
+A proof is the record that two sets of accesses touch no byte in common. It has three sources. A versioning guard tests at run time that two runs of bytes share none, and enters a copy of a loop where they don't, and its proof records what that test established. A declaration's promise that a parameter is apart (`#[param(0, apart)]`, mach's `#[param("n", "apart")]`, mach#5390) states it as the author's word, and its proof records the promise for the call. A callee's promise that its result holds a fresh pointer (`#[result(fresh)]`, mach's `#[result("fresh")]`) is read at each call of it, and where the call is expanded its proof records the promise on the value the result became (a held result). It is written so the memory analysis (`mirl.pass.analysis.memory`) can answer from it, and every pass that asks `alias`, `conflicts`, `effect_of` or `invariant_load` gains without a change of its own: `forward`, `dse`, `licm`, `cse`, `carry`, `jam` and the vectoriser. This document is the contract between the passes that write proofs, the passes that copy, move or erase accesses, and the analysis that reads them. Where it and the code disagree, one of them is wrong.
 
 Each clause carries its status. **holds** is true of main since #1169. **with mach#5390** is the contract that issue's change lands.
 
@@ -8,10 +8,11 @@ Each clause carries its status. **holds** is true of main since #1169. **with ma
 
 | part | where | owner | status |
 |---|---|---|---|
-| proof table | `Body.proofs`, one `Proof{entry, root}` per proof, at most `MOST_PROOFS` (32) | the function's body | holds, `root` with mach#5390 |
+| proof table | `Body.proofs`, one `Proof{entry, root}` per proof, at most `MOST_PROOFS` (32), `root` a guard's (`Root.guard`), a promise's parameter (`Root.param`) or a held result (`Root.result`) | the function's body | holds, `root` with mach#5390, the held result with #1184 |
 | tagged sides | `Metadata.proved`, bit `2p` for the first side of proof `p` and `2p + 1` for the second | the access's metadata record | holds |
 | rooted sides | `Proof.root`, the position of the parameter a promise is of: an access through an address formed from it stands on the first side, and one through an address its walk holds apart from it on the second | the memory analysis, from the fresh analysis's walk | with mach#5390 |
-| scope | dominance of `entry` | the memory analysis, which reads the cache's dominance | holds |
+| held result | `Root.result`, a `Held{value, at, depth}`: the value an expanded call's result became and the members, at most `MOST_HELD` (4), down to its fresh pointer | the fresh analysis, which takes the value as a fresh object | with #1184 |
+| scope | dominance of `entry`, and of a held result's value for the values it is apart from | the memory analysis and the fresh analysis, which read the cache's dominance | holds, the held result with #1184 |
 | resolved sides | `Place.proved`, the sides of proofs in scope at the access | the memory analysis, per query | holds |
 
 A proof states one fact: **two accesses on its two sides, each in a block its entry dominates, touch no byte in common.** It has one kind, `apart`. A promise's proof states it of every pair where one of the two writes, since the promise lets two pointers read one byte. No reader draws anything from `no` for two reads: `conflicts` orders no pair that does not write, and `forward`, `dse` and `carry` ask of a write or ask for `must`. The vectoriser's `past` test states a lag, not apartness, and stays private to it, since no other reader needs a lag.
@@ -25,6 +26,14 @@ The memory analysis is the only reader. When it forms the places of an instructi
 The memory analysis needs dominance (the `memory` row of the cache names it), so it drops whenever the graph changes. A proof whose entry is erased, or unreachable, holds nowhere, because nothing dominates through it.
 
 Readers trust every side they see. No reader checks a back edge, a loop or a path. Soundness belongs to the writer.
+
+### A held result
+
+A held result's proof is no pair of sides. It makes its value an origin of the fresh analysis, a fresh object as a promising call's result is, at the promise's members, so the memory analysis holds it apart through `apart_of` and `copy_of` as it holds that result, and no access carries a tag of it. with #1184.
+
+The promise speaks of the result when the call returns, when the callee's own values are gone with its frame. After the expansion they stay in the caller, defined ahead of the held value: the inner allocation's result, an address formed from it, a pointer the callee stored the object's address through. None of them is reached from the held value, and no capture of it stands before them, so the capture rule alone would hold each apart from the object it addresses. So a held result is apart only from values its definition dominates, made after the copy returned, which the capture rule then decides as it does for a call's result, and from the function's entry parameters, made before the call. A caller value defined before the call and not an entry parameter is not apart from it. The extent of the copy is never recorded, since the cleanup after an expansion merges the call's block and the copy's entry, and dominance is what holds through later passes.
+
+A held result's value moves with its uses. Where an edit replaces it by another value (`body.replace`, `body.splice`, `body.supplant`, each through `move_uses`), the proof moves to the value that takes its place, as the splice of a callee with one return moves the tail parameter's uses to the value returned, which may be the inner allocation's result. The promise then speaks of that value from its own definition, earlier than the return. That is sound under the dominance rule: every value its definition dominates is either reached from it or made after it, and a value the callee made before it is not dominated by it. A held result whose value no longer stands (its instruction erased, its block erased) holds nowhere (`body.holds_proof`), and one the rewind takes back is entered at none. A copy of the value within the function (unrolling, versioning) carries no proof, which is sound.
 
 ## The writer's obligations
 
@@ -41,7 +50,8 @@ A pass that guards (jam, the versioning of a loop on its record's fields in `mir
 ### A promise's writers
 
 5. **The promise's row.** `mirl.promise.PROMISE` gives each parameter the declaration promises apart its proof, rooted at the parameter and entered at the entry block, ahead of every other row, and leaves a body that holds the proof already as it is. The verifier refuses a rooted proof entered anywhere else, of a parameter the declaration does not promise apart, or of one another proof is of already, and a tag on a side of one. with mach#5390.
-6. **A promise lasts for one call.** The inliner checks for a path back to the call block, including cycles with multiple entries. When no such path exists and all parameter proofs fit, each gets its own caller proof. Only copied accesses that unambiguously belong to one side receive its tag. No access outside the expansion inherits the promise. If the call can repeat, the proof table is full or the result promises freshness, ordinary inlining keeps the call. Forced inlining can still expand without transferring unrepresentable facts.
+6. **A promise lasts for one call.** The inliner checks for a path back to the call block, including cycles with multiple entries. When no such path exists and all parameter proofs fit, each gets its own caller proof. Only copied accesses that unambiguously belong to one side receive its tag. No access outside the expansion inherits the promise. If the call can repeat or the proof table is full, ordinary inlining keeps the call. Forced inlining can still expand without transferring unrepresentable facts.
+7. **A held result.** The inliner adds a held result's proof on the expanded call's result, the tail block's parameter, where the callee promises its result fresh and the table has room and the promise's path fits a proof (`inline.held`), and carries each of the callee's own held results onto the copy of its value (`inline.held_copies`). A callee whose result holds a fresh pointer is never handed over to the call's store (`handed_over`), which would leave the pointer in the destination's bytes and no value to hold the proof: the result stays a value and the caller's store copies it, as the call it replaces did. A table with no room, or a path too deep, leaves the expansion with no proof, which is sound. Every call of a promising callee is a candidate for expansion like any other. with #1184.
 
 ## A promise's check
 
@@ -63,13 +73,13 @@ A build that asks for run-time checks (`Ground.checks`, mach's debug profile) ru
 
 ## The verifier
 
-A side must sit on an instruction whose row states a memory access, and must name a proof the body holds that is no promise's (`verify.secret.misproved`). A rooted proof is entered at the entry block and is of a parameter the declaration promises apart, one proof to a parameter (`verify.secret.misentered`). holds, the rooted rules with mach#5390.
+A side must sit on an instruction whose row states a memory access, and must name a proof the body holds that is no promise's (`verify.secret.misproved`). A rooted proof is entered at the entry block and is of a parameter the declaration promises apart, one proof to a parameter (`verify.secret.misentered`). A held result's is entered at the entry block, names a value the body holds, goes down at most `MOST_HELD` members, and is no access's side. holds, the rooted rules with mach#5390.
 
 ## Text form
 
 Proofs print in the IR text, so tests can state them. holds.
 
-- `#[proofs(fast, _, param(0), carried(), ...)]` on a function names each proof in the table's order: a guard's by its entry block, `_` for a proof that holds nowhere, its entry erased or taken back, `param(k)` for the proof of the promise of parameter `k`, and `carried()` for a promise an expansion carried, entered at the entry block. The list is read once the body's blocks are made, since it names blocks the body defines after it.
+- `#[proofs(fast, _, param(0), carried(), held(v, 1, 1), ...)]` on a function names each proof in the table's order: a guard's by its entry block, `_` for a proof that holds nowhere, its entry erased or taken back or its held value gone, `param(k)` for the proof of the promise of parameter `k`, `carried()` for a promise an expansion carried, entered at the entry block, and `held(v, m...)` for a held result, its value and the members down to its pointer. The list is read once the body's blocks are made, since it names blocks the body defines after it.
 - `#[param(0, apart)]` on a function is the declaration's promise, which the proof of `param(0)` stands for. `#[param(0, mut, 8)]` and `#[param(0, ref, 8)]` promise apart and more, so each has the proof too (ir.md 6.8).
 - `#[sides(a0, b2)]` on an access lists its sides: `a` for a proof's first side and `b` for its second, then the proof's place in the table.
 - The verifier refuses a proof entered at a block the body does not hold, a side of a proof the table does not hold or of a promise's, and a promise's proof its declaration does not make. The text comparison reads both, so a round trip through `mirl fmt` keeps them.
