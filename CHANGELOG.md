@@ -9,6 +9,25 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-17
+
+mirl takes masc `^0.9.7`.
+
+### Added
+
+- AVX-512BW masks live in the k registers as values: compares write k, `select` blends by it, and mask logic is `kand`/`kor`/`kxor`/`knot`. A unit now states where its masks live (its own registers or a separate file) and how many bits each lane takes, which fits AVX-512, SVE predicates and RVV's v0. A mask crossing a call is an integer in a general register, as the psABI types `__mmask8` to `__mmask64` are (#1207).
+- Two IR opcodes, `load.masked` and `store.masked`, access only the lanes their mask selects, so an inactive lane never faults. AVX-512 selects the evex masked moves and every other target expands them lane by lane (#1207).
+- On AVX-512 builds the allocator offers xmm16 to xmm31 and ymm16 to ymm31 to any row whose evex twin the build supports, and the row is written as the twin where a register lands past 15 (#1207).
+- f16 lanes under AVX-512FP16: scalar and vector arithmetic, fused multiply-add, compares, conversions and min and max on binary16 held natively (#1207).
+
+### Changed
+
+- The register scan asks a candidate location's constraints only where the answer can change the choice. Allocating mach's `macho/dump` with inlining costs 13% less, and every allocation decision is unchanged (#1054).
+
+### Fixed
+
+- Windows x64 returns a 256-bit or 512-bit vector in ymm0 or zmm0 where the build has the register, as MSVC and clang do. It went through a hidden pointer before (#1207).
+
 ## [0.29.0] - 2026-12-17
 
 ### Added
