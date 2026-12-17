@@ -9,9 +9,9 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
-## [0.30.0] - 2026-12-17
+## [0.30.1] - 2026-12-17
 
-mirl takes masc `^0.9.7`.
+0.30.0 was tagged on a commit still versioned 0.29.0 and never published. 0.30.1 is that release. mirl takes masc `^0.9.7`.
 
 ### Added
 
@@ -22,7 +22,7 @@ mirl takes masc `^0.9.7`.
 
 ### Changed
 
-- The register scan asks a candidate location's constraints only where the answer can change the choice. Allocating mach's `macho/dump` with inlining costs 13% less, and every allocation decision is unchanged (#1054).
+- The register scan asks a candidate location's constraints only where the answer can change the choice. Allocating mink's `macho/dump` with inlining costs 13% less, and every allocation decision is unchanged (#1054).
 
 ### Fixed
 
