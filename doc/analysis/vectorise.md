@@ -123,6 +123,16 @@ wrote with what they wrote, and the header is entered at the bound. with the des
 vector reads nothing an earlier element wrote that the loop would not have read, and with it a vector or more
 above, every element a vector reads was written, if at all, by an earlier vector.
 
+Streams a level loads that walk one array alike (`access.alike`: one base address, stride one, the same terms) lie a
+constant number of lanes apart, and those fewer than the level's count apart share most of their elements with the
+highest of them, its lead (`slide.carry`). the lead's vector is loaded once a trip and carried to the next as a
+parameter of the vector loop, entered with the vector at the lane before the first trip's, and a stream `d` lanes
+below the lead takes its vector from the carried and the new one by a slide of `count - d` lanes (form slide). a
+stream is slid only where the target computes the slide direct (no expansion) and its own load is not proven aligned
+to the vector's size, since an aligned load costs less than a slide, and only where every stream of the group is
+apart from every stored one (`Relation.apart`), since a store a trip makes may change what the carried vector holds.
+a level with no loop carries nothing. carrying edits only the body the level emits, so it adds no analysis to keep.
+
 Every other header parameter of a lanewise loop must be an accumulator: the latch reads it once, in a lanewise
 operation combining it with one other value, whose result only the branch back reads, and the operation regroups
 exactly (integer sum, product, and, or, exclusive or) or is a float sum or product in a build that permits float

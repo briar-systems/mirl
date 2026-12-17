@@ -246,6 +246,7 @@ A target states a form it computes packed as a row keyed by the root's opcode an
 | ext.high.u | `ext.u` of a `vshuffle` | the shuffle reads one vector twice and takes its high half in order | the vector |
 | ext.low.s | `ext.s` of a `vshuffle` | the shuffle reads one vector twice and takes its low half in order | the vector |
 | ext.high.s | `ext.s` of a `vshuffle` | the shuffle reads one vector twice and takes its high half in order | the vector |
+| slide | `vshuffle` | the shuffle reads two vectors of its result's lane count and takes, in order, a run of that many lanes starting past the first lane of the first and ending within the second | the two vectors |
 
 
 ## 6. Semantics
