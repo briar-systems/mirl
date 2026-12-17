@@ -51,11 +51,20 @@ its value changed (doc/analysis/carry.md). a place at a constant offset inside t
 promise lets the whole call reach is held apart, as both promise `apart` of the parameter, and inside a `mut`'s it is
 held writable too. nothing else is held.
 
-A slot whose address never escapes (`mirl.pass.analysis.slots`) is reached by
-nothing but the accesses whose address is formed from it, so an access that
-touches memory through no address, as a call, touches every byte but those
-of such a slot. an access whose base no rule follows may still be formed
-from one, and stays a place that may alias any other.
+A slot is private (`Place.private`) where its address never escapes (`mirl.pass.analysis.slots`), or escapes only
+as an argument of calls that each keep it within the call (`kept_by_calls`): a call of a function the unit follows
+whose argument summary (`arguments.Footprint`, found by `mirl.opt.effects` for the body as it stands) lets that
+parameter neither escape the call nor come back in its result. nothing but the accesses whose address is formed from
+a private slot and the calls it is lent to reaches it, and no root value points into it, so a root's place never
+aliases one. an access that touches memory through no address, as a call, touches every byte but those of a private
+slot, and a call lent one names the slot among its places as well (`lend`), so it meets every access of the slot. an
+access whose base no rule follows may still be formed from one, and stays a place that may alias any other.
+
+A place inside a slot, at a constant offset within the slot's bytes, cannot fault wherever it is read (`framed`),
+since the frame holds every slot's storage from entry to return. a place inside a private slot is writable wherever
+its storage is the slot's own (`live_from`): at every point a block reaches where no marker ends the slot, and no
+marker begins it or one that does dominates the block, so a write there changes no byte any access reads but the
+slot's. carrying stores such a place on every exit of a loop it heads (doc/analysis/carry.md).
 
 A marker of where a slot's storage begins or ends (`slot.begin`, `slot.end`) writes its slot through the alloca's
 address at no size it states, so it may alias every access of that slot and none of another allocation's: every

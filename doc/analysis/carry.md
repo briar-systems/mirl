@@ -6,9 +6,18 @@ loop as the value it holds, carried around the back edge, instead of loaded on e
 a place is one sized scalar (an integer, a float, a pointer or a vector) at an address the loop does not define, so
 every trip reaches the same bytes, or at an address that moves by the same bytes on every trip (below). its accesses in the loop are the plain loads and stores (not volatile, kept or
 ordered) whose place is exactly that one (`memory.Alias.must`), all of one type and one secrecy, at least one of them
-a store. every other instruction of the loop that writes or orders an access must touch none of its bytes: one that
-may, a call, a fence, a store of another place that overlaps it, a slot marker of its slot, keeps it in memory. a
-place no store of the loop writes is invariant, which loop invariant code motion takes (`mirl.opt.licm`).
+a store or a call it is lent to (below). every other instruction of the loop that writes or orders an access must
+touch none of its bytes: one that may, a call, a fence, a store of another place that overlaps it, a slot marker of
+its slot, keeps it in memory. a place nothing of the loop writes is invariant, which loop invariant code motion takes
+(`mirl.opt.licm`).
+
+a place that does not move and lies in a private slot (`memory.Place.private`) is lent to each call of the loop that
+reaches it, one neither ordered nor kept: the slot's address escapes only to calls that keep it within the call, so
+such a call reaches the place only as the slot it names among its places. the call stands among the place's accesses
+in program order. memory must hold what the place holds ahead of it, for the callee to read, and where the call may
+write, the place holds after it what a load of it made right after the call reads, at the address of a load of it,
+which the loop does not define. a place a lent call may write and no store of the loop writes is carried as well, as
+loop invariant code motion cannot take it.
 
 the stores stay where they are unless they leave the loop (below), so memory holds what it held at every point, on
 every path out of the loop and at every read the place does not own. the value the place holds
@@ -24,7 +33,8 @@ the header's parameter is entered from outside the loop with a load of the place
 where the loop's own access would not have first: a load of the place stands in the header before any other
 instruction that traps or writes, plain reads whose one trap is a fault aside, as loop invariant code motion asks of a
 load it moves (`mirl.opt.instance.past`), the loads of other places
-carried before it in the same order passed over, or the place lies inside a global (`memory.contained`). a place
+carried before it in the same order passed over, or the place lies inside a global (`memory.contained`) or a slot
+(`memory.framed`). a place
 whose first access in the header is a store needs no load, since every trip stores it before reading it.
 
 a moving place is at an address the loop defines that is a stepping parameter of its header
@@ -54,11 +64,16 @@ alone. that needs a load of it on entry to the header, as above, and no instruct
 may read or write a byte of it, which a call, a fence or an access a proof does not hold apart all may. the place's
 value at the source of each exit edge is then what memory would hold there, and the edge enters a block of its own
 that stores it and goes on to the edge's target. where the call holds the place writable throughout
-(`memory.owned`), that store is made on every exit. otherwise a loop that never stored the place must not write it,
+(`memory.owned`), or it lies in a private slot whose storage is its own wherever the header reaches
+(`memory.live_from`), that store is made on every exit. otherwise a loop that never stored the place must not write it,
 which a conditional store the loop skipped on every trip would not have, so the store is made only where its bits
 differ from those the entry load read, a float compared as the integer of its width, and the place must be a public
 integer or float. a place that ends a trip holding its entry bits holds what memory held, whether or not the loop
-stored it, so skipping that store changes nothing a later read sees. the stores in the loop then go. whether a
+stored it, so skipping that store changes nothing a later read sees. the stores in the loop then go, and each call
+the place is lent to is preceded by a store of what the place holds there, so the callee reads what the program
+stored. that store and the call's own writes leave memory holding bits the entry load never read, so the test of
+those bits cannot tell a place the loop left alone, and a place lent to a call leaves its stores only where it is
+held writable. whether a
 place's stores may leave is settled before any is carried: the header rule above passes a store that leaves, as it
 no longer stands in the loop, and a place that loses its way out puts the others' rule back to the stores standing,
 until none changes.

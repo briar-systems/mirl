@@ -70,6 +70,7 @@ use mirl.target.layout;
 use mirl.target.layout.Layout;
 use TargetError: mirl.target.record.Error;
 use mirl.target.record.Target;
+use address_steps: mirl.target.steps;
 
 # the allocation an address is built from
 # ---
@@ -123,8 +124,9 @@ pub rec Offset {
 #          value ranges bound the offset's value at the access, or none
 # sized:   the access states how many bytes it covers
 # size:    that many bytes
-# private: the base is a slot whose address never escapes, which an access
-#          through no address never reaches
+# private: the base is a slot whose address never escapes, or escapes only to
+#          calls that keep it within the call (`kept_by_calls`), which an access
+#          through no address never reaches but such a call, which names it
 # memory:  the memory the address's space reaches, as the target states it,
 #          none where the address is no pointer the target holds a space of
 # apart:   for a base of a root value, the fresh objects it never points into, by their bits
@@ -225,7 +227,8 @@ fun targeted(ins: *InstructionData, into: Effect) res[Effect, refusal.Error] {
 # ---
 # reads:    it may read
 # writes:   it may write
-# anywhere: it may touch any byte, since it goes through no address
+# anywhere: it may touch any byte but those of a private slot (`Place.private`), since it goes through no address. a
+#           call that reaches anywhere and is lent a private slot lists the slot among its places too
 # ordered:  it is ordered against every other access
 # kept:     its write is a fixed fact, read from the instruction's kept flag
 # places:   where it reads or writes, one for each address operand it has,
@@ -676,7 +679,7 @@ fun reach(w: *Walk, address: Value) Place {
         if (ins.opcode == opcode_table.ALLOCA) {
             if (sel vd.def.result) {
                 p.base    = Base.slot{vd.def.result.instruction};
-                p.private = !slots.escaped(w.mem.addresses, vd.def.result.instruction);
+                p.private = !slots.escaped(w.mem.addresses, vd.def.result.instruction) || kept_by_calls(w, vd.def.result.instruction);
             }
             ret p;
         }
@@ -700,6 +703,32 @@ fun reach(w: *Walk, address: Value) Place {
         hops = hops + 1;
     }
     ret p;
+}
+
+# whether every call the address of the slot of alloca `slot` escapes to keeps it within the call, so nothing but the
+# accesses formed from it and those calls ever reaches it: its address escapes only as an argument of calls
+# (`slots.lent`), each of a function the unit follows whose summary (`arguments.Footprint`) lets no parameter it is
+# given as escape the call or come back in its result
+fun kept_by_calls(w: *Walk, slot: Instruction) bool {
+    if (!slots.lent(w.mem.addresses, slot)) { ret false; }
+    val given: Slice[slots.Loan] = slots.loans(w.mem.addresses, slot);
+    var n:     usize             = 0;
+    for (n < given.size) {
+        val ins:        *InstructionData = ?w.body.instructions.data[given.data[n].call];
+        val opt_callee: opt[Function]    = read.callee(w.mem.m, w.body, ins);
+        if (sel opt_callee.none) { ret false; }
+        val facts: opt[Footprint] = arguments.lookup(w.mem.m, w.mem.facts, opt_callee.some, ins);
+        if (sel facts.none) { ret false; }
+        val held: u64   = facts.some.escapes | facts.some.returns;
+        var k:    usize = 1;
+        for (k < ins.operands.len) {
+            val opt_slot: opt[Instruction] = slots.slot_of(w.body, ins.operands.data[k]);
+            if (sel opt_slot.some && opt_slot.some == slot && (held & arguments.bit(k - 1)) != 0) { ret false; }
+            k = k + 1;
+        }
+        n = n + 1;
+    }
+    ret true;
 }
 
 # the base of a place the walk stops at root value `v`: the fresh object `v` is the pointer to, or else `v` itself,
@@ -895,8 +924,8 @@ pub fun alias(a: Place, b: Place) Alias {
     if (!known(a.base) || !known(b.base))          { ret Alias.may{}; }
     if (!same_base(a.base, b.base)) {
         if (sel a.base.value && sel b.base.value) { ret Alias.may{}; }
-        if (sel a.base.value)                     { ret beside(a, b.base); }
-        if (sel b.base.value)                     { ret beside(b, a.base); }
+        if (sel a.base.value)                     { ret beside(a, b); }
+        if (sel b.base.value)                     { ret beside(b, a); }
         ret Alias.no{};
     }
     val al: Alias = matched(a, b);
@@ -904,10 +933,13 @@ pub fun alias(a: Place, b: Place) Alias {
     ret al;
 }
 
-# whether a place of a root value may touch a byte of another base: never one of a fresh object the root is apart
-# from, and any other, since a pointer may point into a global, an escaped slot or a fresh object it was let out to
-fun beside(root: Place, other: Base) Alias {
-    if (sel other.fresh && (root.apart & (1u64 << other.fresh.bit::u64)) != 0) { ret Alias.no{}; }
+# whether a place of a root value may touch a byte of another place of another base: never one of a fresh object the
+# root is apart from, nor one of a slot no value but those formed from its address points into (`Place.private`), and
+# any other, since a pointer may point into a global, an escaped slot or a fresh object it was let out to
+fun beside(root: Place, other: Place) Alias {
+    val b: Base = other.base;
+    if (sel b.fresh && (root.apart & (1u64 << b.fresh.bit::u64)) != 0) { ret Alias.no{}; }
+    if (sel b.slot && other.private)                                   { ret Alias.no{}; }
     ret Alias.may{};
 }
 
@@ -1205,6 +1237,52 @@ fun faultless(mem: *Memory, b: Base, from: i128, to: i128) bool {
     ret to <= res_size.ok::i128;
 }
 
+# whether every byte of a place, at a constant offset from its base, lies inside a slot of the function, whose storage
+# the frame holds from entry to return, so a read of it cannot fault wherever it runs
+pub fun framed(mem: *Memory, p: Place) bool {
+    if (!(sel p.base.slot))                                { ret false; }
+    if (!p.sized || p.offset.has || p.offset.constant < 0) { ret false; }
+    val b:        *Body    = ?mem.m.functions.data[mem.f].body;
+    val opt_size: opt[u64] = slots.slot_size(?mem.layout, b, p.base.slot);
+    if (sel opt_size.none) { ret false; }
+    ret p.offset.constant::i128 + p.size::i128 <= opt_size.some::i128;
+}
+
+# whether a place lies inside a private slot (`framed`, `Place.private`) whose storage is the slot's own at every
+# point block `at` reaches: no marker ends it, and none begins it or one that begins it dominates `at`. a write of the
+# place there changes no byte another access reads but the slot's own
+pub fun live_from(mem: *Memory, p: Place, at: Block) res[bool, refusal.Error] {
+    if (!(sel p.base.slot))            { ret res[bool, refusal.Error].ok{false}; }
+    if (!p.private || !framed(mem, p)) { ret res[bool, refusal.Error].ok{false}; }
+    val b:    *Body                = ?mem.m.functions.data[mem.f].body;
+    var work: vector.Vector[Value] = vector.init[Value](mem.m.a);
+    fin { vector.dnit[Value](?work); }
+    val res_first: res[usize, allocator.Error] = vector.push[Value](?work, b.instructions.data[p.base.slot].results.data[0]);
+    if (sel res_first.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_first.err}}; }
+    var begun:     bool = false;
+    var dominated: bool = false;
+    for (work.len != 0) {
+        val v: Value = work.data[work.len - 1];
+        vector.truncate[Value](?work, work.len - 1);
+        val readers: *ValueData = ?b.values.data[v];
+        var n:       usize      = 0;
+        for (n < readers.uses.len) {
+            val d: *InstructionData = ?b.instructions.data[readers.uses.data[n].instruction];
+            if (d.opcode == opcode_table.SLOT_END) { ret res[bool, refusal.Error].ok{false}; }
+            if (d.opcode == opcode_table.SLOT_BEGIN) {
+                begun = true;
+                if (sel d.place.placed && dominance.dominates(mem.d, d.place.placed, at)) { dominated = true; }
+            }
+            or (address_steps.from(d, v) && d.results.len == 1) {
+                val res_pushed: res[usize, allocator.Error] = vector.push[Value](?work, d.results.data[0]);
+                if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+            }
+            n = n + 1;
+        }
+    }
+    ret res[bool, refusal.Error].ok{!begun || dominated};
+}
+
 # the bytes the declaration promises root value `v` lets the whole call reach, where `v` is the entry parameter of a
 # mut or ref promise (`mirl.ir.function.pointee`), none for any other value
 fun pointee(mem: *Memory, v: Value) opt[function.Pointee] {
@@ -1443,6 +1521,34 @@ fun call_places(w: *Walk, ins: *InstructionData, facts: Footprint, effect: Effec
     ret res[Effect, refusal.Error].ok{e};
 }
 
+# a call's effect `e` with a place for each argument that addresses a slot the call is lent (`kept_by_calls`), which
+# reaching anywhere leaves out, as it reaches no byte of a private slot
+fun lend(w: *Walk, ins: *InstructionData, effect: Effect) res[Effect, refusal.Error] {
+    var e: Effect = effect;
+    if (!e.anywhere || e.ordered) { ret res[Effect, refusal.Error].ok{e}; }
+    var k: usize = 1;
+    for (k < ins.operands.len) {
+        val opt_slot: opt[Instruction] = slots.slot_of(w.body, ins.operands.data[k]);
+        if (sel opt_slot.some) {
+            var place: Place = reach(w, ins.operands.data[k]);
+            if (w.failed) {
+                vector.dnit[Place](?e.places);
+                ret res[Effect, refusal.Error].err{w.why};
+            }
+            if (place.private) {
+                place.proved = rooted_sides(w, place.base);
+                val pushed: res[usize, allocator.Error] = vector.push[Place](?e.places, place);
+                if (sel pushed.err) {
+                    vector.dnit[Place](?e.places);
+                    ret res[Effect, refusal.Error].err{refusal.Error.alloc{pushed.err}};
+                }
+            }
+        }
+        k = k + 1;
+    }
+    ret res[Effect, refusal.Error].ok{e};
+}
+
 # what an instruction does to memory
 # ---
 # mem: the analysis
@@ -1469,21 +1575,27 @@ pub fun effect_of(mem: *Memory, i: Instruction) res[Effect, refusal.Error] {
     if (opcode_table.target_op(ins.opcode)) { ret targeted(ins, e); }
     if (read.calls(ins)) {
         val stated: Effects = read.call_effects(mem.m, w.body, ins);
+        e.reads   = r.effects.reads;
+        e.writes  = r.effects.writes;
+        e.ordered = ordering_of(ins);
+        e.kept    = ins.metadata.flags.kept;
         if (sel stated.stated) {
-            e.reads    = sel stated.stated.reads.anywhere;
-            e.writes   = sel stated.stated.writes.anywhere;
-            e.anywhere = e.reads || e.writes;
-            e.ordered  = ordering_of(ins);
-            e.kept     = ins.metadata.flags.kept;
-            if (e.anywhere && !e.ordered) {
-                val opt_callee: opt[Function] = read.callee(mem.m, w.body, ins);
-                if (sel opt_callee.some) {
-                    val facts: opt[Footprint] = arguments.lookup(mem.m, mem.facts, opt_callee.some, ins);
-                    if (sel facts.some) { ret call_places(?w, ins, facts.some, e); }
+            e.reads  = sel stated.stated.reads.anywhere;
+            e.writes = sel stated.stated.writes.anywhere;
+        }
+        e.anywhere = e.reads || e.writes;
+        if (sel stated.stated && e.anywhere && !e.ordered) {
+            val opt_callee: opt[Function] = read.callee(mem.m, w.body, ins);
+            if (sel opt_callee.some) {
+                val facts: opt[Footprint] = arguments.lookup(mem.m, mem.facts, opt_callee.some, ins);
+                if (sel facts.some) {
+                    val res_placed: res[Effect, refusal.Error] = call_places(?w, ins, facts.some, e);
+                    if (sel res_placed.err) { ret res_placed; }
+                    e = res_placed.ok;
                 }
             }
-            ret res[Effect, refusal.Error].ok{e};
         }
+        ret lend(?w, ins, e);
     }
     e.reads  = r.effects.reads;
     e.writes = r.effects.writes;
