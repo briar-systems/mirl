@@ -168,6 +168,8 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `reduce.umin.words` | `operand` | `word` a type | none | propagates |
 | `reduce.umax.words` | `operand` | `word` a type | none | propagates |
 | `logic` | `first`, `second`, `third` | `truth` a truth table of three bits | lanewise | propagates |
+| `load.masked` | `address`, `mask`, `passthrough` | `align` an alignment | none | declared |
+| `store.masked` | `address`, `mask`, `value` | `align` an alignment | none | no results |
 
 ### `add`
 
@@ -2497,3 +2499,33 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - vector: lanewise
 - made: by a pass of mirl only, so a module given to a schedule that holds it is refused
 
+### `load.masked`
+
+- operands: `address`, `mask`, `passthrough`
+- immediates: `align` an alignment
+- targets: 0
+- typing:
+  - `address` is a pointer
+  - `mask` is a vector of conditions
+  - `mask` and `passthrough` are both scalars, or both vectors of the same lane count
+- results:
+  - one result of the type of `passthrough`
+- effects: reads memory
+  - traps when the address in `address` cannot be accessed
+- secrecy: declared
+- vector: none
+
+### `store.masked`
+
+- operands: `address`, `mask`, `value`
+- immediates: `align` an alignment
+- targets: 0
+- typing:
+  - `address` is a pointer
+  - `mask` is a vector of conditions
+  - `mask` and `value` are both scalars, or both vectors of the same lane count
+- results: none
+- effects: writes memory, may be kept
+  - traps when the address in `address` cannot be accessed
+- secrecy: no results
+- vector: none

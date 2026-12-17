@@ -1,0 +1,429 @@
+# masks meeting memory: masked accesses made lane by lane where no vector unit packs them, and a vector of conditions
+# a unit keeps apart loaded and stored as its bytes
+#
+# a `load.masked` or `store.masked` stays where a vector unit the function's code meets holds its vector and its mask
+# whole in one piece and a row of the unit states the opcode at the lane type, which selection then takes as one
+# instruction. every other one is made lane by lane: each lane's condition is extracted and branched on, and only an
+# active lane's `load` or `store` runs, at the address plus the lane's offset, so no inactive lane is accessed and none
+# can fault. a load's inactive lanes are its passthrough's, its result built of the lanes each join gives.
+#
+# a vector of conditions lies in memory one byte a lane, 0 or 1, and a unit that keeps its masks in a register file of
+# their own (`capability.MaskPlace.file`) holds one a bit a lane, which no load or store of the file's registers
+# reads or writes as those bytes. so where the function's code splits such a vector to such a unit, a `load` of it is
+# a load of the vector of bytes it lies as and the comparison of those bytes with zero, and a `store` of it is the
+# store of its zero extension to those bytes, each as the access it stands for. the pass runs ahead of the vector
+# legalisation, which splits the lanes, conditions and builds it leaves.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.view.View;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+
+use mirl.build.builder;
+use mirl.fold.word;
+use mirl.ir.body;
+use mirl.ir.body.Records;
+use mirl.ir.contents;
+use mirl.ir.form;
+use mirl.ir.function.Body;
+use mirl.ir.function.ConstantTime;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
+use mirl.ir.instruction.Request;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use mirl.ir.type.format.Format;
+use types: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+use mirl.target.basis;
+use mirl.target.capability;
+use mirl.target.capability.LaneType;
+use target_layout: mirl.target.layout;
+use mirl.target.layout.Layout;
+use mirl.target.record;
+use units: mirl.target.vector;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+
+pub val MASKED: Pass = Pass{name: "masked", kind: Kind.legalise{}, scope: Scope.function{visit}, preserves: cache.NONE, time: Time.keeps{}};
+
+# what one access reads off its instruction
+# ---
+# load:  whether it is a load
+# ty:    the vector type it accesses
+# lane:  the vector's lane type
+# lanes: its lane count
+# size:  the bytes a lane takes in memory
+rec Access {
+    load:  bool;
+    ty:    Type;
+    lane:  Type;
+    lanes: u32;
+    size:  u64;
+}
+
+fun taken(op: Opcode) bool {
+    ret op == table.LOAD_MASKED || op == table.STORE_MASKED;
+}
+
+# the vector of bytes a vector of conditions of type `ty` lies as in memory, where the function's code splits it to a
+# unit that keeps its masks in a register file of their own, none for any other type
+fun in_bytes(c: *Context, time: ConstantTime, ty: Type) res[opt[Type], refusal.Error] {
+    val none:      res[opt[Type], refusal.Error] = res[opt[Type], refusal.Error].ok{opt[Type].none{}};
+    val res_shape: res[types.Shape, types.Error] = types.shape(?c.m.types, ty);
+    if (sel res_shape.err)          { ret res[opt[Type], refusal.Error].err{refusal.Error.ir{module.Error.types{res_shape.err}}}; }
+    if (!(sel res_shape.ok.vector)) { ret none; }
+    val v:        types.Vector                  = res_shape.ok.vector;
+    val res_lane: res[types.Shape, types.Error] = types.shape(?c.m.types, v.element);
+    if (sel res_lane.err)               { ret res[opt[Type], refusal.Error].err{refusal.Error.ir{module.Error.types{res_lane.err}}}; }
+    if (!(sel res_lane.ok.integer))     { ret none; }
+    if (res_lane.ok.integer.width != 1) { ret none; }
+    val res_split: res[units.Split, units.Error] = units.split_for(c.basis, time, ?c.t.caps, LaneType.integer{1}, v.lanes);
+    if (sel res_split.err)          { ret res[opt[Type], refusal.Error].err{unread(res_split.err)}; }
+    if (!(sel res_split.ok.pieces)) { ret none; }
+    val masks: capability.Masks = res_split.ok.pieces.unit.masks;
+    if (!(sel masks.held)) { ret none; }
+    val place: capability.MaskPlace = masks.held.place;
+    if (!(sel place.file)) { ret none; }
+    val res_byte: res[Type, types.Error] = types.intern(?c.m.types, types.Shape.integer{types.Integer{width: 8}});
+    if (sel res_byte.err) { ret res[opt[Type], refusal.Error].err{refusal.Error.ir{module.Error.types{res_byte.err}}}; }
+    val res_bytes: res[Type, types.Error] = types.intern(?c.m.types, types.Shape.vector{types.Vector{lanes: v.lanes, element: res_byte.ok}});
+    if (sel res_bytes.err) { ret res[opt[Type], refusal.Error].err{refusal.Error.ir{module.Error.types{res_bytes.err}}}; }
+    ret res[opt[Type], refusal.Error].ok{opt[Type].some{res_bytes.ok}};
+}
+
+# the immediates of an access with its type, where it states one, made `ty`
+fun retyped(s: *Site, d: *InstructionData, ty: Type) res[Slice[Immediate], refusal.Error] {
+    val n:        usize                            = d.immediates.len;
+    val res_room: res[*Immediate, allocator.Error] = allocator.zallocate[Immediate](s.scratch, n + 1);
+    if (sel res_room.err) { ret res[Slice[Immediate], refusal.Error].err{refusal.Error.alloc{res_room.err}}; }
+    var k: usize = 0;
+    for (k < n) {
+        val imm: Immediate = d.immediates.data[k];
+        res_room.ok[k] = imm;
+        if (sel imm.ty) { res_room.ok[k] = Immediate.ty{ty}; }
+        k = k + 1;
+    }
+    ret res[Slice[Immediate], refusal.Error].ok{Slice[Immediate]{data: res_room.ok, size: n}};
+}
+
+# a load or a store of a vector of conditions made one of the vector of bytes `bytes` it lies as
+fun through_bytes(s: *Site, i: Instruction, bytes: Type) err[refusal.Error] {
+    val d:       *InstructionData                     = ?s.b.instructions.data[i];
+    val load:    bool                                 = d.opcode == table.LOAD;
+    val res_imm: res[Slice[Immediate], refusal.Error] = retyped(s, d, bytes);
+    if (sel res_imm.err) { ret err[refusal.Error].err{res_imm.err}; }
+    emit.begin(s, i);
+    if (load) {
+        val r: Value = d.results.data[0];
+        emit.secret(s, s.b.values.data[r].secret);
+        var from:  [1]Value                  = [1]Value{d.operands.data[0]};
+        val laid:  Value                     = emit.result(s, emit.emit(s, table.LOAD, Slice[Value]{data: ?from[0], size: 1}, res_imm.ok), 0);
+        val res_z: res[Value, refusal.Error] = emit.constant(s, bytes, word.small(0));
+        if (sel res_z.err) { ret err[refusal.Error].err{res_z.err}; }
+        val mask:     Value              = emit.binary(s, table.NE, laid, res_z.ok);
+        val err_done: err[refusal.Error] = emit.done(s);
+        if (sel err_done.err) { ret err_done; }
+        val err_moved: err[refusal.Error] = refusal.edit(body.replace(s.m, s.f, r, mask, Records.follow{}));
+        if (sel err_moved.err) { ret err_moved; }
+        ret refusal.edit(body.erase(s.m, s.f, i));
+    }
+    val stored: Value = d.operands.data[1];
+    emit.secret(s, s.b.values.data[stored].secret);
+    var put: [2]Value = [2]Value{d.operands.data[0], emit.convert(s, table.EXT_U, stored, bytes)};
+    emit.emit(s, table.STORE, Slice[Value]{data: ?put[0], size: 2}, res_imm.ok);
+    val err_done: err[refusal.Error] = emit.done(s);
+    if (sel err_done.err) { ret err_done; }
+    ret refusal.edit(body.erase(s.m, s.f, i));
+}
+
+# the vector of bytes a load or a store goes through in place of the vector of conditions it accesses, none for any
+# other instruction
+fun bytes_of(c: *Context, time: ConstantTime, b: *Body, d: *InstructionData) res[opt[Type], refusal.Error] {
+    if (d.opcode == table.LOAD && d.results.len == 1)   { ret in_bytes(c, time, b.values.data[d.results.data[0]].type); }
+    if (d.opcode == table.STORE && d.operands.len == 2) { ret in_bytes(c, time, b.values.data[d.operands.data[1]].type); }
+    ret res[opt[Type], refusal.Error].ok{opt[Type].none{}};
+}
+
+# whether the function's code meets a unit that keeps its masks in a register file of their own
+fun files_masks(c: *Context) res[bool, refusal.Error] {
+    val vectors: capability.Vectors = c.t.caps.vectors;
+    if (!(sel vectors.units)) { ret res[bool, refusal.Error].ok{false}; }
+    val list: Slice[capability.Unit] = vectors.units;
+    var i:    usize                  = 0;
+    for (i < list.size) {
+        val u:     *capability.Unit = ?list.data[i];
+        val masks: capability.Masks = u.masks;
+        if (sel masks.held) {
+            val place: capability.MaskPlace = masks.held.place;
+            if (sel place.file) {
+                val res_met: res[bool, units.Error] = units.meets(basis.context_of(c.basis), u);
+                if (sel res_met.err) { ret res[bool, refusal.Error].err{unread(res_met.err)}; }
+                if (res_met.ok)      { ret res[bool, refusal.Error].ok{true}; }
+            }
+        }
+        i = i + 1;
+    }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+fun unread(e: units.Error) refusal.Error {
+    if (sel e.condition) { ret refusal.Error.condition{e.condition}; }
+    ret refusal.Error.reason{"a vector unit whose width, lanes or operations the target leaves unstated"};
+}
+
+# the lane type of the target's declarations an ir lane type is, a float's format written to `format`
+fun lane_of(c: *Context, ty: Type, format: *Format) res[opt[LaneType], refusal.Error] {
+    val res_shape: res[types.Shape, types.Error] = types.shape(?c.m.types, ty);
+    if (sel res_shape.err)        { ret res[opt[LaneType], refusal.Error].err{refusal.Error.ir{module.Error.types{res_shape.err}}}; }
+    if (sel res_shape.ok.integer) { ret res[opt[LaneType], refusal.Error].ok{opt[LaneType].some{LaneType.integer{res_shape.ok.integer.width}}}; }
+    if (sel res_shape.ok.float) {
+        @format = res_shape.ok.float.format;
+        ret res[opt[LaneType], refusal.Error].ok{opt[LaneType].some{LaneType.float{format}}};
+    }
+    ret res[opt[LaneType], refusal.Error].ok{opt[LaneType].none{}};
+}
+
+# whether a unit the function's code meets takes the access as one operation: the widest piece its vectors of the
+# lane type split to holds every lane, the unit holds its mask whole too, and a row states the opcode at the lane
+fun packed(c: *Context, time: ConstantTime, code: Opcode, a: *Access) res[bool, refusal.Error] {
+    var f:        Format;
+    val res_lane: res[opt[LaneType], refusal.Error] = lane_of(c, a.lane, ?f);
+    if (sel res_lane.err)     { ret res[bool, refusal.Error].err{res_lane.err}; }
+    if (sel res_lane.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+    val lane:      LaneType                      = res_lane.ok.some;
+    val res_split: res[units.Split, units.Error] = units.split_for(c.basis, time, ?c.t.caps, lane, a.lanes);
+    if (sel res_split.err)          { ret res[bool, refusal.Error].err{unread(res_split.err)}; }
+    if (!(sel res_split.ok.pieces)) { ret res[bool, refusal.Error].ok{false}; }
+    val piece: units.Piece = res_split.ok.pieces;
+    if (piece.lanes != a.lanes) { ret res[bool, refusal.Error].ok{false}; }
+    val res_mask: res[bool, units.Error] = units.holds_for(c.basis, time, piece.unit, LaneType.integer{1}, a.lanes);
+    if (sel res_mask.err) { ret res[bool, refusal.Error].err{unread(res_mask.err)}; }
+    if (!res_mask.ok)     { ret res[bool, refusal.Error].ok{false}; }
+    val res_packed: res[bool, units.Error] = units.packed(c.basis, time, piece.unit, code, form.WHOLE, lane, lane);
+    if (sel res_packed.err) { ret res[bool, refusal.Error].err{unread(res_packed.err)}; }
+    ret res[bool, refusal.Error].ok{res_packed.ok};
+}
+
+# lane `j` of a vector, by the ir's extract
+fun extract(s: *Site, x: Value, j: u32) Value {
+    var ops: [1]Value     = [1]Value{x};
+    var imm: [1]Immediate = [1]Immediate{Immediate.lane{j}};
+    ret emit.result(s, emit.emit(s, table.VEXTRACT, Slice[Value]{data: ?ops[0], size: 1}, Slice[Immediate]{data: ?imm[0], size: 1}), 0);
+}
+
+# the address `offset` bytes past `p`
+fun at_offset(s: *Site, l: *Layout, p: Value, offset: u64) res[Value, refusal.Error] {
+    if (offset == 0) { ret res[Value, refusal.Error].ok{p}; }
+    val res_size: res[u64, record.Error] = target_layout.size(l, s.b.values.data[p].type, types.DEFAULT_SPACE);
+    if (sel res_size.err) { ret res[Value, refusal.Error].err{refusal.Error.reason{"the data layout states no size of a pointer"}}; }
+    val res_int: res[Type, types.Error] = types.intern(?s.m.types, types.Shape.integer{types.Integer{width: (res_size.ok * 8)::u32}});
+    if (sel res_int.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{module.Error.types{res_int.err}}}; }
+    val res_constant: res[Value, refusal.Error] = emit.constant(s, res_int.ok, word.small(offset));
+    if (sel res_constant.err) { ret res_constant; }
+    ret res[Value, refusal.Error].ok{emit.binary(s, table.PTR_ADD, p, res_constant.ok)};
+}
+
+# the alignment an access at a byte offset from an address of alignment `align` may assume
+fun aligned_at(align: u64, offset: u64) u64 {
+    if (offset == 0) { ret align; }
+    val low: u64 = offset & (0 - offset);
+    if (low < align) { ret low; }
+    ret align;
+}
+
+# an access made lane by lane, each active lane's load or store behind a branch on its condition. a load's lanes
+# join as block parameters, each the loaded lane or the passthrough's, and its result is built of them
+fun expanded(s: *Site, l: *Layout, i: Instruction, a: *Access) err[refusal.Error] {
+    val b:     *Body            = s.b;
+    val d:     *InstructionData = ?b.instructions.data[i];
+    val p:     Value            = d.operands.data[0];
+    val mask:  Value            = d.operands.data[1];
+    val other: Value            = d.operands.data[2];
+    val align: u64              = instruction.alignment(d);
+    var hides: bool             = b.values.data[other].secret || b.values.data[mask].secret;
+    var r:     opt[Value]       = opt[Value].none{};
+    if (a.load) {
+        r = opt[Value].some{d.results.data[0]};
+        if (b.values.data[d.results.data[0]].secret) { hides = true; }
+    }
+    val place: Place = b.instructions.data[i].place;
+    if (!(sel place.placed)) { ret err[refusal.Error].err{refusal.Error.reason{"a masked access placed in no block"}}; }
+    var at: Block = place.placed;
+
+    val res_rest: res[Block, module.Error] = body.split_block(s.m, s.f, i, Slice[Declaration]{data: nil, size: 0});
+    if (sel res_rest.err) { ret err[refusal.Error].err{refusal.Error.ir{res_rest.err}}; }
+    val rest: Block = res_rest.ok;
+    builder.derive(?s.bld, i);
+
+    val res_lanes: res[*Value, allocator.Error] = allocator.zallocate[Value](s.scratch, a.lanes::usize);
+    if (sel res_lanes.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_lanes.err}}; }
+    var one: [1]Declaration = [1]Declaration{Declaration{type: a.lane, secret: hides, name: opt[View].none{}}};
+    var j:   u32            = 0;
+    for (j < a.lanes) {
+        builder.at_end(?s.bld, at);
+        builder.secret(?s.bld, hides);
+        val active: Block = builder.block(?s.bld, Slice[Declaration]{data: nil, size: 0});
+        var join:   Block = 0;
+        if (a.load) { join = builder.block(?s.bld, Slice[Declaration]{data: ?one[0], size: 1}); }
+        or          { join = builder.block(?s.bld, Slice[Declaration]{data: nil, size: 0}); }
+        builder.at_end(?s.bld, at);
+        var test:  [1]Value = [1]Value{extract(s, mask, j)};
+        var kept:  [1]Value = [1]Value{0};
+        var skips: usize    = 0;
+        if (a.load) {
+            kept[0] = extract(s, other, j);
+            skips   = 1;
+        }
+        var ways: [2]Branch = [2]Branch{Branch{block: active, arguments: Slice[Value]{data: nil, size: 0}}, Branch{block: join, arguments: Slice[Value]{data: ?kept[0], size: skips}}};
+        builder.emit(?s.bld, Request{opcode: table.CBR, operands: Slice[Value]{data: ?test[0], size: 1}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?ways[0], size: 2}});
+
+        builder.at_start(?s.bld, active);
+        builder.secret(?s.bld, hides);
+        val offset:   u64                       = j::u64 * a.size;
+        val res_addr: res[Value, refusal.Error] = at_offset(s, l, p, offset);
+        if (sel res_addr.err) { ret err[refusal.Error].err{res_addr.err}; }
+        var given: [1]Value = [1]Value{0};
+        var gives: usize    = 0;
+        if (a.load) {
+            var from: [1]Value     = [1]Value{res_addr.ok};
+            var kind: [2]Immediate = [2]Immediate{Immediate.ty{a.lane}, Immediate.alignment{aligned_at(align, offset)}};
+            given[0] = emit.result(s, emit.emit(s, table.LOAD, Slice[Value]{data: ?from[0], size: 1}, Slice[Immediate]{data: ?kind[0], size: 2}), 0);
+            gives    = 1;
+        }
+        or {
+            var put:  [2]Value     = [2]Value{res_addr.ok, extract(s, other, j)};
+            var kind: [1]Immediate = [1]Immediate{Immediate.alignment{aligned_at(align, offset)}};
+            emit.emit(s, table.STORE, Slice[Value]{data: ?put[0], size: 2}, Slice[Immediate]{data: ?kind[0], size: 1});
+        }
+        var on: [1]Branch = [1]Branch{Branch{block: join, arguments: Slice[Value]{data: ?given[0], size: gives}}};
+        builder.emit(?s.bld, Request{opcode: table.BR, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?on[0], size: 1}});
+
+        if (a.load) { res_lanes.ok[j] = builder.parameter(?s.bld, join, 0); }
+        at = join;
+        j  = j + 1;
+    }
+    builder.at_end(?s.bld, at);
+    builder.secret(?s.bld, hides);
+    var built: Value = 0;
+    if (a.load) {
+        var imm: [1]Immediate = [1]Immediate{Immediate.ty{a.ty}};
+        built = emit.result(s, emit.emit(s, table.VBUILD, Slice[Value]{data: res_lanes.ok, size: a.lanes::usize}, Slice[Immediate]{data: ?imm[0], size: 1}), 0);
+    }
+    var on: [1]Branch = [1]Branch{Branch{block: rest, arguments: Slice[Value]{data: nil, size: 0}}};
+    builder.emit(?s.bld, Request{opcode: table.BR, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?on[0], size: 1}});
+    val err_done: err[refusal.Error] = emit.done(s);
+    if (sel err_done.err) { ret err_done; }
+    if (sel r.some) {
+        val err_moved: err[refusal.Error] = refusal.edit(body.replace(s.m, s.f, r.some, built, Records.follow{}));
+        if (sel err_moved.err) { ret err_moved; }
+    }
+    ret refusal.edit(body.erase(s.m, s.f, i));
+}
+
+# the access an instruction makes, none for an instruction the pass does not take
+fun access_of(c: *Context, l: *Layout, s: *Site, d: *InstructionData) res[opt[Access], refusal.Error] {
+    val none: opt[Access] = opt[Access].none{};
+    if (!taken(d.opcode)) { ret res[opt[Access], refusal.Error].ok{none}; }
+    val load:      bool                          = d.opcode == table.LOAD_MASKED;
+    val ty:        Type                          = s.b.values.data[d.operands.data[2]].type;
+    val res_shape: res[types.Shape, types.Error] = types.shape(?c.m.types, ty);
+    if (sel res_shape.err)          { ret res[opt[Access], refusal.Error].err{refusal.Error.ir{module.Error.types{res_shape.err}}}; }
+    if (!(sel res_shape.ok.vector)) { ret res[opt[Access], refusal.Error].ok{none}; }
+    val lane:     Type                   = res_shape.ok.vector.element;
+    val res_size: res[u64, record.Error] = target_layout.size(l, lane, types.DEFAULT_SPACE);
+    if (sel res_size.err) { ret res[opt[Access], refusal.Error].err{refusal.Error.reason{"the data layout states no size of a vector's lane"}}; }
+    ret res[opt[Access], refusal.Error].ok{opt[Access].some{Access{load: load, ty: ty, lane: lane, lanes: res_shape.ok.vector.lanes, size: res_size.ok}}};
+}
+
+# whether a body holds a masked access, or a plain one where `filed` the build keeps masks apart
+fun concerned(b: *Body, filed: bool) bool {
+    if (contents.holds(?b.contents.opcodes, table.LOAD_MASKED) || contents.holds(?b.contents.opcodes, table.STORE_MASKED)) { ret true; }
+    ret filed && (contents.holds(?b.contents.opcodes, table.LOAD) || contents.holds(?b.contents.opcodes, table.STORE));
+}
+
+# make the masked accesses of one function no unit packs lane by lane, and its accesses of a vector of conditions a
+# unit keeps apart accesses of its bytes
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val res_filed: res[bool, refusal.Error] = files_masks(c);
+    if (sel res_filed.err)                     { ret res[bool, refusal.Error].err{res_filed.err}; }
+    if (!concerned(res_body.ok, res_filed.ok)) { ret res[bool, refusal.Error].ok{false}; }
+    val time:   ConstantTime = c.m.functions.data[u.f].data.constant_time;
+    var layout: Layout       = target_layout.of(c.t, ?c.m.types, basis.context_of(c.basis));
+
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+
+    var s:       Site  = emit.init(c.m, u.f, res_body.ok, ?scratch);
+    var changed: bool  = false;
+    var k:       usize = 0;
+    for (k < res_body.ok.blocks.len) {
+        if (!res_body.ok.blocks.data[k].erased) {
+            var n: Instruction = res_body.ok.blocks.data[k].first;
+            for (n != NO_INSTRUCTION) {
+                arena.reset(?ar);
+                val i: Instruction = n;
+                n = res_body.ok.instructions.data[i].next;
+                val d: *InstructionData = ?res_body.ok.instructions.data[i];
+                if (res_filed.ok) {
+                    val res_bytes: res[opt[Type], refusal.Error] = bytes_of(c, time, res_body.ok, d);
+                    if (sel res_bytes.err) { ret res[bool, refusal.Error].err{res_bytes.err}; }
+                    if (sel res_bytes.ok.some) {
+                        val err_made: err[refusal.Error] = through_bytes(?s, i, res_bytes.ok.some);
+                        if (sel err_made.err) { ret res[bool, refusal.Error].err{err_made.err}; }
+                        changed = true;
+                        cnt;
+                    }
+                }
+                val res_access: res[opt[Access], refusal.Error] = access_of(c, ?layout, ?s, d);
+                if (sel res_access.err) { ret res[bool, refusal.Error].err{res_access.err}; }
+                if (sel res_access.ok.some) {
+                    var a:          Access                   = res_access.ok.some;
+                    val res_packed: res[bool, refusal.Error] = packed(c, time, d.opcode, ?a);
+                    if (sel res_packed.err) { ret res[bool, refusal.Error].err{res_packed.err}; }
+                    if (!res_packed.ok) {
+                        val err_made: err[refusal.Error] = expanded(?s, ?layout, i, ?a);
+                        if (sel err_made.err) { ret res[bool, refusal.Error].err{err_made.err}; }
+                        changed = true;
+                        # the rest of the block moved to a block of its own, which the walk reaches in turn
+                        n = NO_INSTRUCTION;
+                    }
+                }
+            }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}

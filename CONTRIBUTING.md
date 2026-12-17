@@ -46,11 +46,12 @@ request is opened.
 
 ## Checks
 
-mirl has no unit tests. It is held correct by the calling conventions and the
-object and debug format specifications its rules cite, never by agreement with
-another compiler. Checks that need outside tools, such as differential
-execution of the mach corpus, spirv-val, wasm-validate, llvm-dwarfdump and the
-timing-leak harness, run locally and never in CI. CI builds every artifact on linux.
+mirl is held correct by the calling conventions and the object and debug format
+specifications its rules cite, never by agreement with another compiler. Checks
+that need outside tools, such as differential execution of the mach corpus,
+wasm-validate, llvm-dwarfdump and the timing-leak harness, run locally and never
+in CI. CI builds every artifact and runs the unit tests (`mach test .`), and its
+linux x86_64 leg runs the IR corpus below with the `spirv-val` of a pinned Vulkan SDK.
 
 IR text inputs live in `test/ir/` as `*.mirl` files. Each one is valid IR,
 verifier-clean. A file starts with its `target` statement and has no version statement,
