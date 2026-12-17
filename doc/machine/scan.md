@@ -29,6 +29,24 @@ destination half when the source is already one, and stops there. so do
 members pinned to different locations, whose pins each get a value of
 their own.
 
+## Tied forms
+
+selection states the other forms a tied row may take beside the one it
+chose (`mirl.machine.tie`), each tying another operand the same value
+reaches, as a commuting multiply-add's 213 and 231 forms, and the round
+gets, for each instruction of its form, the choice it may take its form
+from. a destination written there alone, read by a copy, whose instruction
+has more than one operand it may tie that dies there and never meets it,
+is not joined yet: each such operand is put in the destination's
+preference group, and when the walk reaches the destination it takes the
+location of the operand whose location the destination's copies hint
+first, then of the first form whose operand's location fits and is free.
+the destination joins that operand's bundle and the form is recorded in
+`Result.forms`, which the allocator writes into the round's form before the
+rewrite, so the checker proves the form taken. a destination no option's
+location fits names its choice in `Result.retie`, the round does not
+settle, and from the next round the choice stands as selection chose it.
+
 ## The walk
 
 the bundles are walked in start order, the bundle number breaking a tie.
