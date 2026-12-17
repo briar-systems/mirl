@@ -33,7 +33,7 @@ Two loops go back, and both are bounded and carry a stated fact forward, never a
 | form | `alloc.spill` | input, `Plan`, `Sizes` | the round's virtual form, with reloads, stores, remade values and copies inserted, each instruction's source | holds |
 | liveness | `alloc.live` | form, effects, clobbers, `Shape` | `Live`: intervals, uses, holds, clobber marks | holds |
 | scan | `alloc.scan` | form, `Live`, `Allowed` | `scan.Result`: a location per bundle, or what to add to the plan | holds |
-| value map | `alloc.value` | form, assignment | which copies, stores and reloads to drop | holds |
+| value map | `alloc.value` | form, assignment, the plan's reading of what each value is made again from | which copies, stores and reloads to drop | holds |
 | rewrite | `alloc.rewrite` | form, assignment, drops | the located function | holds |
 | check | `alloc.check`, `alloc.contents` | input, form, located function | a proof or a refusal | holds |
 | slot sharing | `mirl.machine.addressed`, `frame.share` | located function | `Allocation.shared`, slots renamed | holds |
@@ -53,6 +53,7 @@ Every analysis has one owner, which computes it and drops it, and a stated form 
 | events and touched locations | `live.Known` | allocation | the input function, forms mapped back through their sources | live, value | holds |
 | liveness | `live.round` | allocation round | that round's form | scan, value | holds |
 | slot liveness | `frame.share` | slot sharing | the located function | sharing alone | holds |
+| what each value is made again from | `remade.of`, once per allocation | `Plan` | the input function | form, scan, value map | holds |
 | value map | `alloc.value` | allocation | the settled form | rewrite | holds |
 | checker liveness, contents | `alloc.check`, `alloc.contents` | the checker | the settled form and the located function | the checker alone | holds |
 | scratch liveness | `live.compute` | frame scavenging | the located function | `scavenge.needed` | holds |
