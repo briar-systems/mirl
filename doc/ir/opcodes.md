@@ -167,6 +167,7 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `reduce.smax.words` | `operand` | `word` a type | none | propagates |
 | `reduce.umin.words` | `operand` | `word` a type | none | propagates |
 | `reduce.umax.words` | `operand` | `word` a type | none | propagates |
+| `logic` | `first`, `second`, `third` | `truth` a truth table of three bits | lanewise | propagates |
 
 ### `add`
 
@@ -2478,5 +2479,21 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - effects: speculatable, mergeable
 - secrecy: propagates
 - vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `logic`
+
+- operands: `first`, `second`, `third`
+- immediates: `truth` a truth table of three bits
+- targets: 0
+- typing:
+  - `first` is an integer
+  - `first` and `second` are the same type
+  - `first` and `third` are the same type
+- results:
+  - one result of the type of `first`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: lanewise
 - made: by a pass of mirl only, so a module given to a schedule that holds it is refused
 
