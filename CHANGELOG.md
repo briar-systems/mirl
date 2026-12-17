@@ -9,6 +9,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-17
+
+### Added
+
+- x86-64 builds with BMI2 select `rorx` for a 32-bit or 64-bit rotate by a constant whose flags nothing reads. It leaves its source intact and takes it from memory, so a rotated value read again needs no copy. SHA-256's `sigma0` drops from nine instructions to six (#1401).
+- CI runs the IR corpus on every pull request (#1399).
+
+### Changed
+
+- Analyses are brought up to date from a journal of what each edit changed, not recomputed or dropped by hand. Dominance is repaired over the subtree an edit reaches, and the block order and frontiers are built only when a pass asks for them. A view read before an edit traps in debug builds, and a pass that means to read one across its own edits says so with `cache.pin`. Compiling mach's own source runs 3.9% fewer instructions (#1105, #826).
+
 ## [0.30.1] - 2026-12-17
 
 0.30.0 was tagged on a commit still versioned 0.29.0 and never published. 0.30.1 is that release. mirl takes masc `^0.9.7`.
