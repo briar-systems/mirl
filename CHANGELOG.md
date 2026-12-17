@@ -9,6 +9,33 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-17
+
+mirl takes masc `^0.9.6`.
+
+### Added
+
+- A new IR opcode, `logic`, takes three operands of one integer or vector type and an 8-bit truth table: bit i of the result is bit `4a + 2b + c` of the table. Only mirl's passes create it. A new pass, `logic`, folds a tree of and, or, xor and not over at most three values into it where the target's vector unit packs it, and x86-64 selects it as `vpternlogd` under AVX-512F (and AVX-512VL at 256 and 128 bits). SHA-256's majority and sigma0 each become one instruction (#1362).
+- A new pass, `sink`, forms a constant address step again in each other block whose loads or stores read it, where the target's address forms absorb the displacement, so the step is not held in a register across calls. LangArena Binarytrees::Arena runs 3.6% fewer instructions (#1365).
+- A new machine step, `loopfit`, aligns each hot innermost loop, and the header block of every other hot loop, so it touches as few of the target's lines as its length allows, padding at most (S-1) mod line bytes through masc's span alignment. The line size is target data (64 on x86-64, none elsewhere) and `loopfit = false` turns it off. Loop speed no longer depends on where the code lands (#1364, #747).
+- Vector shifts that turn a value round its width become rotates where the target has them, selected on x86-64 under AVX-512 as `vprold`/`vprolq` with an immediate or `vprolvd`/`vprorvd` per lane (#1361).
+- The vectoriser carries the highest of several overlapping loads of one array across trips and builds the others from it with a new `slide` form, selected as `palignr`, `shufps` or `shufpd` on x86-64 and `ext` on aarch64. A three-point stencil compiles to clang's loop (#1345).
+
+### Changed
+
+- A vector shift by a count that is the same constant in every lane uses the immediate form on SSE2, AVX2 and AVX-512, and its pooled constant is no longer emitted. A 16-bit ymm shift by a run-time splat count uses the scalar-count form under AVX2 (#1361).
+- A global only its own object may name is emitted only when something emitted names it, so folded or pooled constants leave no data behind. Unit globals that inlinable bodies name are widened to program-wide naming, as functions are (#1361, #1363).
+- A chain of constant shifts of one kind folds into one shift, and a compare repeated with nothing between that changes its flags reuses the first one's flags (#1359).
+- Layout keeps a loop with a single entry: tail duplication copies a header into a latch only when the copy enters the loop at one block at most, so a hot loop is laid out as one run. LangArena Brainfuck::Recursion runs faster than in mach 8.12.0 (#1364).
+
+### Fixed
+
+- SPIR-V: a physical pointer carried as a block argument has its address defined, where before the phi named an id nothing defined (#1375).
+- SPIR-V: an i1 loaded or stored through a byte slot compiles, through the slot's integer type, also where the target has no 8-bit integers (#1376).
+- aarch64 selects a conversion of a pointer to an integer narrower than 64 bits, so a bulk copy with a 32-bit length compiles (#1352).
+- x86-64 widens a truncation to i1 without a self-move (#1298).
+- The wasm emitter reads a shuffle's lane list from the immediate that holds it, so packed shuffles on simd128 compile (#1345).
+
 ## [0.27.0] - 2026-12-16
 
 ### Added
