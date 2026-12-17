@@ -85,6 +85,14 @@ there, every other operand at its bundle's location, at its pin while it
 has none, or not chosen yet. a bundle no location of its class stands at is
 refused, naming the instruction and its breach.
 
+asking costs a walk of every constrained instruction of the bundle's members,
+so a location is asked only where its answer can change the choice below: a
+free location only when no free one of the same rank already stands, and,
+with none free, a location only when its eviction costs less than the best
+that stands so far. the locations left unasked are asked only when none
+stands, to tell a split from a refusal. the choice is the one asking every
+location would make.
+
 ## The choice of a location
 
 a pinned bundle may take only its pin. any other takes the free location
