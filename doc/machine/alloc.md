@@ -110,7 +110,7 @@ A value has one home, fixed by the first decision that needs it. The kinds:
 
 A spill slot is the class's size, or the value's width where the class's `rule.Hold.narrow` says no rule reads above it. holds.
 
-A formula is preferred to a slot, and a frame address to a constant. A stored slot is a home only where the slot holds the value at every reload: its address never leaves the registers, read on the virtual form as `mirl.machine.lifetime` reads it before allocation (`remade.frames`), and no write of the slot reaches the reload after the store. The contents proof already tracks slots as places, so it proves a reload from a stored slot as it proves one from a spill slot, and no store or slot is added.
+A formula is preferred to a slot, and a frame address to a constant. A stored slot is a home only where the slot holds the value at every reload: its address never leaves the registers, read on the virtual form as `mirl.machine.lifetime` reads it before allocation (`remade.frames`), and no write of the slot reaches the reload after the store. The contents proof tracks a frame slot as one place, filled only by a spill the allocator inserted: a store of the input to any byte of a slot clears the slot's contents and records nothing, so today it proves no reload from a stored slot. With #820 it records the value an input store writes whole, at the slot and offset it writes, and proves the reload from that, with no store or slot added.
 
 Two invariants every home and transition keeps, for constant-time code:
 
