@@ -35,6 +35,12 @@ an edit that moves an instruction holding edges between blocks appends the
 detached instructions are not part of the graph and append nothing until the
 instruction is placed.
 
+the journal itself (`mirl.base.journal`) is generic over its entries, and what
+an entry is belongs to its writer. the body is one writer. the register
+allocator's plan is another: its decisions are recorded the same way, and the
+form of the allocation rounds is the reader that brings itself up to date
+from them (doc/machine/alloc.md, "Incremental rounds").
+
 ## revisions
 
 a journal's revision is the count of entries ever appended. it only grows,

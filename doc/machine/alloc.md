@@ -69,8 +69,41 @@ The graph analyses themselves stay in `mirl.ir.cfg`, which the ir passes share. 
 Each analysis is linear in the function's instructions, blocks and edges, plus the size of what it answers, as a value's live blocks summed over values. A fact that is local to a block is computed per block. Then compile cost depends on how much code there is and not on how it is split into functions (#1054).
 
 - **Linear order.** Each loop's blocks stand together from its header on, every other edge running forward. It is one walk of the loop forest, each loop's blocks placed in reverse postorder within it, linear in the blocks. The sort by depth-long keys it replaced measured 0.01% of mach's self-build.
-- **Liveness.** A round's liveness is the sparse backward solve of `mirl.ir.cfg.flow` over per-block summaries, then one walk that builds intervals. Every round computes it whole, so a function that needs several rounds pays its whole size in each. A round that costs only what its new decisions changed is #1105's.
+- **Liveness.** A round's liveness is the sparse backward solve of `mirl.ir.cfg.flow` over per-block summaries, then one walk that builds intervals. A round after the first brings the per-block summaries up to date from what it changed (below, "Incremental rounds"), and solves and walks whole.
 - **Rounds.** The plan only grows, and each round adds at least one decision. The rounds a function took are counted (`Allocation.rounds`), and a member that changes how decisions are added states its effect on that count. A round decides all it can on its own form. It walks even when it gives halves values of their own, leaving to the next round only the bundles those halves change. It tries each loop range of a value it spills as a trial bundle over the loop's positions, so a range no location takes is refused with the spill. A trial takes only a free location and never evicts, since it stands for a value the next round may not make. A range's trial is placed only once the trial around it has failed, so a nest of loops is decided inward in one round, not one round per level.
+
+### Incremental rounds
+
+A round after the first changes the plan by a few decisions, and most of the function's form, events and summaries stand as the round before had them. They are brought up to date from what the decisions changed, with the journal of doc/analysis/journal.md: one writer, an ordered journal of its changes, and a revision every derived structure answers for. Every decision is the one a whole rebuild makes, so the result is the same function, slot for slot.
+
+**The writer is the plan.** Every decision is made through `alloc.plan`'s functions, and each appends what it changed to the plan's journal (`Plan.journal`, a `mirl.base.journal` of `plan.Decision`):
+
+| entry | appended by | what changed |
+|---|---|---|
+| `spilled{v}` | `spill` | value `v` is carried in pieces |
+| `cut{value, range, instruction}` | `cut`, `cut_range` | a call boundary: `v` cut whole, or a range's value of its own, at a call |
+| `refused{r}` | `refuse` | range `r` is refused |
+| `taken{r}` | `settle` | range `r` is now taken, or no longer |
+| `given{i}` | `give` | an operand half of instruction `i` has a value of its own |
+
+`reset` begins a new function and appends `whole`. The journal holds entries only while the form holds a build of the plan, and the form trims what it has read. The first round's form is the input itself (a bare plan), so the second round's form is always built whole, and updates begin with the third.
+
+**The dirty part is a set of the input's blocks.** A block's form is a function of its own instructions and of the plan's decisions about the values and halves they name, so a decision reaches exactly the blocks that can name what it decides about. Every decision about value `v` (`spilled`, `cut`, `taken`, `refused`) dirties each block holding an instruction that names `v`, the preheader of each of `v`'s ranges, where its value of its own is reloaded, and the block of each call `v` or one of its ranges is cut at, where its stores and reloads stand. `given{i}` dirties the block of `i`. Which blocks name which value is read once per allocation, at the first update, in O(operands).
+
+**The form** (`spill.update`) is built in two parts, and both keep the numbering a whole build gives:
+
+- *The frame stays whole*: every input register and slot, the slot of each value not whole, the value of its own of each taken range, and the blocks. It is O(values + ranges + blocks), and it decides the numbering every block refers to.
+- *Each block is a chunk*: the form's instructions, new registers, runs and clobbers a block makes are contiguous and in the order a build makes them, since a build walks the blocks in order and a piece never outlives its block. A dirty block is built again as a whole build would build it. A clean block's chunk is carried from the last form, its instructions moved with every register renamed in place by the step's map: an input register to itself, a range's value of its own to that range's new one, a block's own registers by the shift of the block's first, and a value's slot to its new slot. The new form takes over the last form's operand storage, and the last form is of no further use.
+
+The update publishes what it changed for the readers after it (`spill.Delta`): the blocks built again, and the map from the last form's registers to this one's. A form built whole publishes `whole`.
+
+**Liveness** (`live.round` given the delta) keeps, from the round before, each instruction's events, the blind reads, each block's locations written, defined and its read and written values (`gen`, `kill`). For a clean block they are carried, each value renamed by the map and each location moved past the registers added, and for a dirty block gathered as a first computation gathers them (from what the first round knows, `live.Known`). The reach of the locations, a forward problem over every block, is solved again only when a dirty block's locations written differ from the round before's or a location is touched for the first time. Inserted reloads, stores and copies of registers touch no location, so it rarely is. While the reach stands, a clean block's blind reads stand with it, and only the dirty blocks are walked for theirs. When it is solved again every blind read may change, so every block's `gen` and `kill` are gathered again too. The backward solve of the values, the walk that builds intervals and holds, and the uses stay whole: positions are global, every insertion shifts the ones after it, and the solve and the walk are linear in what they produce.
+
+**The hardest case** is a round whose spills change liveness across a loop's back edge and whose reloads split ranges. Spilling `v`, live around a loop and read inside it, removes `v`'s interval everywhere, including blocks that never name it, and gives each run of reads in the loop a piece of its own. The blocks that name `v` are dirty and built again. The blocks that do not are clean, and their summaries hold no fact of `v`, since a block that never names a value neither reads nor writes it. The fact that changes there is `v`'s liveness through them, which only the backward solve carries, and the solve runs whole. So no summary depends on a fact outside its block, and nothing the update keeps can hold a stale fact of `v`.
+
+**The scan stays whole.** A scan decision reads its bundle's whole life: its density over every position it covers, every bundle it meets and the claims of those not placed yet. A decision changes as soon as any bundle it meets changes, and an insertion anywhere inside a bundle's life changes its density. On mach's macho/dump `describe`, the function the expanded allocation cost comes from, the first instruction rounds 2 to 5 change stands at 0, 277, 264 and 1,767 of about 6,100, and the first bundle whose decision can change starts no later. Resuming the scan from there would save under a tenth of a round's scan, so it is not done.
+
+**Checking.** A debug build of mirl run with `--verify` checks every update: the form is built whole beside the update and compared instruction by instruction, register by register and table by table, and the liveness is computed whole from the same known events and compared, intervals, uses, holds, marks and events. A difference traps. A release build checks nothing.
 
 ## The allocation model
 
@@ -122,7 +155,7 @@ Two invariants every home and transition keeps, for constant-time code:
 
 | issue | instance of | status |
 |---|---|---|
-| #1054 | `Shape` owned once, linear order and liveness linear | holds. A round costing only what it changed is #1105 |
+| #1054 | `Shape` owned once, linear order and liveness linear, and a round after the first costing what it changed in its form and the per-block part of its liveness | holds. The scan stays whole, "Incremental rounds" states why |
 | #1238 HuffEncode | a call boundary around the rarely taken `vector.reserve`. The boundary holds at cold calls. `vector.reserve` is not stated cold, and costing the cut by static frequency there made HuffEncode 3.7% slower, so it waits on a stated source marking the growth path | open, on a stated source |
 | #1238 regex DFA, json scan | a loop boundary at the inner, call-free loop. Measured on the regex DFA: the inner loop has a preheader, and the outer loop's failed ranges were never tried inward | holds |
 | #1330 LangArena DFS | a call boundary on a loop range: the values a push loop reads stay in registers, reloaded only after `vector.grow` | holds |
