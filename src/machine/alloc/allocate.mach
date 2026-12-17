@@ -68,10 +68,12 @@ use mirl.machine.alloc.scan;
 use mirl.machine.alloc.spill;
 use mirl.machine.alloc.spill.Form;
 use mirl.machine.alloc.spill.Sizes;
+use mirl.machine.alloc.stored;
 use mirl.machine.alloc.value;
 use mirl.machine.class;
 use mirl.machine.class.Class;
 use mirl.machine.copy.move.Index;
+use mirl.machine.cost;
 use mirl.machine.effects.Effects;
 use mirl.machine.function;
 use mirl.machine.function.Function;
@@ -92,6 +94,7 @@ use mirl.machine.shape.Shape;
 use mirl.machine.tie;
 
 use rf:         masc.core.register;
+use rows:       masc.core.row;
 use core_state: masc.core.state;
 
 val NONE64: u64 = 0xffff_ffff_ffff_ffff;
@@ -115,6 +118,9 @@ val NONE64: u64 = 0xffff_ffff_ffff_ffff;
 # joined:   by instruction of the form, whether it is a copy the fuse stage joins with the row beside it
 # cuttable: by virtual register of the form, whether it crosses only cold calls and may be cut at them: a whole value
 #           that admits a spill, or a loop range's value of its own not cut yet
+# homed:    by virtual register of the form, the form's instruction of the input's store that keeps its home
+#           (`plan.home`), NONE for one of none
+# stores:   by instruction of the input, the virtual register whose home it is the store of, NONE for any other
 # calls:    the round's calls, each the def slot of its clobber mark over its instruction, ascending
 # trials:   the round's loop ranges to try for the values it spills
 # tried:    each plan range's trial this round, NONE for none
@@ -137,6 +143,8 @@ pub rec Scratch {
     pieces:   vector.Vector[bool];
     joined:   vector.Vector[bool];
     cuttable: vector.Vector[bool];
+    homed:    vector.Vector[u32];
+    stores:   vector.Vector[u32];
     calls:    vector.Vector[u64];
     trials:   vector.Vector[scan.Trial];
     tried:    vector.Vector[u32];
@@ -163,6 +171,8 @@ pub fun scratch(a: *allocator.Allocator) Scratch {
         pieces:   vector.init[bool](a),
         joined:   vector.init[bool](a),
         cuttable: vector.init[bool](a),
+        homed:    vector.init[u32](a),
+        stores:   vector.init[u32](a),
         calls:    vector.init[u64](a),
         trials:   vector.init[scan.Trial](a),
         tried:    vector.init[u32](a),
@@ -189,6 +199,8 @@ pub fun scratch_dnit(s: *Scratch) err[allocator.Error] {
     keep(?err_failed, vector.dnit[bool](?s.pieces));
     keep(?err_failed, vector.dnit[bool](?s.joined));
     keep(?err_failed, vector.dnit[bool](?s.cuttable));
+    keep(?err_failed, vector.dnit[u32](?s.homed));
+    keep(?err_failed, vector.dnit[u32](?s.stores));
     keep(?err_failed, vector.dnit[u64](?s.calls));
     keep(?err_failed, vector.dnit[scan.Trial](?s.trials));
     keep(?err_failed, vector.dnit[u32](?s.tried));
@@ -637,6 +649,15 @@ fun escalate(c: *Context, form: *Form, l: *Live, r: *scan.Result) err[Error] {
         i = i + 1;
     }
     i = 0;
+    for (i < form.opening.len) {
+        val w: u32 = form.opening.data[i];
+        if (pieces.data[w]) {
+            plan.unhome(c.p, form.origin.data[w]);
+            pieces.data[w] = false;
+        }
+        i = i + 1;
+    }
+    i = 0;
     for (i < form.runs.len) {
         val run: spill.Run = form.runs.data[i];
         if (pieces.data[run.piece]) { plan.give(c.p, run.instruction, run.operand, false); }
@@ -726,6 +747,7 @@ fun drops(c: *Context, form: *Form, l: *Live, locations: Slice[u32]) err[Error] 
         graph:     ?c.sh.graph,
         regs:      c.ctx.view,
         sizes:     c.sizes,
+        frames:    ?c.p.frames,
     };
     val err_found: err[value.Error] = value.removable(c.a, ?g, Slice[bool]{data: c.dropped.data, size: c.dropped.len});
     if (sel err_found.err) { ret err[Error].err{Error.value{err_found.err}}; }
@@ -743,7 +765,7 @@ fun finish(c: *Context, form: *Form, l: *Live, r: *scan.Result, rounds: u32) res
     if (sel res_written.err) { ret res[Allocation, Error].err{Error.rewrite{res_written.err}}; }
     var out: Allocation = Allocation{function: res_written.ok, spills: vector.init[Slot](c.a), used: vector.init[u32](c.a), origins: vector.init[u32](c.a), rounds: rounds, shared: vector.init[Slot](c.a)};
     if (c.checked) {
-        val of:         check.Of         = check.Of{input: c.f, module: c.m, origin: Slice[u32]{data: form.origin.data, size: form.origin.len}, sources: Slice[u32]{data: form.sources.data, size: form.sources.len}, dropped: dropped, unset: c.unset};
+        val of:         check.Of         = check.Of{input: c.f, module: c.m, origin: Slice[u32]{data: form.origin.data, size: form.origin.len}, sources: Slice[u32]{data: form.sources.data, size: form.sources.len}, dropped: dropped, unset: c.unset, stores: Slice[*rows.Row]{data: c.sizes.stores.data, size: c.sizes.stores.len}};
         val err_proved: err[check.Error] = check.check(c.a, spill.function_of(form), c.ctx, c.at, clobbers_of(c, form), c.x, locations, ?out.function, of);
         if (sel err_proved.err) {
             dnit(?out);
@@ -872,13 +894,51 @@ fun span_of(lp: *loops.Loops, l: *Live, i: u32) u64 {
     ret (from::u64 << 32) | to::u64;
 }
 
+# the plan's readings of the input, made once: what each value is made again from and, in an optimised compilation,
+# the frame reading and each value's home
+fun read_input(c: *Context) err[allocator.Error] {
+    val err_made: err[allocator.Error] = remade.of(c.a, c.m, c.f, ?c.p.remade);
+    if (sel err_made.err) { ret err_made; }
+    if (!c.optimized)     { ret err[allocator.Error].ok{}; }
+    val err_framed: err[allocator.Error] = stored.frames(c.a, c.f, ?c.p.frames);
+    if (sel err_framed.err) { ret err_framed; }
+    var bytes: vector.Vector[u64] = vector.init[u64](c.a);
+    fin { vector.dnit[u64](?bytes); }
+    val err_sized: err[allocator.Error] = spill.spilled_bytes(c.sizes, c.at, c.f, ?bytes);
+    if (sel err_sized.err) { ret err_sized; }
+    val stores: Slice[*rows.Row]   = Slice[*rows.Row]{data: c.sizes.stores.data, size: c.sizes.stores.len};
+    val made:   Slice[remade.Made] = Slice[remade.Made]{data: c.p.remade.data, size: c.p.remade.len};
+    ret stored.homes(c.a, c.f, ?c.sh.graph, ?c.p.frames, c.at, stores, c.clobbers, made, Slice[u64]{data: bytes.data, size: bytes.len}, ?c.p.homes);
+}
+
+# by virtual register of the form, the form's instruction of the input's store that keeps its home, as the plan
+# stands this round
+fun homed_of(c: *Context, form: *Form) err[allocator.Error] {
+    var err_failed: err[allocator.Error] = slice.reset[u32](?c.s.stores, c.f.instructions.len, spill.NONE);
+    keep(?err_failed, slice.reset[u32](?c.s.homed, spill.function_of(form).virtuals.len, spill.NONE));
+    if (sel err_failed.err) { ret err_failed; }
+    var v: usize = 0;
+    for (v < c.p.homes.len) {
+        val at: u32 = c.p.homes.data[v].store;
+        if (at != stored.NONE) { c.s.stores.data[at] = v::u32; }
+        v = v + 1;
+    }
+    var i: usize = 0;
+    for (i < form.sources.len) {
+        val from: u32 = form.sources.data[i];
+        if (from != spill.NONE && c.s.stores.data[from] != spill.NONE) { c.s.homed.data[c.s.stores.data[from]] = i::u32; }
+        i = i + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
 fun rounds(c: *Context) res[Allocation, Error] {
     val form:  *Form        = ?c.s.form.form;
     val l:     *Live        = ?c.s.liveness;
     val r:     *scan.Result = ?c.s.result;
     var count: u32          = 0;
     if (c.p.remade.len != c.f.virtuals.len) {
-        val err_read: err[allocator.Error] = remade.of(c.a, c.m, c.f, ?c.p.remade);
+        val err_read: err[allocator.Error] = read_input(c);
         if (sel err_read.err) { ret res[Allocation, Error].err{Error.alloc{err_read.err}}; }
     }
     for {
@@ -896,8 +956,12 @@ fun rounds(c: *Context) res[Allocation, Error] {
         if (sel err_joined.err) { ret res[Allocation, Error].err{Error.alloc{err_joined.err}}; }
         val err_chosen: err[allocator.Error] = chosen_of(c, form);
         if (sel err_chosen.err) { ret res[Allocation, Error].err{Error.alloc{err_chosen.err}}; }
-        val cuts:        Slice[bool]     = Slice[bool]{data: c.s.cuttable.data, size: c.s.cuttable.len};
-        val err_scanned: err[scan.Error] = scan.run(?c.s.scan, r, spill.function_of(form), c.ctx, l, c.at, c.x, Slice[u8]{data: form.kinds.data, size: form.kinds.len}, Slice[remade.Made]{data: c.p.remade.data, size: c.p.remade.len}, Slice[scan.Trial]{data: c.s.trials.data, size: c.s.trials.len}, cuts, Slice[bool]{data: c.s.joined.data, size: c.s.joined.len}, c.ties, Slice[u32]{data: c.s.chosen.data, size: c.s.chosen.len});
+        val cuts:      Slice[bool]          = Slice[bool]{data: c.s.cuttable.data, size: c.s.cuttable.len};
+        val err_homed: err[allocator.Error] = homed_of(c, form);
+        if (sel err_homed.err) { ret res[Allocation, Error].err{Error.alloc{err_homed.err}}; }
+        val homed:       Slice[u32]      = Slice[u32]{data: c.s.homed.data, size: c.s.homed.len};
+        val save:        u64             = cost.save(cost.frequency(c.sh, graph.entry(?c.sh.graph)));
+        val err_scanned: err[scan.Error] = scan.run(?c.s.scan, r, spill.function_of(form), c.ctx, l, c.at, c.x, Slice[u8]{data: form.kinds.data, size: form.kinds.len}, Slice[remade.Made]{data: c.p.remade.data, size: c.p.remade.len}, homed, save, Slice[scan.Trial]{data: c.s.trials.data, size: c.s.trials.len}, cuts, Slice[bool]{data: c.s.joined.data, size: c.s.joined.len}, c.ties, Slice[u32]{data: c.s.chosen.data, size: c.s.chosen.len});
         if (sel err_scanned.err) { ret res[Allocation, Error].err{Error.scan{err_scanned.err}}; }
         if (scan.settled(r))     { ret finish(c, form, l, r, count); }
         val err_more: err[Error] = escalate(c, form, l, r);
