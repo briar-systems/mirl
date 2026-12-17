@@ -296,7 +296,7 @@ A half extension is the form `ext.low.u`, `ext.high.u`, `ext.low.s` or `ext.high
 
 `bitcast` gives the same bits as the stated type of the same bit width. It applies to integers, floats and vectors of them, since only those have a bit width in the type table.
 
-`ptrtoint` gives a pointer's address as an integer of the stated width, and `inttoptr` gives an integer as a pointer to that address.
+`ptrtoint` gives a pointer's address as an integer of the stated width, and `inttoptr` gives an integer as a pointer to that address. An address is an unsigned number as wide as its pointer. `ptrtoint` to a narrower integer keeps the address's low bits and to a wider one extends it with zeros, and `inttoptr` of a narrower integer extends it with zeros and of a wider one keeps its low bits, so `inttoptr` of an `i8` holding `0x80` is the address `0x80` on every target. Where addressing is physical, the address legalisation (`mirl.legal.address`) puts each at the pointer's width, so a target selects both at that width alone.
 
 `itof.s` and `itof.u` round to nearest even. `ftoi.s` and `ftoi.u` round toward zero, saturate at the range of the integer type and give 0 for a not-a-number. `fpromote` converts to a wider format exactly and `fdemote` converts to a narrower one rounding to nearest even.
 
