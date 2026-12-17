@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-17
+
+### Fixed
+
+- A large copy or fill on wasm called the shared routine without any routine being delivered, so every wasm build refused it. The routine is now delivered by the same pass that calls it, so no target can have one without the other. With bulk memory in the build, wasm moves a copy or fill past the inline threshold with `memory.copy` or `memory.fill`, and below it keeps the inline loads and stores (#751).
+
+### Changed
+
+- In a constant-time function, a copy or fill with a secret length is refused even where one instruction could perform it (#751).
+
 ## [0.32.0] - 2026-12-17
 
 ### Added
