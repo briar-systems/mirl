@@ -64,6 +64,7 @@ use std.allocator.arena;
 use std.collections.slice.Slice;
 use std.collections.vector;
 
+use lists: mirl.base.slice;
 use mirl.ir.body;
 use mirl.ir.cfg.graph;
 use mirl.ir.cfg.graph.NONE;
@@ -87,7 +88,9 @@ use mirl.ir.type.table.Type;
 use mirl.ir.value.Declaration;
 use mirl.ir.value.Def;
 use mirl.pass.analysis;
+use live_of: mirl.pass.analysis.live;
 use mirl.pass.analysis.live.Liveness;
+use mirl.pass.cache;
 use mirl.pass.record.Context;
 use mirl.pass.record.Ground;
 use mirl.pass.record.Kind;
@@ -103,8 +106,8 @@ use mirl.transform.pool;
 
 use rf: masc.core.register;
 
-# the pass: it adds parameters and arguments and moves no edge, so only the control flow analyses outlive it
-pub val HOIST: Pass = Pass{name: "hoist", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_LIVENESS, preserves: analysis.FLOW, time: Time.breaks{}, applies: registered};
+# the pass: it adds parameters and arguments and moves no edge
+pub val HOIST: Pass = Pass{name: "hoist", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_LIVENESS, time: Time.breaks{}, applies: registered};
 
 # the bank of the integers and addresses
 val GENERAL: usize = 0;
@@ -264,7 +267,7 @@ fun registers(c: *Context, scratch: *allocator.Allocator, out: *u32) err[refusal
 # whether value `v` is one the liveness holds: defined by a block or an instruction, and known to it
 fun tracked(b: *Body, live: *Liveness, v: Value) bool {
     val def: Def = b.values.data[v].def;
-    ret !(sel def.constant) && !(sel def.removed) && v::u32 < live.values;
+    ret !(sel def.constant) && !(sel def.removed) && v::u32 < live_of.known(live);
 }
 
 # the most values of each bank live at once at any point of a loop's blocks, by a walk back through each block from
@@ -272,7 +275,7 @@ fun tracked(b: *Body, live: *Liveness, v: Value) bool {
 fun peak(m: *module.Module, b: *Body, live: *Liveness, blocks: Slice[u32], scratch: *allocator.Allocator, out: *u32) err[refusal.Error] {
     out[GENERAL] = 0;
     out[OTHER]   = 0;
-    val words:   usize                      = ((live.values + 63) / 64)::usize;
+    val words:   usize                      = ((live_of.known(live) + 63) / 64)::usize;
     val res_set: res[*u64, allocator.Error] = allocator.zallocate[u64](scratch, words + 1);
     if (sel res_set.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_set.err}}; }
     val set:  *u64               = res_set.ok;
@@ -286,7 +289,7 @@ fun peak(m: *module.Module, b: *Body, live: *Liveness, blocks: Slice[u32], scrat
         }
         vector.clear[u32](?seen);
         var n:    [2]u32     = [2]u32{0, 0};
-        val held: Slice[u32] = graph.list[u32](?live.live_out, blocks.data[k]);
+        val held: Slice[u32] = live_of.out_of(live, blocks.data[k]);
         var h:    usize      = 0;
         for (h < held.size) {
             val err_read: err[refusal.Error] = read(m, b, live, set, ?seen, ?n[0], held.data[h]);
@@ -351,9 +354,38 @@ fun read(m: *module.Module, b: *Body, live: *Liveness, set: *u64, seen: *vector.
     ret err[refusal.Error].ok{};
 }
 
+# the most values of each bank live at once in each outermost loop, two words a loop, from the liveness as the first
+# loop to need it found it, before any edit of the function. a loop's edits add values only its own blocks read, so
+# what they leave live in another loop stands
+# ---
+# measured: whether the peaks are found
+# most:     per loop, the peak of each bank, from the loop that found them on
+rec Peaks {
+    measured: bool;
+    most:     vector.Vector[u32];
+}
+
+# find the peaks of loop `from` and every outermost loop after it
+fun measure(c: *Context, f: Function, b: *Body, l: *Loops, from: u32, scratch: *allocator.Allocator, p: *Peaks) err[refusal.Error] {
+    val res_live: res[*Liveness, refusal.Error] = analysis.liveness_of(c.cache, f);
+    if (sel res_live.err) { ret err[refusal.Error].err{res_live.err}; }
+    val err_room: err[allocator.Error] = lists.reset[u32](?p.most, (loops.count(l) * 2)::usize, 0);
+    if (sel err_room.err) { ret err[refusal.Error].err{refusal.Error.alloc{err_room.err}}; }
+    var n: u32 = from;
+    for (n < loops.count(l)) {
+        if (loops.loop(l, n).parent == NONE) {
+            val err_peak: err[refusal.Error] = peak(c.m, b, res_live.ok, loops.body(l, n), scratch, ?p.most.data[(n * 2)::usize]);
+            if (sel err_peak.err) { ret err_peak; }
+        }
+        n = n + 1;
+    }
+    p.measured = true;
+    ret err[refusal.Error].ok{};
+}
+
 # carry each constant the blocks of loop `n` read that the target makes again at each read, as the loop's pressure
 # admits, through a new parameter of its header, answering whether one was
-fun carry(c: *Context, f: Function, l: *Loops, n: u32, scratch: *allocator.Allocator) res[bool, refusal.Error] {
+fun carry(c: *Context, f: Function, l: *Loops, n: u32, scratch: *allocator.Allocator, peaks: *Peaks) res[bool, refusal.Error] {
     val res_body: res[*Body, module.Error] = module.body(c.m, f);
     if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
     val b:      *Body      = res_body.ok;
@@ -414,13 +446,13 @@ fun carry(c: *Context, f: Function, l: *Loops, n: u32, scratch: *allocator.Alloc
     if (constants.len == 0) { ret res[bool, refusal.Error].ok{false}; }
     # the registers each bank leaves free at the loop's peak, which the constants take, the most read first
     var free:     [2]u32             = [2]u32{0, 0};
-    var most:     [2]u32             = [2]u32{0, 0};
     val err_regs: err[refusal.Error] = registers(c, scratch, ?free[0]);
     if (sel err_regs.err) { ret res[bool, refusal.Error].err{err_regs.err}; }
-    val res_live: res[*Liveness, refusal.Error] = analysis.liveness_of(c.cache, f);
-    if (sel res_live.err) { ret res[bool, refusal.Error].err{res_live.err}; }
-    val err_peak: err[refusal.Error] = peak(c.m, b, res_live.ok, blocks, scratch, ?most[0]);
-    if (sel err_peak.err) { ret res[bool, refusal.Error].err{err_peak.err}; }
+    if (!peaks.measured) {
+        val err_measured: err[refusal.Error] = measure(c, f, b, l, n, scratch, peaks);
+        if (sel err_measured.err) { ret res[bool, refusal.Error].err{err_measured.err}; }
+    }
+    val most: *u32  = ?peaks.most.data[(n * 2)::usize];
     var bank: usize = GENERAL;
     for (bank <= OTHER) {
         if (most[bank] < free[bank]) { free[bank] = free[bank] - most[bank]; }
@@ -496,22 +528,28 @@ fun carry(c: *Context, f: Function, l: *Loops, n: u32, scratch: *allocator.Alloc
 
 # carry the constants of each outermost loop of one function
 fun visit(u: *Unit) res[bool, refusal.Error] {
-    val c:            *Context                   = u.context;
-    val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
-    if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
-    val l:        *Loops               = res_loops_of.ok;
+    val c:        *Context             = u.context;
     var ar:       arena.Arena;
     val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
     if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
     fin { arena.dnit(?ar); }
     var scratch: allocator.Allocator;
     arena.allocator(?scratch, ?ar);
-    var changed: bool = false;
-    var n:       u32  = 0;
+    var peaks: Peaks = Peaks{measured: false, most: vector.init[u32](c.m.a)};
+    fin { vector.dnit[u32](?peaks.most); }
+    # a carry adds header parameters and uses and changes no edge, so the loops stand through every carry
+    val res_was: res[cache.Set, refusal.Error] = cache.pin(c.cache, u.f, analysis.OF_LOOPS);
+    if (sel res_was.err) { ret res[bool, refusal.Error].err{res_was.err}; }
+    fin { cache.unpin(c.cache, res_was.ok); }
+    val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+    if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
+    val l:       *Loops = res_loops_of.ok;
+    var changed: bool   = false;
+    var n:       u32    = 0;
     for (n < loops.count(l)) {
         if (loops.loop(l, n).parent == NONE) {
             arena.reset(?ar);
-            val res_done: res[bool, refusal.Error] = carry(c, u.f, l, n, ?scratch);
+            val res_done: res[bool, refusal.Error] = carry(c, u.f, l, n, ?scratch, ?peaks);
             if (sel res_done.err) { ret res_done; }
             if (res_done.ok)      { changed = true; }
         }

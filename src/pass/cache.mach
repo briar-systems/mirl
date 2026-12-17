@@ -1,12 +1,17 @@
-# the analysis cache: each analysis of a function computed on request and kept
-# until a pass that does not preserve it changes the function
+# the analysis cache: each analysis of a function computed on request, kept, and brought up to date from the body's
+# journal before it is read again
 #
-# an analysis is a row of a registry, keyed by its position. a row may need
-# rows before it, and dropping an analysis drops every analysis that needs it,
-# so nothing is served that was computed from something stale. a pass that
-# changes a function and then asks about it again forgets it first.
+# an analysis is a row of a registry, keyed by its position. a row may need rows before it, and dropping an analysis,
+# or computing it again, drops every analysis that needs it, so nothing is served that was computed from something
+# gone. each analysis held records the revision of the body it answers for (`mirl.ir.journal`). a query of one the
+# body has moved past brings the rows it needs up to date first, then hands the row the changes made since, which it
+# applies in place or turns down, and one turned down, or one whose changes the journal no longer holds, is computed
+# again. so every read answers for the body as it stands, and no pass forgets or keeps anything by hand.
+# doc/analysis/journal.md states the contract each row keeps.
 
 use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
 use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
@@ -16,10 +21,14 @@ use std.types.string.str;
 use std.allocator;
 use std.collections.slice.Slice;
 use std.collections.vector;
+use std.system.panic;
 
 use mirl.base.fail.keep;
 use mirl.ir.id.Function;
+use mirl.ir.journal;
+use mirl.ir.journal.Journal;
 use mirl.ir.module.Module;
+use mirl.ir.stamp.Stamp;
 use mirl.pass.analysis.arguments.Footprint;
 use mirl.pass.refusal;
 use mirl.target.basis.Basis;
@@ -39,6 +48,9 @@ pub val NONE: Set = 0;
 
 # every analysis
 pub val ALL: Set = 0xffffffffffffffff;
+
+# whether this build of mirl can check every update against a new compute, which a debug build can
+val CHECKABLE: bool = $mach.build.mode == $mach.mode.debug;
 
 # a set of one analysis
 pub fun one(a: Analysis) Set {
@@ -61,30 +73,57 @@ pub def Compute: fun(*Cache, Function) res[ptr, refusal.Error];
 # give back an analysis a compute made
 pub def Release: fun(*allocator.Allocator, ptr) err[allocator.Error];
 
+# bring an analysis of a function up to date in place with the changes its body's journal holds since the revision it
+# answers for, the rows it needs up to date already: true where it now answers as a new compute would, false where it
+# cannot, so it is computed again, or why it failed, which gives it up
+pub def Update: fun(*Cache, Function, ptr, Slice[journal.Entry]) res[bool, refusal.Error];
+
+# whether two analyses of a function give the same answers, the first brought up to date and the second new
+pub def Same: fun(*Cache, Function, ptr, ptr) bool;
+
+# the stamp an analysis carries, which its reads vouch for (`mirl.ir.stamp`)
+pub def Stamped: fun(ptr) *Stamp;
+
 # one analysis of the registry
 # ---
 # name:    its name
 # needs:   the analyses before it that it is computed from
 # compute: how it is computed
 # release: how it is given back
-# flow:    only changes to blocks or edges can invalidate it
+# update:  how it is brought up to date, nil for a row computed again after any change
+# same:    how an update is checked against a new compute, nil for a row whose updates hold nothing to compare
+# stamp:   the stamp of an analysis of the row, nil for a row that holds no fact of the body past a query and reads
+#          only analyses that carry one
 pub rec Row {
     name:    str;
     needs:   Set;
     compute: Compute;
     release: Release;
-    flow:    bool;
+    update:  Update;
+    same:    Same;
+    stamp:   Stamped;
 }
 
 # optional per-function counters for one analysis
 # ---
-# builds: successful computations
-# hits:   existing answers reused
-# drops:  invalidations before cache teardown
+# builds:  computations
+# updates: changes brought in place in place of a computation
+# hits:    answers reused with nothing changed
+# drops:   analyses given up before cache teardown
 pub rec Activity {
-    builds: u32;
-    hits:   u32;
-    drops:  u32;
+    builds:  u32;
+    updates: u32;
+    hits:    u32;
+    drops:   u32;
+}
+
+# one analysis of one function as the cache holds it
+# ---
+# value:    the analysis, nil where none is held
+# revision: the revision of the body it answers for
+rec Held {
+    value:    ptr;
+    revision: u64;
 }
 
 # the analyses of a module's functions
@@ -94,25 +133,27 @@ pub rec Activity {
 # basis:     the build's selection, none when no family opened a build, which
 #            analyses of sizes read for the layout of vectors
 # rows:      the registry
-# slots:     each function's analyses, a row's apart, nil where none is held
+# slots:     each function's analyses, a row's apart
 # arguments: parameter effects from the latest call graph analysis
-# revisions: control flow revision of each cached function
-# flow:      rows that only depend on the control flow graph
 # tracking:  whether to collect analysis counters
 # activity:  counters in the same order as slots while tracking
 # allowed:   the rows the reader running now may ask for, closed over what each needs
+# checking:  whether every update is compared to a new compute before it is read, trapping on a difference
+# pinned:    the rows of function `held` the reader running now reads as of the revision it pinned them at (`pin`)
+# held:      the function whose rows are pinned
 pub rec Cache {
     m:         *Module;
     t:         *Target;
     basis:     opt[*Basis];
     rows:      Slice[Row];
-    slots:     vector.Vector[ptr];
+    slots:     vector.Vector[Held];
     arguments: vector.Vector[Footprint];
-    revisions: vector.Vector[u64];
-    flow:      Set;
     tracking:  bool;
     activity:  vector.Vector[Activity];
     allowed:   Set;
+    checking:  bool;
+    pinned:    Set;
+    held:      Function;
 }
 
 # the first registry row that needs itself or a row after it, or the row
@@ -142,18 +183,17 @@ pub fun closed(rows: Slice[Row], s: Set) Set {
 # an empty cache over a registry that `check` accepts, for a reader that asks for the rows `reads` and the rows
 # they need. the driver names the rows of each pass as it runs it
 pub fun init(m: *Module, t: *Target, basis: opt[*Basis], rows: Slice[Row], reads: Set) Cache {
-    var flow: Set   = NONE;
-    var i:    usize = 0;
-    for (i < rows.size) {
-        if (rows.data[i].flow) { flow = with(flow, i::u32); }
-        i = i + 1;
-    }
     ret Cache{
-        m:         m, t: t, basis: basis, rows: rows, flow: flow,
-        slots:     vector.init[ptr](m.a), arguments: vector.init[Footprint](m.a),
-        revisions: vector.init[u64](m.a), activity: vector.init[Activity](m.a),
-        allowed:   closed(rows, reads)
+        m:        m, t: t, basis: basis, rows: rows,
+        slots:    vector.init[Held](m.a), arguments: vector.init[Footprint](m.a),
+        activity: vector.init[Activity](m.a),
+        allowed:  closed(rows, reads)
     };
+}
+
+# check every update against a new compute from now on, where the build of mirl is a debug one and `on` holds
+pub fun checks(c: *Cache, on: bool) {
+    c.checking = CHECKABLE && on;
 }
 
 # let the reader that runs next ask for the rows `reads` and the rows they need, and no other
@@ -164,9 +204,8 @@ pub fun reader(c: *Cache, reads: Set) {
 # give back every analysis held, and the cache's storage
 pub fun dnit(c: *Cache) err[allocator.Error] {
     var err_failed: err[allocator.Error] = drop_all(c, NONE);
-    keep(?err_failed, vector.dnit[u64](?c.revisions));
     keep(?err_failed, vector.dnit[Activity](?c.activity));
-    keep(?err_failed, vector.dnit[ptr](?c.slots));
+    keep(?err_failed, vector.dnit[Held](?c.slots));
     keep(?err_failed, vector.dnit[Footprint](?c.arguments));
     ret err_failed;
 }
@@ -175,49 +214,244 @@ fun width(c: *Cache) usize {
     ret c.rows.size;
 }
 
-# the slot of an analysis of a function, grown to reach it
-fun slot(c: *Cache, f: Function, a: Analysis) res[*ptr, allocator.Error] {
-    val at: usize = f::usize * width(c) + a::usize;
-    for (c.flow != NONE && c.revisions.len <= f::usize) {
-        val added: res[usize, allocator.Error] = vector.push[u64](?c.revisions, 0);
-        if (sel added.err) { ret res[*ptr, allocator.Error].err{added.err}; }
-    }
-    for (c.tracking && c.activity.len <= at) {
-        val added: res[usize, allocator.Error] = vector.push[Activity](?c.activity, Activity{});
-        if (sel added.err) { ret res[*ptr, allocator.Error].err{added.err}; }
-    }
-    for (c.slots.len <= at) {
-        val res_pushed: res[usize, allocator.Error] = vector.push[ptr](?c.slots, nil);
-        if (sel res_pushed.err) { ret res[*ptr, allocator.Error].err{res_pushed.err}; }
-    }
-    ret res[*ptr, allocator.Error].ok{?c.slots.data[at]};
+# the journal of a function's body
+fun journal_of(c: *Cache, f: Function) *Journal {
+    ret ?c.m.functions.data[f].body.journal;
 }
 
-# an analysis of a function, computed now unless the cache holds it
+# the slot of an analysis of a function, grown to reach it
+fun slot(c: *Cache, f: Function, a: Analysis) res[*Held, allocator.Error] {
+    val at: usize = f::usize * width(c) + a::usize;
+    for (c.tracking && c.activity.len <= at) {
+        val added: res[usize, allocator.Error] = vector.push[Activity](?c.activity, Activity{});
+        if (sel added.err) { ret res[*Held, allocator.Error].err{added.err}; }
+    }
+    for (c.slots.len <= at) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[Held](?c.slots, Held{value: nil, revision: 0});
+        if (sel res_pushed.err) { ret res[*Held, allocator.Error].err{res_pushed.err}; }
+    }
+    ret res[*Held, allocator.Error].ok{?c.slots.data[at]};
+}
+
+# whether the cache holds any analysis of the function whose slots start at `base`
+fun holding(c: *Cache, base: usize) bool {
+    var i: usize = 0;
+    for (i < width(c) && base + i < c.slots.len) {
+        if (c.slots.data[base + i].value != nil) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# an analysis of a function as the body stands, computed now unless the cache holds it, and brought up to date
+# where the body changed since it was found
 # ---
 # c:   the cache
 # f:   the function
 # a:   the analysis, a row of the registry
-# ret: the analysis, valid until the cache drops it, or why it was refused: a row
-#      the reader did not name is a defect of its record
+# ret: the analysis, valid until the body or the cache next changes, or why it was refused: a row the reader did
+#      not name is a defect of its record
 pub fun get(c: *Cache, f: Function, a: Analysis) res[ptr, refusal.Error] {
     if (a::usize >= width(c)) { ret res[ptr, refusal.Error].err{refusal.Error.reason{"no registry row has this analysis"}}; }
     if (!holds(c.allowed, a)) { ret res[ptr, refusal.Error].err{refusal.Error.unneeded{a}}; }
-    val res_slot: res[*ptr, allocator.Error] = slot(c, f, a);
+    ret current(c, f, a);
+}
+
+# an analysis of a function as the body stands, the reader's rows not asked
+fun current(c: *Cache, f: Function, a: Analysis) res[ptr, refusal.Error] {
+    val res_slot: res[*Held, allocator.Error] = slot(c, f, a);
     if (sel res_slot.err) { ret res[ptr, refusal.Error].err{refusal.Error.alloc{res_slot.err}}; }
-    val at: usize = f::usize * width(c) + a::usize;
-    if (@res_slot.ok != nil) {
-        if (c.tracking) { c.activity.data[at].hits = c.activity.data[at].hits + 1; }
-        ret res[ptr, refusal.Error].ok{@res_slot.ok};
+    val at:  usize = f::usize * width(c) + a::usize;
+    val now: u64   = journal.revision(journal_of(c, f));
+    if (pinned(c, f, a)) {
+        if (res_slot.ok.value == nil) { panic.panic("mirl: a pinned analysis was dropped"); }
+        ret res[ptr, refusal.Error].ok{res_slot.ok.value};
     }
+    if (res_slot.ok.value != nil && res_slot.ok.revision == now) {
+        if (c.tracking) { c.activity.data[at].hits = c.activity.data[at].hits + 1; }
+        ret res[ptr, refusal.Error].ok{res_slot.ok.value};
+    }
+    if (res_slot.ok.value != nil) {
+        val res_synced: res[bool, refusal.Error] = sync(c, f, a);
+        if (sel res_synced.err) { ret res[ptr, refusal.Error].err{res_synced.err}; }
+        if (res_synced.ok)      { ret res[ptr, refusal.Error].ok{c.slots.data[at].value}; }
+    }
+    ret build(c, f, a);
+}
+
+# mark an analysis as answering for the body as it stands, its reads checked from now on where the cache checks them
+fun stamped(c: *Cache, f: Function, a: Analysis, value: ptr) {
+    stamp_at(c, f, a, value, journal.revision(journal_of(c, f)), c.checking);
+}
+
+# mark an analysis as answering for revision `at` of the body, its reads checked from now on where `checked` holds
+fun stamp_at(c: *Cache, f: Function, a: Analysis, value: ptr, at: u64, checked: bool) {
+    val row: *Row = ?c.rows.data[a];
+    if (row.stamp == nil) { ret; }
+    val of: Stamped = row.stamp;
+    val s:  *Stamp  = of(value);
+    s.functions = nil;
+    if (checked) { s.functions = ?c.m.functions; }
+    s.f  = f;
+    s.at = at;
+}
+
+# whether a row of a function is pinned
+fun pinned(c: *Cache, f: Function, a: Analysis) bool {
+    ret f == c.held && holds(c.pinned, a);
+}
+
+# trap where an analysis about to be brought up to date or computed would read a pinned one the body moved past: the
+# reader pins every row it reads while it holds any (`pin`)
+fun unpinned_needs(c: *Cache, f: Function, a: Analysis) {
+    if (c.pinned == NONE || f != c.held) { ret; }
+    val now:   u64 = journal.revision(journal_of(c, f));
+    val needs: Set = closed(c.rows, c.rows.data[a].needs);
+    var n:     u32 = 0;
+    for (n < a) {
+        if (holds(needs, n) && holds(c.pinned, n)) {
+            val h: Held = c.slots.data[f::usize * width(c) + n::usize];
+            if (h.value != nil && h.revision != now) { panic.panic("mirl: an analysis was read over one its reader pinned before an edit"); }
+        }
+        n = n + 1;
+    }
+}
+
+# pin rows of a function and the rows they need: the reader reads them as of the body as it stands now, through edits
+# it makes after, until it unpins them, and the cache brings none of them up to date meanwhile. a reader pins what it
+# reads across its own edits where it knows those edits leave the facts it asks standing, and says why where it pins
+# ---
+# c:    the cache
+# f:    the function
+# rows: the rows, each one the reader names
+# ret:  the rows pinned before, which `unpin` restores, or why one could not be read
+pub fun pin(c: *Cache, f: Function, rows: Set) res[Set, refusal.Error] {
+    val was: Set = c.pinned;
+    if (was != NONE && f != c.held) { panic.panic("mirl: analyses of two functions were pinned at once"); }
+    val all: Set = closed(c.rows, rows);
+    var a:   u32 = 0;
+    for (a::usize < width(c)) {
+        if (holds(all, a) && !holds(was, a)) {
+            val res_now: res[ptr, refusal.Error] = get(c, f, a);
+            if (sel res_now.err) { ret res[Set, refusal.Error].err{res_now.err}; }
+            stamp_at(c, f, a, res_now.ok, journal.revision(journal_of(c, f)), false);
+        }
+        a = a + 1;
+    }
+    c.held   = f;
+    c.pinned = was | all;
+    ret res[Set, refusal.Error].ok{was};
+}
+
+# unpin the rows `pin` pinned past those pinned before it. a reader that reads one of them after an edit since reads
+# it again from the cache
+# ---
+# c:   the cache
+# was: what `pin` gave
+pub fun unpin(c: *Cache, was: Set) {
+    val f:    Function = c.held;
+    val base: usize    = f::usize * width(c);
+    var a:    u32      = 0;
+    for (a::usize < width(c)) {
+        if (holds(c.pinned, a) && !holds(was, a) && base + a::usize < c.slots.len) {
+            val h: Held = c.slots.data[base + a::usize];
+            if (h.value != nil) { stamp_at(c, f, a, h.value, h.revision, c.checking); }
+        }
+        a = a + 1;
+    }
+    c.pinned = was;
+}
+
+# bring a held analysis up to date: the rows it needs first, which may compute one of them again and drop it with
+# them, then the changes since its revision, applied by its row. true where it now answers for the body as it
+# stands, false where it was dropped to be computed again
+fun sync(c: *Cache, f: Function, a: Analysis) res[bool, refusal.Error] {
+    val row: *Row  = ?c.rows.data[a];
+    var n:   usize = 0;
+    for (n < a::usize) {
+        if (holds(row.needs, n::u32)) {
+            val res_need: res[ptr, refusal.Error] = current(c, f, n::u32);
+            if (sel res_need.err) { ret res[bool, refusal.Error].err{res_need.err}; }
+        }
+        n = n + 1;
+    }
+    val at: usize = f::usize * width(c) + a::usize;
+    if (c.slots.data[at].value == nil) { ret res[bool, refusal.Error].ok{false}; }
+    unpinned_needs(c, f, a);
+    val j:           *Journal                  = journal_of(c, f);
+    val opt_changes: opt[Slice[journal.Entry]] = journal.since(j, c.slots.data[at].revision);
+    if (row.update == nil)    { ret given_up(c, f, a); }
+    if (sel opt_changes.none) { ret given_up(c, f, a); }
+    val update: Update = row.update;
+    # the row reads what it holds as of the body it is brought to
+    stamped(c, f, a, c.slots.data[at].value);
+    val res_updated: res[bool, refusal.Error] = update(c, f, c.slots.data[at].value, opt_changes.some);
+    if (sel res_updated.err) {
+        val err_dropped: err[allocator.Error] = drop_row(c, f, a);
+        if (sel err_dropped.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_dropped.err}}; }
+        ret res[bool, refusal.Error].err{res_updated.err};
+    }
+    if (!res_updated.ok) { ret given_up(c, f, a); }
+    c.slots.data[at].revision = journal.revision(j);
+    if (c.tracking) { c.activity.data[at].updates = c.activity.data[at].updates + 1; }
+    if (c.checking) {
+        val err_checked: err[refusal.Error] = checked(c, f, a);
+        if (sel err_checked.err) { ret res[bool, refusal.Error].err{err_checked.err}; }
+    }
+    trim(c, f);
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# drop an analysis its row could not bring up to date, so it is computed again
+fun given_up(c: *Cache, f: Function, a: Analysis) res[bool, refusal.Error] {
+    val err_dropped: err[allocator.Error] = drop_row(c, f, a);
+    if (sel err_dropped.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_dropped.err}}; }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# compute an analysis the cache does not hold and hold it, the body's journal kept from then on
+fun build(c: *Cache, f: Function, a: Analysis) res[ptr, refusal.Error] {
+    unpinned_needs(c, f, a);
     val compute:  Compute                 = c.rows.data[a].compute;
     val res_made: res[ptr, refusal.Error] = compute(c, f);
     if (sel res_made.err) { ret res_made; }
     # nested queries may move the buffer but preserve slot indices
-    if (c.tracking)       { c.activity.data[at].builds = c.activity.data[at].builds + 1; }
-    if (holds(c.flow, a)) { c.revisions.data[f] = c.m.functions.data[f].body.topology; }
-    c.slots.data[at] = res_made.ok;
+    val base: usize = f::usize * width(c);
+    val at:   usize = base + a::usize;
+    if (!holding(c, base)) { journal.open(journal_of(c, f)); }
+    if (c.tracking)        { c.activity.data[at].builds = c.activity.data[at].builds + 1; }
+    c.slots.data[at] = Held{value: res_made.ok, revision: journal.revision(journal_of(c, f))};
+    stamped(c, f, a, res_made.ok);
     ret res_made;
+}
+
+# compare an analysis just brought up to date with one a cache of its own computes afresh, and trap on a difference:
+# an update that answers otherwise than a compute is a defect of its row
+fun checked(c: *Cache, f: Function, a: Analysis) err[refusal.Error] {
+    val row: *Row = ?c.rows.data[a];
+    if (row.same == nil) { ret err[refusal.Error].ok{}; }
+    var fresh: Cache = init(c.m, c.t, c.basis, c.rows, one(a));
+    fin { val err_gone: err[allocator.Error] = dnit(?fresh); }
+    val res_fresh: res[ptr, refusal.Error] = get(?fresh, f, a);
+    if (sel res_fresh.err) { ret err[refusal.Error].err{res_fresh.err}; }
+    val same: Same = row.same;
+    if (!same(c, f, c.slots.data[f::usize * width(c) + a::usize].value, res_fresh.ok)) {
+        panic.panic("mirl: an analysis brought up to date from the journal differs from a new compute of it");
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# forget the journal's entries every analysis held of a function has read past
+fun trim(c: *Cache, f: Function) {
+    val base:   usize = f::usize * width(c);
+    var oldest: u64   = journal.revision(journal_of(c, f));
+    var i:      usize = 0;
+    for (i < width(c) && base + i < c.slots.len) {
+        val h: Held = c.slots.data[base + i];
+        if (h.value != nil && h.revision < oldest) { oldest = h.revision; }
+        i = i + 1;
+    }
+    journal.trim(journal_of(c, f), oldest);
 }
 
 # the analyses a kept set leaves: those it holds whose needs it leaves too
@@ -233,36 +467,40 @@ fun closure(c: *Cache, kept: Set) Set {
     ret left;
 }
 
-# give back every analysis of the function at slot base outside left, the
-# ones that need others first
-fun drop_from(c: *Cache, base: usize, left: Set) err[allocator.Error] {
+# give back every analysis of function f outside left, the ones that need others first, and stop keeping its
+# body's journal once none is held
+fun drop_from(c: *Cache, f: usize, left: Set) err[allocator.Error] {
+    val base:       usize                = f * width(c);
+    val had:        bool                 = holding(c, base);
     var err_failed: err[allocator.Error] = err[allocator.Error].ok{};
     var i:          usize                = width(c);
     for (i > 0) {
         i = i - 1;
         val at: usize = base + i;
-        if (at < c.slots.len && c.slots.data[at] != nil && !holds(left, (i::u32))) {
-            keep(?err_failed, c.rows.data[i].release(c.m.a, c.slots.data[at]));
-            if (c.tracking) { c.activity.data[at].drops = c.activity.data[at].drops + 1; }
-            c.slots.data[at] = nil;
+        if (at < c.slots.len && c.slots.data[at].value != nil && !holds(left, (i::u32))) {
+            keep(?err_failed, c.rows.data[i].release(c.m.a, c.slots.data[at].value));
+            if (c.tracking && at < c.activity.len) { c.activity.data[at].drops = c.activity.data[at].drops + 1; }
+            c.slots.data[at].value = nil;
         }
     }
+    if (had && !holding(c, base) && f < c.m.functions.len) { journal.close(journal_of(c, (f::u32))); }
     ret err_failed;
 }
 
-# drop every analysis of a function outside kept, and every one that needs a
-# dropped one
+# drop one analysis of a function and every one that needs it
+fun drop_row(c: *Cache, f: Function, a: Analysis) err[allocator.Error] {
+    ret drop_from(c, f::usize, closure(c, ALL & ~one(a)));
+}
+
+# drop every analysis of a function outside kept, and every one that needs a dropped one, for a change to what the
+# analyses read beside the body, which its journal does not hold: the call graph's facts (`arguments`)
 # ---
 # c:    the cache
 # f:    the function
 # kept: the analyses that stay valid
 # ret:  ok, or the first release the allocator refused
 pub fun drop(c: *Cache, f: Function, kept: Set) err[allocator.Error] {
-    var preserved: Set = kept;
-    if (f::usize < c.revisions.len && f::usize < c.m.functions.len && c.revisions.data[f] == c.m.functions.data[f].body.topology) {
-        preserved = preserved | c.flow;
-    }
-    ret drop_from(c, f::usize * width(c), closure(c, preserved));
+    ret drop_from(c, f::usize, closure(c, kept));
 }
 
 # drop every analysis of every function outside kept, and every one that
@@ -271,20 +509,49 @@ pub fun drop_all(c: *Cache, kept: Set) err[allocator.Error] {
     if (width(c) == 0) { ret err[allocator.Error].ok{}; }
     val left:       Set                  = closure(c, kept);
     var err_failed: err[allocator.Error] = err[allocator.Error].ok{};
-    var base:       usize                = 0;
-    for (base < c.slots.len) {
-        keep(?err_failed, drop_from(c, base, left));
-        base = base + width(c);
+    var f:          usize                = 0;
+    for (f * width(c) < c.slots.len) {
+        keep(?err_failed, drop_from(c, f, left));
+        f = f + 1;
     }
     ret err_failed;
 }
 
 # erase every analysis before a function id can be reused
 pub fun discard(c: *Cache, f: Function) err[allocator.Error] {
-    ret drop_from(c, f::usize * width(c), NONE);
+    ret drop_from(c, f::usize, NONE);
 }
 
-# forget the facts affected by an edit within a pass
-pub fun forget(c: *Cache, f: Function) err[allocator.Error] {
-    ret drop(c, f, NONE);
+# after a pass changed a function: drop each analysis of it the body moved past whose row computes it again after
+# any change, so nothing is held that only a compute could bring up to date, and where the cache checks, bring every
+# other one up to date, so an update no pass read is compared to a new compute too. one its row gives up is dropped,
+# never computed here
+# ---
+# c:   the cache
+# f:   the function
+# ret: ok, or why bringing one up to date failed
+pub fun settle(c: *Cache, f: Function) err[refusal.Error] {
+    val base: usize = f::usize * width(c);
+    if (base >= c.slots.len) { ret err[refusal.Error].ok{}; }
+    val now:     u64 = journal.revision(journal_of(c, f));
+    val reading: Set = c.allowed;
+    # the rows brought up to date here read the rows they need, which no pass names
+    c.allowed = ALL;
+    fin { c.allowed = reading; }
+    var i: usize = 0;
+    for (i < width(c)) {
+        val h: Held = c.slots.data[base + i];
+        if (h.value != nil && h.revision != now) {
+            if (c.rows.data[i].update == nil) {
+                val err_dropped: err[allocator.Error] = drop_row(c, f, (i::u32));
+                if (sel err_dropped.err) { ret err[refusal.Error].err{refusal.Error.alloc{err_dropped.err}}; }
+            }
+            or (c.checking) {
+                val res_now: res[bool, refusal.Error] = sync(c, f, (i::u32));
+                if (sel res_now.err) { ret err[refusal.Error].err{res_now.err}; }
+            }
+        }
+        i = i + 1;
+    }
+    ret err[refusal.Error].ok{};
 }
