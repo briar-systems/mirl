@@ -1,0 +1,426 @@
+# three-input logic: a tree of and, or, xor and not over at most three distinct values becomes one `logic` whose
+# truth immediate is the tree's truth table, where a vector unit the function's code meets packs `logic` at the
+# tree's type
+#
+# a tree is rooted at an and, or, xor or not of a vector of integers, open to a rewrite (`mirl.opt.truth.open`). an
+# inner node is another such instruction of the root's block and type whose result has exactly one use, an operand
+# of its parent, so taking the tree into one instruction computes each inner value once and nothing else reads it.
+# a node read by more than one operand stays a leaf, and stands as the root of its own tree.
+#
+# a tree splits into cells, each one `logic` over at most three distinct leaves, and a leaf of a cell that is an inner
+# node is the root of the cell below it. the split is the one of fewest instructions, by dynamic programming over the
+# trees: the cost of a node is one instruction for the cell rooted at it and the costs of the inner nodes that are
+# leaves of that cell, the least of these over every cell rooted at the node. a cell has at most `MOST_NODES` nodes.
+# a cell of one node stays the opcode it is, since `logic` saves nothing over it.
+#
+# the truth table is the cell evaluated over the bytes 0xf0, 0xcc and 0xaa standing for its first, second and third
+# leaf, in the order the tree reads them from the left: bit `4a + 2b + c` of the byte the cell gives is the cell's
+# value at leaf bits a, b and c, as `logic` reads its immediate. a cell of fewer than three leaves reads its first leaf
+# again in the places it has none, which its table does not depend on.
+#
+# the rewrite adds no branch and no memory access, keeps the type and the secrecy of the root and reads only what
+# the tree read, so it keeps constant time. the inner nodes it leaves unread are dead code removal's.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.build.builder;
+use mirl.build.builder.Builder;
+use mirl.build.failure;
+use mirl.ir.form;
+use mirl.ir.function.Body;
+use mirl.ir.function.ConstantTime;
+use mirl.ir.id.Block;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Request;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
+use mirl.opt.truth;
+use mirl.pass.analysis;
+use mirl.pass.record.Context;
+use mirl.pass.record.Frames;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.target.capability;
+use mirl.target.capability.LaneType;
+use units: mirl.target.vector;
+
+# the pass: it puts a `logic` in the slot of each tree's root and never touches an edge or a block
+pub val LOGIC: Pass = Pass{name: "logic", kind: Kind.optimise{}, scope: Scope.function{visit}, preserves: analysis.FLOW, time: Time.keeps{}, counts: "three-input logic formed", frames: Frames.kept{}};
+
+# the most nodes a cell has, and the most leaves
+pub val MOST_NODES:  u32 = 8;
+pub val MOST_LEAVES: u32 = 3;
+
+# the byte standing for each leaf in a truth table: bit k of leaf i's byte is bit `2 - i` of k, so bit k of the byte
+# a cell gives is its value where its leaves hold the bits k spells, the first leaf's highest
+pub val PATTERNS: [3]u8 = [3]u8{0xf0, 0xcc, 0xaa};
+
+# a cell: the nodes it takes into one `logic`, its root first, and the distinct leaves it reads
+# ---
+# nodes:  the nodes, the first `count`
+# count:  how many nodes
+# leaves: the leaves, the first `reads`
+# below:  for each leaf, the inner node it is the result of, the root of the cell below, or `NO_INSTRUCTION`
+# reads:  how many leaves
+pub rec Cell {
+    nodes:  [8]Instruction;
+    count:  u32;
+    leaves: [3]Value;
+    below:  [3]Instruction;
+    reads:  u32;
+}
+
+# the least cost of a node's tree and the cell rooted at the node that gives it
+# ---
+# known: whether it is computed
+# cost:  the instructions the tree takes
+# cell:  the cell
+rec Best {
+    known: bool;
+    cost:  u32;
+    cell:  Cell;
+}
+
+# one visit
+# ---
+# c:     the run's context, whose basis is the visited function's
+# f:     the function
+# b:     its body
+# time:  how it requires constant time
+# best:  the best cell of each instruction, by its id
+# count: how many `logic` it made
+rec Work {
+    c:     *Context;
+    f:     Function;
+    b:     *Body;
+    time:  ConstantTime;
+    best:  *Best;
+    count: u64;
+}
+
+# the search for a node's best cell: the cell so far, the values whose part it has not decided yet and the best cell
+# found. a node adds at most one pending value net, so they never pass two and one for each node after the root
+# ---
+# cell:    the cell so far
+# pending: the values to decide, the first `left`
+# left:    how many
+# best:    the best cell found
+# cost:    its cost, none found while it is `NONE`
+rec Search {
+    cell:    Cell;
+    pending: [16]Value;
+    left:    u32;
+    best:    Cell;
+    cost:    u32;
+}
+
+val NONE: u32 = 0xffffffff;
+
+fun unread() refusal.Error {
+    ret refusal.Error.reason{"the target's vector units could not be read"};
+}
+
+# whether an opcode is one a tree is made of
+fun bitwise(code: Opcode) bool {
+    ret code == table.AND || code == table.OR || code == table.XOR || code == table.NOT;
+}
+
+# the instruction whose one result a value is, nil for a parameter or a constant
+fun defining(w: *Work, v: Value) *InstructionData {
+    val def: *Def = ?w.b.values.data[v].def;
+    if (!(sel def.result)) { ret nil; }
+    ret ?w.b.instructions.data[def.result.instruction];
+}
+
+# whether an instruction may be a node of a tree of type `ty` in block `at`
+fun node(w: *Work, d: *InstructionData, ty: Type, at: Block) bool {
+    if (!bitwise(d.opcode))         { ret false; }
+    if (!truth.open(w.c.m, w.f, d)) { ret false; }
+    if (!(sel d.place.placed))      { ret false; }
+    if (d.place.placed != at)       { ret false; }
+    ret w.b.values.data[d.results.data[0]].type == ty;
+}
+
+# the instruction value `v` is the result of where it is an inner node of a tree of type `ty` in block `at`: a node
+# whose result has one use, none for any other value
+fun inner(w: *Work, v: Value, ty: Type, at: Block) opt[Instruction] {
+    if (w.b.values.data[v].uses.len != 1) { ret opt[Instruction].none{}; }
+    val def: *Def = ?w.b.values.data[v].def;
+    if (!(sel def.result)) { ret opt[Instruction].none{}; }
+    val i: Instruction = def.result.instruction;
+    if (!node(w, ?w.b.instructions.data[i], ty, at)) { ret opt[Instruction].none{}; }
+    ret opt[Instruction].some{i};
+}
+
+# whether a unit the function's code meets packs `logic` over `lanes` integer lanes of `bits` directly
+fun packed_vector(w: *Work, bits: u32, lanes: u32) res[bool, refusal.Error] {
+    val v: capability.Vectors = w.c.t.caps.vectors;
+    if (!(sel v.units)) { ret res[bool, refusal.Error].ok{false}; }
+    val lane: LaneType = LaneType.integer{bits};
+    if (units.untimed(w.c.basis, w.time, lane, table.LOGIC, form.WHOLE)) { ret res[bool, refusal.Error].ok{false}; }
+    var i: usize = 0;
+    for (i < v.units.size) {
+        val u:          *capability.Unit       = ?v.units.data[i];
+        val res_direct: res[bool, units.Error] = units.direct(w.c.basis, w.time, u, table.LOGIC, form.WHOLE, lane, lane);
+        if (sel res_direct.err) { ret res[bool, refusal.Error].err{unread()}; }
+        if (res_direct.ok) {
+            val res_holds: res[bool, units.Error] = units.holds_for(w.c.basis, w.time, u, lane, lanes);
+            if (sel res_holds.err) { ret res[bool, refusal.Error].err{unread()}; }
+            if (res_holds.ok)      { ret res[bool, refusal.Error].ok{true}; }
+        }
+        i = i + 1;
+    }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# whether the function computes `logic` of a type packed: a vector of integers a unit packs it for
+fun packed(w: *Work, ty: Type) res[bool, refusal.Error] {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?w.c.m.types, ty);
+    if (sel res_shape.err)          { ret res[bool, refusal.Error].ok{false}; }
+    if (!(sel res_shape.ok.vector)) { ret res[bool, refusal.Error].ok{false}; }
+    val lanes:    u32                                     = res_shape.ok.vector.lanes;
+    val res_lane: res[type_table.Shape, type_table.Error] = type_table.shape(?w.c.m.types, res_shape.ok.vector.element);
+    if (sel res_lane.err)           { ret res[bool, refusal.Error].ok{false}; }
+    if (!(sel res_lane.ok.integer)) { ret res[bool, refusal.Error].ok{false}; }
+    ret packed_vector(w, res_lane.ok.integer.width, lanes);
+}
+
+# the place of a value among a cell's leaves, none where it is none of them
+fun leaf_of(c: *Cell, v: Value) opt[u32] {
+    var k: u32 = 0;
+    for (k < c.reads) {
+        if (c.leaves[k] == v) { ret opt[u32].some{k}; }
+        k = k + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# the truth table a cell computes: the byte its root gives with each leaf standing for its pattern
+pub fun table_of(b: *Body, c: *Cell) u8 {
+    ret evaluate(b, c, b.instructions.data[c.nodes[0]].results.data[0]);
+}
+
+# the byte value `v` of a cell gives, a leaf its pattern and a node the operation of what it reads
+fun evaluate(b: *Body, c: *Cell, v: Value) u8 {
+    val opt_leaf: opt[u32] = leaf_of(c, v);
+    if (sel opt_leaf.some) { ret PATTERNS[opt_leaf.some]; }
+    val def: Def = b.values.data[v].def;
+    if (!(sel def.result)) { ret 0; }
+    val d: *InstructionData = ?b.instructions.data[def.result.instruction];
+    val x: u8               = evaluate(b, c, d.operands.data[0]);
+    if (d.opcode == table.NOT) { ret ~x; }
+    val y: u8 = evaluate(b, c, d.operands.data[1]);
+    if (d.opcode == table.AND) { ret x & y; }
+    if (d.opcode == table.OR)  { ret x | y; }
+    ret x ^ y;
+}
+
+# the least cost of the tree node `i` roots and the cell rooted at it that gives it, computed once
+fun best_of(w: *Work, i: Instruction, ty: Type, at: Block) *Best {
+    val got: *Best = ?w.best[i];
+    if (got.known) { ret got; }
+    var s: Search;
+    s.cell.nodes[0] = i;
+    s.cell.count    = 1;
+    s.cost          = NONE;
+    push_operands(w, ?s, i);
+    search(w, ?s, ty, at);
+    got.known = true;
+    got.cost  = s.cost;
+    got.cell  = s.best;
+    ret got;
+}
+
+# put what node `i` reads on the search's pending values, its first operand on top, so the search meets the leaves
+# in the order the tree reads them from the left
+fun push_operands(w: *Work, s: *Search, i: Instruction) {
+    val d: *InstructionData = ?w.b.instructions.data[i];
+    var k: usize            = d.operands.len;
+    for (k > 0) {
+        k                 = k - 1;
+        s.pending[s.left] = d.operands.data[k];
+        s.left            = s.left + 1;
+    }
+}
+
+# decide the pending values one by one, each a leaf or, where it is an inner node, a node of the cell, keeping the
+# cell of least cost each full decision gives
+fun search(w: *Work, s: *Search, ty: Type, at: Block) {
+    if (s.left == 0) {
+        var cost: u32 = 1;
+        var k:    u32 = 0;
+        for (k < s.cell.reads) {
+            s.cell.below[k] = NO_INSTRUCTION;
+            val opt_inner: opt[Instruction] = inner(w, s.cell.leaves[k], ty, at);
+            if (sel opt_inner.some) {
+                s.cell.below[k] = opt_inner.some;
+                cost            = cost + best_of(w, opt_inner.some, ty, at).cost;
+            }
+            k = k + 1;
+        }
+        if (cost < s.cost) {
+            s.cost = cost;
+            s.best = s.cell;
+        }
+        ret;
+    }
+    s.left = s.left - 1;
+    val v: Value = s.pending[s.left];
+
+    val opt_inner: opt[Instruction] = inner(w, v, ty, at);
+    if (sel opt_inner.some) {
+        val count: u32 = s.cell.count;
+        if (count < MOST_NODES) {
+            val left: u32 = s.left;
+            s.cell.nodes[count] = opt_inner.some;
+            s.cell.count        = count + 1;
+            push_operands(w, s, opt_inner.some);
+            search(w, s, ty, at);
+            s.cell.count = count;
+            s.left       = left;
+        }
+    }
+
+    val opt_leaf: opt[u32] = leaf_of(?s.cell, v);
+    if (sel opt_leaf.some) { search(w, s, ty, at); }
+    or (s.cell.reads < MOST_LEAVES) {
+        s.cell.leaves[s.cell.reads] = v;
+        s.cell.reads                = s.cell.reads + 1;
+        search(w, s, ty, at);
+        s.cell.reads = s.cell.reads - 1;
+    }
+
+    s.pending[s.left] = v;
+    s.left            = s.left + 1;
+}
+
+# put the `logic` of the best cell of node `i`, which the search has found, in its slot, then do the same for each
+# cell below it
+fun form_cell(w: *Work, bld: *Builder, i: Instruction) res[bool, refusal.Error] {
+    val cell: Cell = w.best[i].cell;
+    if (cell.count > 1) {
+        var ops: [3]Value = [3]Value{cell.leaves[0], cell.leaves[0], cell.leaves[0]};
+        var k:   u32      = 1;
+        for (k < cell.reads) {
+            ops[k] = cell.leaves[k];
+            k      = k + 1;
+        }
+        var imm: [1]Immediate = [1]Immediate{Immediate.truth{table_of(w.b, ?cell)}};
+        builder.derive(bld, i);
+        builder.replacing(bld, i);
+        builder.value(bld, Request{opcode: table.LOGIC, operands: Slice[Value]{data: ?ops[0], size: 3}, immediates: Slice[Immediate]{data: ?imm[0], size: 1}, targets: Slice[Branch]{data: nil, size: 0}});
+        val err_built: err[failure.Error] = builder.done(bld);
+        if (sel err_built.err) { ret res[bool, refusal.Error].err{refusal.Error.build{err_built.err}}; }
+        w.count = w.count + 1;
+    }
+    var k: u32 = 0;
+    for (k < cell.reads) {
+        if (cell.below[k] != NO_INSTRUCTION) {
+            val res_formed: res[bool, refusal.Error] = form_cell(w, bld, cell.below[k]);
+            if (sel res_formed.err) { ret res_formed; }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# whether instruction `i` roots a tree: a node of its own block and type that is no inner node of another
+fun root(w: *Work, i: Instruction) bool {
+    val d: *InstructionData = ?w.b.instructions.data[i];
+    if (!(sel d.place.placed)) { ret false; }
+    if (d.results.len != 1)    { ret false; }
+    val at: Block = d.place.placed;
+    val ty: Type  = w.b.values.data[d.results.data[0]].type;
+    if (!node(w, d, ty, at)) { ret false; }
+    val v: Value = d.results.data[0];
+    if (w.b.values.data[v].uses.len != 1) { ret true; }
+    val user: Instruction = w.b.values.data[v].uses.data[0].instruction;
+    ret !node(w, ?w.b.instructions.data[user], ty, at);
+}
+
+# form the trees of one function
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val b: *Body = res_body.ok;
+
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+
+    var roots: vector.Vector[Instruction] = vector.init[Instruction](?scratch);
+    var w:     Work                       = Work{c: c, f: u.f, b: b, time: c.m.functions.data[u.f].data.constant_time, best: nil, count: 0};
+    var k:     usize                      = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            var i: Instruction = b.blocks.data[k].first;
+            for (i != NO_INSTRUCTION) {
+                if (root(?w, i)) {
+                    val res_packed: res[bool, refusal.Error] = packed(?w, b.values.data[b.instructions.data[i].results.data[0]].type);
+                    if (sel res_packed.err) { ret res_packed; }
+                    if (res_packed.ok) {
+                        val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?roots, i);
+                        if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+                    }
+                }
+                i = b.instructions.data[i].next;
+            }
+        }
+        k = k + 1;
+    }
+    if (roots.len == 0) { ret res[bool, refusal.Error].ok{false}; }
+
+    val res_best: res[*Best, allocator.Error] = allocator.zallocate[Best](?scratch, b.instructions.len);
+    if (sel res_best.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_best.err}}; }
+    w.best = res_best.ok;
+
+    k = 0;
+    for (k < roots.len) {
+        val d: *InstructionData = ?b.instructions.data[roots.data[k]];
+        if (sel d.place.placed) {
+            val found: *Best = best_of(?w, roots.data[k], b.values.data[d.results.data[0]].type, d.place.placed);
+            if (found.cost == NONE) { ret res[bool, refusal.Error].err{refusal.Error.reason{"a tree of three-input logic found no cell"}}; }
+        }
+        k = k + 1;
+    }
+    var bld: Builder = builder.make(c.m);
+    builder.enter(?bld, u.f);
+    k = 0;
+    for (k < roots.len) {
+        val res_formed: res[bool, refusal.Error] = form_cell(?w, ?bld, roots.data[k]);
+        if (sel res_formed.err) { ret res_formed; }
+        k = k + 1;
+    }
+    did(c, u.f, w.count);
+    ret res[bool, refusal.Error].ok{w.count != 0};
+}

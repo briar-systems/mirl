@@ -201,6 +201,7 @@ The kind records who writes an opcode, and is not a rule the verifier holds. A f
 | integer arithmetic | `add`, `sub`, `mul`, `div.s`, `div.u`, `rem.s`, `rem.u`, `neg` | source |
 | bitwise and shifts | `and`, `or`, `xor`, `not`, `shl`, `shr.u`, `shr.s` | source |
 | rotates | `rotl`, `rotr` | lowered, by the algebraic pass from shifts (`mirl.opt.algebraic`) |
+| three-input logic | `logic` | lowered, from a tree of `and`, `or`, `xor` and `not` over at most three values where a vector unit packs it (`mirl.opt.logic`) |
 | integer comparisons | `eq`, `ne`, `lt.s`, `le.s`, `lt.u`, `le.u` | source |
 | bit counting | `popcnt`, `clz`, `ctz`, `bswap` | source |
 | overflow flags | `add.ov.s`, `add.ov.u`, `sub.ov.s`, `sub.ov.u`, `mul.ov.s`, `mul.ov.u` | both: `add.ov.u` and `sub.ov.u` are lowered, the carries of wide arithmetic (`mirl.legal.wide.words`) and of a sum compared against its operand (`mirl.opt.overflow`), and all six are evaluated by a front end's constant folding through their rows |
@@ -278,7 +279,7 @@ A `checked` flag on a division or remainder says its zero divisor and, for a sig
 
 A shift takes its count as an unsigned integer of the same type as the shifted operand. A shift by the width or more gives 0 for `shl` and `shr.u`, and for `shr.s` it gives every bit equal to the sign bit of the shifted operand. `rotl` and `rotr` rotate an integer left or right, the bits shifted out at one end coming back in at the other, by a count of the same type taken modulo the width, so every count is defined.
 
-`and`, `or` and `xor` are bitwise. The comparisons `eq`, `ne` and the signed and unsigned orderings give an `i1`, or a vector of `i1` for vector operands. An ordering is less than or less than or equal, and the other two are those with their operands exchanged: `a > b` is `lt.s(b, a)`. Either operand of an ordering may be a constant, and only `eq` and `ne` are exchanged freely.
+`and`, `or` and `xor` are bitwise. `logic` applies a function of three bits at each bit position of its three operands, which share one integer or vector type: bit i of the result is bit `4a + 2b + c` of its `truth` immediate, a byte, where a, b and c are bit i of the first, second and third operand. The truth table of a function is the function evaluated over the bytes 0xf0, 0xcc and 0xaa standing for the three operands, so the exclusive or of three is 0x96 and the majority 0xe8. Only a pass makes `logic`, since the pattern it stands for, any tree of `and`, `or`, `xor` and `not` over three values, is no fixed pattern selection could match (section 5.6), and the pass makes it only at a type a vector unit of the target packs it at. The comparisons `eq`, `ne` and the signed and unsigned orderings give an `i1`, or a vector of `i1` for vector operands. An ordering is less than or less than or equal, and the other two are those with their operands exchanged: `a > b` is `lt.s(b, a)`. Either operand of an ordering may be a constant, and only `eq` and `ne` are exchanged freely.
 
 `popcnt` counts one bits and `bswap` reverses the bytes of an integer whose width is a whole number of bytes. `clz` and `ctz` count leading and trailing zero bits, and both give the width of the operand when it is zero.
 
