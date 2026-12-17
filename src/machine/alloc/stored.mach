@@ -1,0 +1,946 @@
+# the frame slots a function keeps its address in, the bytes of them its instructions write, and the values a store of
+# the input leaves in one that still holds them wherever they are reloaded
+#
+# a slot's bytes are its root's: the slot itself, or the slot the chain of `function.Within` it lies in ends at, from
+# the offset the chain adds up. a root keeps its address in when it is a local of fixed size and its address is never
+# anything but the base of an access. an instruction names it, or a slot within it, only as a marker, as a location of
+# a copy, spill or reload, as the slot of a slot address, or as the frame base of an access with no segment, symbol or
+# write back, and every virtual register holding its address, read as the storage rule follows one before allocation
+# (`remade.frames`), is read only as such a base, as the base of a memory access its row states
+# (`addressed.accessed_base`) or as the source of a move to a register holding the same root, a copy of its class or
+# an offset relation (`remade.moved`). any other read of such a register, any other instruction naming the slot, and a
+# slot address or a copy into a register holding anything else let the root's address out. then nothing reaches a
+# kept root but those, so the bytes an instruction writes there are the ones it states (`written`): a copy, spill or
+# marker writes its slot's bytes, an access whose frame base is a slot of the root writes the bytes its displacement
+# and width place, every byte where an index adds to it, and a row writing memory through a register holding the
+# root's address may write any byte of it. a call or an access through a register holding no slot's address writes
+# none of a kept root. a slot of the input whose root lets its address out may change by any write of memory, so the
+# value map and the contents proof hold nothing in it (`escaped`).
+#
+# a plain store writes a register of a virtual register whole to bytes of a kept root, as a spill of it to a slot of
+# those bytes would (`plain`): a copy or spill of the register into a slot of fixed size, or a row of two operands,
+# the register and an address whose base is a slot of a kept root and its displacement alone, whose one access writes
+# the register's low bits there by the very row the frame code stores a register of its class at that width by
+# (`Sizes.stores`). the value map and the contents proof take a row's plain store as that spill, to the bytes it
+# writes, and every other write of a kept root as clearing the bytes it writes, so a reload from bytes a plain store
+# wrote is proved as a reload from a spill slot is.
+#
+# a value has a home (`homes`) where a plain store of it can stand for its spill: one instruction writes it, the whole
+# of its register and naming it nowhere else, the first plain store of it after that write in the same block writes it
+# at the bytes and width a spill of it would take, with no instruction between the two that leaves registers undefined
+# beyond its row, and the bytes hold it at every other read of it: on every path to the read the store came after the
+# last write of the value and the last write of any of those bytes. that is a forward problem over the blocks
+# (`mirl.ir.cfg.flow`), whose facts are the candidates' bytes not holding their value, made at the entry, at a write
+# of the value and at a write of the bytes, and ended at the plain store. a read between the value's write and its
+# store reads the piece the write leaves open, so it needs no reload. the allocator then reloads the value from its
+# home, the store's slot or a slot within it at the store's displacement, and never stores it: the store of the input
+# is its spill. with s slots, i instructions, r register operands, c candidates and h the candidates held into or out
+# of a block summed over the blocks, the reading is O(s + i + r) and the problem O(c + i + r + h).
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.base.fail.keep;
+use mirl.base.slice;
+use mirl.ir.cfg.flow;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.graph.Graph;
+use mirl.ir.cfg.graph.Lists;
+use mirl.machine.addressed;
+use mirl.machine.alloc.live;
+use mirl.machine.alloc.location;
+use mirl.machine.alloc.location.Locations;
+use mirl.machine.alloc.remade;
+use mirl.machine.alloc.remade.At;
+use mirl.machine.alloc.remade.Made;
+use mirl.machine.function;
+use mirl.machine.function.Function;
+use mirl.machine.function.SlotData;
+use mirl.machine.instruction;
+use mirl.machine.instruction.InstructionData;
+use mirl.machine.instruction.Opcode;
+use mirl.machine.operand;
+use mirl.machine.operand.Address;
+use mirl.machine.operand.Instruction;
+use mirl.machine.operand.Operand;
+use mirl.machine.operand.Register;
+use mirl.machine.operand.Slot;
+use mirl.machine.pseudo;
+
+use masc.core.effect;
+use masc.core.field;
+use mo:   masc.core.operand;
+use rows: masc.core.row;
+
+# no slot, root, value or instruction
+pub val NONE: u32 = 0xffffffff;
+
+# the end of bytes that run to wherever the access reaches, an access at no known offset
+pub val ANY: u64 = 0xffffffffffffffff;
+
+# bytes of a root slot, from `start` up to `end`, ANY for every byte of it
+pub rec Bytes {
+    root:  u32;
+    start: u64;
+    end:   u64;
+}
+
+# whether two runs of bytes share one
+pub fun overlap(x: Bytes, y: Bytes) bool {
+    if (x.root != y.root)             { ret false; }
+    if (x.end == ANY || y.end == ANY) { ret true; }
+    ret x.start < y.end && y.start < x.end;
+}
+
+# the frame reading of a function
+# ---
+# slots: each slot, the bytes of its root it is
+# kept:  each slot, whether its root keeps its address in
+# held:  each virtual register, the root whose address it holds at every write, as the storage rule reads it, NONE
+#        for none
+pub rec Frames {
+    slots: vector.Vector[Bytes];
+    kept:  vector.Vector[bool];
+    held:  vector.Vector[u32];
+}
+
+# a plain store
+# ---
+# data:  the operand of the register it stores
+# slot:  its address's frame base
+# disp:  its address's displacement
+# bytes: the bytes it writes
+pub rec Plain {
+    data:  u32;
+    slot:  Slot;
+    disp:  u64;
+    bytes: Bytes;
+}
+
+# a value's home: the bytes within a slot a plain store of it leaves it in, which hold it wherever it is reloaded
+# ---
+# store: the plain store, NONE for a value of no home
+# slot:  the slot the store's address names
+# disp:  its displacement into that slot
+# size:  the bytes it writes, the size of a spill slot of the value
+pub rec Home {
+    store: Instruction;
+    slot:  Slot;
+    disp:  u64;
+    size:  u64;
+}
+
+# no home
+pub val HOMELESS: Home = Home{store: NONE, slot: 0, disp: 0, size: 0};
+
+# a reading holding nothing yet
+pub fun frames_init(a: *allocator.Allocator) Frames {
+    ret Frames{slots: vector.init[Bytes](a), kept: vector.init[bool](a), held: vector.init[u32](a)};
+}
+
+# a reading of no function, its storage kept
+pub fun frames_clear(fr: *Frames) {
+    vector.clear[Bytes](?fr.slots);
+    vector.clear[bool](?fr.kept);
+    vector.clear[u32](?fr.held);
+}
+
+# give back a reading's storage
+pub fun frames_dnit(fr: *Frames) err[allocator.Error] {
+    var err_failed: err[allocator.Error] = vector.dnit[Bytes](?fr.slots);
+    keep(?err_failed, vector.dnit[bool](?fr.kept));
+    keep(?err_failed, vector.dnit[u32](?fr.held));
+    ret err_failed;
+}
+
+# whether slot `s` of the function read is in a root that keeps its address in
+pub fun kept(fr: *Frames, s: u32) bool {
+    ret s::usize < fr.kept.len && fr.kept.data[s];
+}
+
+fun escape(fr: *Frames, root: u32) {
+    if (root != NONE) { fr.kept.data[root] = false; }
+}
+
+# the root a virtual register holds the address of, NONE for none or a register the reading does not number
+fun held_by(fr: *Frames, v: u32) u32 {
+    if (v::usize >= fr.held.len) { ret NONE; }
+    ret fr.held.data[v];
+}
+
+# the root of a register an operand names, NONE for one holding no root's address
+fun held_of(fr: *Frames, r: opt[Register]) u32 {
+    if (sel r.none) { ret NONE; }
+    val reg: Register = r.some;
+    if (sel reg.virtual) { ret held_by(fr, reg.virtual); }
+    ret NONE;
+}
+
+# whether an address is a plain one: a register or frame base and a displacement, no index, segment, symbol or write
+# back
+fun plain_address(a: Address) bool {
+    if (sel a.index.some || sel a.segment.some || operand.symbolic(a)) { ret false; }
+    ret a.mode == mo.OFFSET;
+}
+
+# whether operand `n` of `d` is an address it accesses memory through, its base and any index added, with no segment,
+# symbol or write back
+fun accessed(d: *InstructionData, n: u32, a: Address) bool {
+    val op: Opcode = d.opcode;
+    if (!(sel op.row) || sel a.segment.some || operand.symbolic(a) || operand.writes_back(a)) { ret false; }
+    ret addressed.accesses(d, n);
+}
+
+# whether operand `n` of `d` is read only as the source of an offset relation into a register holding root `r`
+fun moved_within(fr: *Frames, d: *InstructionData, n: u32, r: u32) bool {
+    val opt_moved: opt[remade.Moved] = remade.moved(d);
+    if (sel opt_moved.none)       { ret false; }
+    if (opt_moved.some.from != n) { ret false; }
+    val to: Operand = d.operands.data[opt_moved.some.to::usize];
+    if (sel to.virtual) { ret held_by(fr, to.virtual) == r; }
+    ret false;
+}
+
+# the roots a pseudo lets out: a slot address into a register holding another root, a copy into one holding another,
+# and any other naming of a slot or a register holding a root
+fun pseudo_escapes(fr: *Frames, d: *InstructionData, p: pseudo.Pseudo) {
+    if (pseudo.marks(p)) { ret; }
+    if (p == pseudo.ADDRESS && d.operands.size == 3) {
+        val dest: Operand = d.operands.data[0];
+        val at:   Operand = d.operands.data[1];
+        if (sel at.slot) {
+            var root: u32 = root_of(fr, at.slot);
+            if (sel dest.virtual) {
+                if (held_by(fr, dest.virtual) == root) { root = NONE; }
+            }
+            escape(fr, root);
+        }
+        ret;
+    }
+    val count: usize = d.operands.size;
+    val half:  usize = count / 2;
+    val moves: bool  = pseudo.copies(p) && half * 2 == count;
+    var n:     usize = 0;
+    for (n < count) {
+        val o: Operand = d.operands.data[n];
+        if (sel o.slot) {
+            if (!moves) { escape(fr, root_of(fr, o.slot)); }
+        }
+        or (sel o.virtual) {
+            val r: u32 = held_by(fr, o.virtual);
+            if (r != NONE && (!moves || n >= half)) {
+                var into: u32 = NONE;
+                if (moves) {
+                    val to: Operand = d.operands.data[n - half];
+                    if (sel to.virtual) { into = held_by(fr, to.virtual); }
+                }
+                if (into != r) { escape(fr, r); }
+            }
+        }
+        or (sel o.member) { escape(fr, held_by(fr, o.member.virtual)); }
+        n = n + 1;
+    }
+}
+
+# the roots an instruction of rows, loops or inline blocks lets out
+fun row_escapes(fr: *Frames, d: *InstructionData) {
+    val op:    Opcode = d.opcode;
+    val count: u32    = d.operands.size::u32;
+    var n:     u32    = 0;
+    for (n < count) {
+        val o: Operand = d.operands.data[n::usize];
+        if (sel o.slot) { escape(fr, root_of(fr, o.slot)); }
+        or (sel o.address) {
+            val a:         Address   = o.address;
+            val kept:      bool      = accessed(d, n, a);
+            val opt_frame: opt[Slot] = a.frame;
+            if (sel opt_frame.some) {
+                if (!kept) { escape(fr, root_of(fr, opt_frame.some)); }
+            }
+            val base: u32 = held_of(fr, a.base);
+            if (base != NONE && !kept && !moved_within(fr, d, n, base)) { escape(fr, base); }
+            escape(fr, held_of(fr, a.index));
+            escape(fr, held_of(fr, a.segment));
+        }
+        or (sel o.virtual) {
+            val r: u32 = held_by(fr, o.virtual);
+            if (r != NONE && (instruction.role(op, count, n) & mo.READ) != 0) {
+                var based:    bool      = false;
+                val opt_base: opt[bool] = addressed.accessed_base(d, n);
+                if (sel opt_base.some)                    { based = opt_base.some; }
+                if (!based && !moved_within(fr, d, n, r)) { escape(fr, r); }
+            }
+        }
+        or (sel o.tied) {
+            escape(fr, held_of(fr, opt[Register].some{o.tied.source}));
+            escape(fr, held_of(fr, opt[Register].some{o.tied.dest}));
+        }
+        or (sel o.list)   { escape(fr, held_of(fr, opt[Register].some{o.list.first})); }
+        or (sel o.member) { escape(fr, held_by(fr, o.member.virtual)); }
+        n = n + 1;
+    }
+}
+
+# the frame reading of input function `f`, into `out`: the bytes of its root each slot is, which roots keep their
+# address in, and the root each virtual register holds the address of
+pub fun frames(a: *allocator.Allocator, f: *Function, out: *Frames) err[allocator.Error] {
+    val slots:      usize                = f.slots.len;
+    var err_failed: err[allocator.Error] = bytes_of(f, ?out.slots);
+    keep(?err_failed, slice.reset[bool](?out.kept, slots, false));
+    keep(?err_failed, slice.reset[u32](?out.held, f.virtuals.len, NONE));
+    if (sel err_failed.err) { ret err_failed; }
+    var s: usize = 0;
+    for (s < slots) {
+        val sd:   *SlotData     = ?f.slots.data[s];
+        val area: function.Area = sd.area;
+        out.kept.data[s] = sel area.local && sd.per == 0 && sd.size != 0;
+        s                = s + 1;
+    }
+    var at: vector.Vector[At] = vector.init[At](a);
+    fin { vector.dnit[At](?at); }
+    val err_read: err[allocator.Error] = remade.frames(a, f, true, ?at);
+    if (sel err_read.err) { ret err_read; }
+    var v: usize = 0;
+    for (v < at.len) {
+        val held: u32 = at.data[v].slot;
+        if (held != remade.NONE && held::usize < slots) { out.held.data[v] = root_of(out, held); }
+        v = v + 1;
+    }
+    var i: usize = 0;
+    for (i < f.instructions.len) {
+        val d:  *InstructionData = ?f.instructions.data[i];
+        val op: Opcode           = d.opcode;
+        if (sel op.pseudo) { pseudo_escapes(out, d, op.pseudo); }
+        or                 { row_escapes(out, d); }
+        i = i + 1;
+    }
+    s = 0;
+    for (s < slots) {
+        out.kept.data[s] = out.kept.data[root_of(out, s::u32)];
+        s                = s + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the bytes of its root each slot of `f` is, into `out`. a slot within another is its bytes at the offset it is
+# within it at, and a slot of a size that scales runs to the end of its root
+fun bytes_of(f: *Function, out: *vector.Vector[Bytes]) err[allocator.Error] {
+    val slots:      usize                = f.slots.len;
+    val err_filled: err[allocator.Error] = slice.reset[Bytes](out, slots, Bytes{root: NONE, start: 0, end: ANY});
+    if (sel err_filled.err) { ret err_filled; }
+    var s: usize = 0;
+    for (s < slots) {
+        val sd:    *SlotData     = ?f.slots.data[s];
+        val area:  function.Area = sd.area;
+        var root:  u32           = s::u32;
+        var start: u64           = 0;
+        if (sel area.within) {
+            if (area.within.slot::usize < s) {
+                root  = out.data[area.within.slot].root;
+                start = out.data[area.within.slot].start + area.within.offset;
+            }
+        }
+        var end: u64 = ANY;
+        if (sd.per == 0) { end = start + sd.size; }
+        out.data[s] = Bytes{root: root, start: start, end: end};
+        s           = s + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the bytes of its root each slot of `f` is, into `out`, and the slots whose bytes are in each root, into `rooted`, a
+# list per slot
+pub fun slot_bytes(a: *allocator.Allocator, f: *Function, out: *vector.Vector[Bytes], rooted: *Lists[u32]) err[allocator.Error] {
+    val err_read: err[allocator.Error] = bytes_of(f, out);
+    if (sel err_read.err) { ret err_read; }
+    var keys: vector.Vector[u32] = vector.init[u32](a);
+    var ids:  vector.Vector[u32] = vector.init[u32](a);
+    fin {
+        vector.dnit[u32](?keys);
+        vector.dnit[u32](?ids);
+    }
+    var err_failed: err[allocator.Error] = pushed(vector.reserve[u32](?keys, out.len));
+    keep(?err_failed, pushed(vector.reserve[u32](?ids, out.len)));
+    if (sel err_failed.err) { ret err_failed; }
+    var s: usize = 0;
+    for (s < out.len) {
+        vector.push[u32](?keys, out.data[s].root);
+        vector.push[u32](?ids, s::u32);
+        s = s + 1;
+    }
+    ret graph.group[u32](rooted, out.len::u32, Slice[u32]{data: keys.data, size: keys.len}, Slice[u32]{data: ids.data, size: ids.len});
+}
+
+# the root of slot `s` of a form whose first slots are the input's, NONE for one the reading does not number
+fun root_of(fr: *Frames, s: u32) u32 {
+    if (s::usize >= fr.slots.len) { ret NONE; }
+    ret fr.slots.data[s].root;
+}
+
+# whether slot `s` of a form whose first slots are the input's is one of the input's in a root that lets its address
+# out, so what it holds may change by any write of memory
+pub fun escaped(fr: *Frames, s: u32) bool {
+    ret s::usize < fr.kept.len && !fr.kept.data[s];
+}
+
+# the bytes an access of row `r` through operand `n` covers past `start`, ANY at its end where its width is no fixed
+# count of bytes
+fun extent(r: *rows.Row, n: u32, root: u32, start: i64) Bytes {
+    val whole: Bytes = Bytes{root: root, start: 0, end: ANY};
+    if (start < 0 || r.effect == nil) { ret whole; }
+    var k: u32 = 0;
+    for (k < r.effect.memory.len) {
+        val acc: effect.Access = r.effect.memory.at[k];
+        k = k + 1;
+        if (acc.operand::u32 != n) { cnt; }
+        val count: effect.Count = acc.width.count;
+        if (!(sel count.one) || acc.width.element.per != 0 || acc.width.element.fixed % 8 != 0) { ret whole; }
+        val at: i64 = start + acc.offset;
+        if (at < 0) { ret whole; }
+        ret Bytes{root: root, start: at::u64, end: at::u64 + (acc.width.element.fixed / 8)::u64};
+    }
+    ret whole;
+}
+
+# whether row `r` writes memory
+fun writes_memory(r: *rows.Row) bool {
+    var n: u32 = 0;
+    for (n < r.operands.len) {
+        if ((r.operands.at[n].role & mo.WRITE) != 0 && sel r.operands.at[n].shape.memory) { ret true; }
+        n = n + 1;
+    }
+    if (r.effect == nil) { ret false; }
+    var k: u32 = 0;
+    for (k < r.effect.memory.len) {
+        if ((r.effect.memory.at[k].role & mo.WRITE) != 0) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# whether row `r` writes memory through operand `n`
+fun writes_through(r: *rows.Row, n: u32) bool {
+    if (n >= r.operands.len)                                                          { ret false; }
+    if ((r.operands.at[n].role & mo.WRITE) != 0 && sel r.operands.at[n].shape.memory) { ret true; }
+    if (r.effect == nil)                                                              { ret false; }
+    var k: u32 = 0;
+    for (k < r.effect.memory.len) {
+        val acc: effect.Access = r.effect.memory.at[k];
+        if (acc.operand::u32 == n && acc.operand != field.NO_OPERAND && (acc.role & mo.WRITE) != 0) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# the input virtual register a register of the function `d` is in stands for
+fun input_of(origin: Slice[u32], v: u32) u32 {
+    if (origin.size == 0)        { ret v; }
+    if (v::usize >= origin.size) { ret NONE; }
+    ret origin.data[v];
+}
+
+# the bytes of kept roots instruction `d` writes, onto `out`, emptied first. `origin` gives each virtual register the
+# input's it stands for, empty where `d` is the input's own
+pub fun written(fr: *Frames, origin: Slice[u32], d: *InstructionData, out: *vector.Vector[Bytes]) err[allocator.Error] {
+    vector.clear[Bytes](out);
+    val op: Opcode = d.opcode;
+    if (sel op.pseudo) {
+        val p: pseudo.Pseudo = op.pseudo;
+        if (pseudo.marks(p) && d.operands.size == 1) {
+            val o: Operand = d.operands.data[0];
+            if (sel o.slot) {
+                if (kept(fr, o.slot)) { ret pushed(vector.push[Bytes](out, Bytes{root: root_of(fr, o.slot), start: 0, end: ANY})); }
+            }
+        }
+        if (!pseudo.copies(p)) { ret err[allocator.Error].ok{}; }
+        var k: usize = 0;
+        for (k < d.operands.size / 2) {
+            val o: Operand = d.operands.data[k];
+            k = k + 1;
+            if (!(sel o.slot))     { cnt; }
+            if (!kept(fr, o.slot)) { cnt; }
+            val res_pushed: res[usize, allocator.Error] = vector.push[Bytes](out, fr.slots.data[o.slot]);
+            if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+        }
+        ret err[allocator.Error].ok{};
+    }
+    if (!(sel op.row)) { ret err[allocator.Error].ok{}; }
+    val r:      *rows.Row = op.row;
+    val writes: bool      = writes_memory(r);
+    var n:      u32       = 0;
+    for (writes && n < d.operands.size::u32) {
+        val o: Operand = d.operands.data[n::usize];
+        n = n + 1;
+        var base: opt[Register] = opt[Register].none{};
+        if (sel o.address) {
+            val a:         Address   = o.address;
+            val opt_frame: opt[Slot] = a.frame;
+            if (sel opt_frame.some) {
+                if (kept(fr, opt_frame.some) && writes_through(r, n - 1)) {
+                    var start: i64 = fr.slots.data[opt_frame.some].start::i64 + a.disp;
+                    # an index reaches bytes the address states no bound on
+                    if (sel a.index.some) { start = -1; }
+                    val res_pushed: res[usize, allocator.Error] = vector.push[Bytes](out, extent(r, n - 1, root_of(fr, opt_frame.some), start));
+                    if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+                }
+            }
+            base = a.base;
+        }
+        or (sel o.virtual) { base = opt[Register].some{Register.virtual{o.virtual}}; }
+        if (sel base.none) { cnt; }
+        val b: Register = base.some;
+        if (!(sel b.virtual)) { cnt; }
+        # a write through a register holding a root's address may reach any byte of it
+        val root: u32 = held_by(fr, input_of(origin, b.virtual));
+        if (root != NONE && kept(fr, root)) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[Bytes](out, Bytes{root: root, start: 0, end: ANY});
+            if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+        }
+    }
+    ret err[allocator.Error].ok{};
+}
+
+fun pushed(r: res[usize, allocator.Error]) err[allocator.Error] {
+    if (sel r.err) { ret err[allocator.Error].err{r.err}; }
+    ret err[allocator.Error].ok{};
+}
+
+# the plain store instruction `d` of function `f` is, none for any other instruction
+# ---
+# fr:     the frame reading of the input, whose slots `f` begins with
+# f:      the function `d` is in
+# at:     the locations of the target
+# stores: the frame code's store row of each class at each size, by class key times 64 plus bytes less one
+# d:      the instruction
+pub fun plain(fr: *Frames, f: *Function, at: *Locations, stores: Slice[*rows.Row], d: *InstructionData) opt[Plain] {
+    val op: Opcode = d.opcode;
+    if (d.operands.size != 2) { ret opt[Plain].none{}; }
+    if (sel op.pseudo)        { ret copied(fr, d, op.pseudo); }
+    if (!(sel op.row))        { ret opt[Plain].none{}; }
+    val r: *rows.Row = op.row;
+    if (r.effect == nil || r.effect.memory.len != 1) { ret opt[Plain].none{}; }
+    var to:   u32 = NONE;
+    var data: u32 = NONE;
+    var n:    u32 = 0;
+    for (n < 2) {
+        val o: Operand = d.operands.data[n::usize];
+        if (sel o.address) { to = n; }
+        or (sel o.virtual) { data = n; }
+        n = n + 1;
+    }
+    if (to == NONE || data == NONE || !writes_through(r, to)) { ret opt[Plain].none{}; }
+    if ((instruction.role(op, 2, data) & mo.WRITE) != 0)      { ret opt[Plain].none{}; }
+    val addr: Operand = d.operands.data[to::usize];
+    val reg:  Operand = d.operands.data[data::usize];
+    if (!(sel addr.address)) { ret opt[Plain].none{}; }
+    if (!(sel reg.virtual))  { ret opt[Plain].none{}; }
+    val a:         Address       = addr.address;
+    val v:         u32           = reg.virtual;
+    val opt_frame: opt[Slot]     = a.frame;
+    val opt_base:  opt[Register] = a.base;
+    if (sel opt_frame.none)                                   { ret opt[Plain].none{}; }
+    if (sel opt_base.some || !plain_address(a) || a.disp < 0) { ret opt[Plain].none{}; }
+    val s: Slot = opt_frame.some;
+    if (!kept(fr, s)) { ret opt[Plain].none{}; }
+    val bytes: Bytes = extent(r, to, root_of(fr, s), fr.slots.data[s].start::i64 + a.disp);
+    if (bytes.end == ANY || bytes.end - bytes.start == 0 || bytes.end - bytes.start > 64) { ret opt[Plain].none{}; }
+    val opt_key: opt[u32] = location.key(at, function.class_of(f, v));
+    if (sel opt_key.none) { ret opt[Plain].none{}; }
+    val k: usize = opt_key.some::usize * 64 + (bytes.end - bytes.start - 1)::usize;
+    if (k >= stores.size || stores.data[k] != r) { ret opt[Plain].none{}; }
+    ret opt[Plain].some{Plain{data: data, slot: s, disp: a.disp::u64, bytes: bytes}};
+}
+
+# the plain store a copy of a register into a slot of a kept root of fixed size is, which moves the register to the
+# slot as a spill does
+fun copied(fr: *Frames, d: *InstructionData, p: pseudo.Pseudo) opt[Plain] {
+    if (p != pseudo.COPY && p != pseudo.SPILL) { ret opt[Plain].none{}; }
+    val to:   Operand = d.operands.data[0];
+    val from: Operand = d.operands.data[1];
+    if (!(sel to.slot))      { ret opt[Plain].none{}; }
+    if (!(sel from.virtual)) { ret opt[Plain].none{}; }
+    val s: Slot = to.slot;
+    if (!kept(fr, s) || fr.slots.data[s].end == ANY) { ret opt[Plain].none{}; }
+    ret opt[Plain].some{Plain{data: 1, slot: s, disp: 0, bytes: fr.slots.data[s]}};
+}
+
+# a candidate home, one fact of the home problem
+# ---
+# value:  the input virtual register
+# write:  the instruction that writes it
+# store:  the plain store of it
+# plain:  the store as `plain` reads it
+# failed: whether some read of the value may find its bytes not holding it
+rec Candidate {
+    value:  u32;
+    write:  Instruction;
+    store:  Instruction;
+    plain:  Plain;
+    failed: bool;
+}
+
+# what finding homes works in
+# ---
+# count:   each virtual register's writes, 2 for two or more
+# wrote:   each virtual register's last write
+# shut:    each virtual register no plain store may stand for, as one a write reads or leaves part of
+# of:      each virtual register's candidate, NONE for none
+# list:    the candidates
+# by_root: each slot, the candidates whose bytes are in it as their root
+# unheld:  each candidate, whether its bytes may not hold its value at the point walked
+# pending: each candidate, whether the point walked is between its write and its store in the write's block
+# dirty:   the candidates the block walked set either of those for
+# bytes:   the bytes an instruction writes
+rec Find {
+    fr:      *Frames;
+    f:       *Function;
+    count:   vector.Vector[u8];
+    wrote:   vector.Vector[u32];
+    shut:    vector.Vector[bool];
+    of:      vector.Vector[u32];
+    list:    vector.Vector[Candidate];
+    by_root: Lists[u32];
+    unheld:  vector.Vector[bool];
+    pending: vector.Vector[bool];
+    dirty:   vector.Vector[u32];
+    bytes:   vector.Vector[Bytes];
+}
+
+fun counted(x: *Find, v: u32, i: Instruction) {
+    if (x.count.data[v] < 2) { x.count.data[v] = x.count.data[v] + 1; }
+    x.wrote.data[v] = i;
+}
+
+# the writes of each virtual register by `d`, and the registers it leaves part of or reads as it writes
+fun count_writes(x: *Find, d: *InstructionData, i: Instruction) {
+    val count: u32 = d.operands.size::u32;
+    var n:     u32 = 0;
+    for (n < count) {
+        val o:    Operand = d.operands.data[n::usize];
+        val role: mo.Role = instruction.stated_role(x.f.set, d, n);
+        if (sel o.virtual) {
+            if ((role & mo.WRITE) != 0) {
+                counted(x, o.virtual, i);
+                if ((role & mo.READ) != 0 || live.partly(x.f, d.opcode, n, o.virtual)) { x.shut.data[o.virtual] = true; }
+            }
+        }
+        or (sel o.tied) {
+            val dest: Register = o.tied.dest;
+            if (sel dest.virtual) { counted(x, dest.virtual, i); }
+        }
+        or (sel o.member) { x.shut.data[o.member.virtual] = true; }
+        or (sel o.list) {
+            val first: Register = o.list.first;
+            if (sel first.virtual) { x.shut.data[first.virtual] = true; }
+        }
+        or (sel o.address) {
+            val opt_base: opt[Register] = o.address.base;
+            if (sel opt_base.some) {
+                val b: Register = opt_base.some;
+                if (sel b.virtual) {
+                    if (operand.writes_back(o.address)) { x.shut.data[b.virtual] = true; }
+                }
+            }
+        }
+        n = n + 1;
+    }
+}
+
+# how many operand registers of `d` name virtual register `v`
+fun named_count(d: *InstructionData, v: u32) u32 {
+    var names: [operand.MOST_NAMED]Register;
+    var seen:  u32   = 0;
+    var n:     usize = 0;
+    for (n < d.operands.size) {
+        val k: u32 = operand.named(d.operands.data[n], ?names[0]);
+        var j: u32 = 0;
+        for (j < k) {
+            val reg: Register = names[j];
+            if (sel reg.virtual) {
+                if (reg.virtual == v) { seen = seen + 1; }
+            }
+            j = j + 1;
+        }
+        n = n + 1;
+    }
+    ret seen;
+}
+
+# the candidate stores of block `b`: each first plain store of a value one instruction writes whole, earlier in the
+# block and naming it nowhere else, with nothing between that leaves registers undefined
+fun candidates(x: *Find, b: u32, at: *Locations, stores: Slice[*rows.Row], clobbers: *Lists[u32], made: Slice[Made], sizes: Slice[u64]) err[allocator.Error] {
+    val list: Slice[Instruction] = function.instructions(x.f, b);
+    var j:    usize              = 0;
+    for (j < list.size) {
+        val d:         *InstructionData = function.data(x.f, list.data[j]);
+        val opt_plain: opt[Plain]       = plain(x.fr, x.f, at, stores, d);
+        j = j + 1;
+        if (sel opt_plain.none) { cnt; }
+        val p:   Plain   = opt_plain.some;
+        val reg: Operand = d.operands.data[p.data::usize];
+        if (!(sel reg.virtual)) { cnt; }
+        val v: u32 = reg.virtual;
+        if (x.of.data[v] != NONE || x.count.data[v] != 1 || x.shut.data[v])            { cnt; }
+        if (remade.made(made.data[v]) || sizes.data[v] != p.bytes.end - p.bytes.start) { cnt; }
+        if (function.secret_of(x.f, v) && !x.f.slots.data[p.bytes.root].secret)        { cnt; }
+        val w:  Instruction = x.wrote.data[v];
+        var k:  usize       = j - 1;
+        var ok: bool        = false;
+        for (k > 0) {
+            k = k - 1;
+            val prior: Instruction = list.data[k];
+            if (prior == w) {
+                ok = true;
+                brk;
+            }
+            if (graph.list[u32](clobbers, prior).size != 0) { brk; }
+        }
+        if (!ok || named_count(function.data(x.f, w), v) != 1) { cnt; }
+        x.of.data[v] = x.list.len::u32;
+        val res_pushed: res[usize, allocator.Error] = vector.push[Candidate](?x.list, Candidate{value: v, write: w, store: list.data[j - 1], plain: p, failed: false});
+        if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# candidate `c` marked as not holding its value, or as holding it, at the point walked
+fun mark(x: *Find, c: u32, unheld: bool) err[allocator.Error] {
+    x.unheld.data[c] = unheld;
+    ret pushed(vector.push[u32](?x.dirty, c));
+}
+
+# the events instruction `i` makes, applied to `x.unheld`: a write of a candidate's value or of its bytes leaves the
+# bytes not holding it, and its store then makes them hold it. the write of a value opens the span to its store
+fun events(x: *Find, i: Instruction, d: *InstructionData) err[allocator.Error] {
+    val err_read: err[allocator.Error] = written(x.fr, Slice[u32]{data: nil, size: 0}, d, ?x.bytes);
+    if (sel err_read.err) { ret err_read; }
+    var w: usize = 0;
+    for (w < x.bytes.len) {
+        val by: Bytes      = x.bytes.data[w];
+        val on: Slice[u32] = graph.list[u32](?x.by_root, by.root);
+        var k:  usize      = 0;
+        for (k < on.size) {
+            if (overlap(by, x.list.data[on.data[k]].plain.bytes)) {
+                val err_marked: err[allocator.Error] = mark(x, on.data[k], true);
+                if (sel err_marked.err) { ret err_marked; }
+            }
+            k = k + 1;
+        }
+        w = w + 1;
+    }
+    var n: usize = 0;
+    for (n < d.operands.size) {
+        val o: Operand = d.operands.data[n];
+        n = n + 1;
+        var v: u32 = NONE;
+        if (sel o.virtual) { v = o.virtual; }
+        or (sel o.tied) {
+            val dest: Register = o.tied.dest;
+            if (sel dest.virtual) { v = dest.virtual; }
+        }
+        if (v == NONE || v::usize >= x.of.len) { cnt; }
+        val c: u32 = x.of.data[v];
+        if (c == NONE) { cnt; }
+        if (x.list.data[c].write == i) {
+            x.pending.data[c] = true;
+            val err_marked: err[allocator.Error] = mark(x, c, true);
+            if (sel err_marked.err) { ret err_marked; }
+        }
+        or (x.list.data[c].store == i) {
+            x.pending.data[c] = false;
+            val err_marked: err[allocator.Error] = mark(x, c, false);
+            if (sel err_marked.err) { ret err_marked; }
+        }
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the point walked made a block's start, `into` the candidates whose bytes may not hold their value there, every one at
+# the entry
+fun begin(x: *Find, entry: bool, into: Slice[u32]) err[allocator.Error] {
+    var k: usize = 0;
+    for (k < x.dirty.len) {
+        x.unheld.data[x.dirty.data[k]]  = false;
+        x.pending.data[x.dirty.data[k]] = false;
+        k                               = k + 1;
+    }
+    vector.clear[u32](?x.dirty);
+    k = 0;
+    if (entry) {
+        for (k < x.list.len) {
+            val err_marked: err[allocator.Error] = mark(x, k::u32, true);
+            if (sel err_marked.err) { ret err_marked; }
+            k = k + 1;
+        }
+        ret err[allocator.Error].ok{};
+    }
+    for (k < into.size) {
+        val err_marked: err[allocator.Error] = mark(x, into.data[k], true);
+        if (sel err_marked.err) { ret err_marked; }
+        k = k + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# block `b`'s gen and kill of the home problem: the candidates whose bytes it leaves not holding their value, the
+# entry's from its start, and the ones it leaves holding it
+fun summary(x: *Find, b: u32, entry: bool, gen: *Lists[u32], kill: *Lists[u32]) err[allocator.Error] {
+    val err_begun: err[allocator.Error] = begin(x, entry, Slice[u32]{data: nil, size: 0});
+    if (sel err_begun.err) { ret err_begun; }
+    val list: Slice[Instruction] = function.instructions(x.f, b);
+    var j:    usize              = 0;
+    for (j < list.size) {
+        val err_event: err[allocator.Error] = events(x, list.data[j], function.data(x.f, list.data[j]));
+        if (sel err_event.err) { ret err_event; }
+        j = j + 1;
+    }
+    var err_failed: err[allocator.Error] = err[allocator.Error].ok{};
+    var k:          usize                = 0;
+    for (k < x.dirty.len) {
+        val c: u32 = x.dirty.data[k];
+        # a candidate marked twice is listed twice, and the later of its two decides
+        if (x.unheld.data[c]) { keep(?err_failed, flow.fact(gen, c)); }
+        or                    { keep(?err_failed, flow.fact(kill, c)); }
+        k = k + 1;
+    }
+    keep(?err_failed, flow.next(gen));
+    keep(?err_failed, flow.next(kill));
+    ret err_failed;
+}
+
+# block `b` walked from the candidates whose bytes may not hold their value at its start, each read of a candidate's
+# value where they may not failing it, but one between its write and its store, which reads the piece the write leaves
+fun verified(x: *Find, b: u32, entry: bool, into: Slice[u32]) err[allocator.Error] {
+    val err_begun: err[allocator.Error] = begin(x, entry, into);
+    if (sel err_begun.err) { ret err_begun; }
+    var names: [operand.MOST_NAMED]Register;
+    val list:  Slice[Instruction] = function.instructions(x.f, b);
+    var j:     usize              = 0;
+    for (j < list.size) {
+        val i: Instruction      = list.data[j];
+        val d: *InstructionData = function.data(x.f, i);
+        var n: usize            = 0;
+        for (n < d.operands.size) {
+            val k: u32 = operand.named(d.operands.data[n], ?names[0]);
+            var g: u32 = 0;
+            for (g < k) {
+                val reg: Register = names[g];
+                g = g + 1;
+                if (!(sel reg.virtual))             { cnt; }
+                if (reg.virtual::usize >= x.of.len) { cnt; }
+                val c: u32 = x.of.data[reg.virtual];
+                if (c == NONE || x.list.data[c].write == i) { cnt; }
+                if (x.unheld.data[c] && !x.pending.data[c]) { x.list.data[c].failed = true; }
+            }
+            n = n + 1;
+        }
+        val err_event: err[allocator.Error] = events(x, i, d);
+        if (sel err_event.err) { ret err_event; }
+        j = j + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the homes of the values of input function `f`, into `out` by virtual register
+# ---
+# a:        the allocator the reading takes
+# f:        the input function
+# g:        its blocks' edges
+# fr:       its frame reading
+# at:       the locations of the target
+# stores:   the frame code's store row of each class at each size, by class key times 64 plus bytes less one
+# clobbers: the clobber sets of each instruction of `f`
+# made:     what each value is made again from (`remade.of`)
+# sizes:    each value's spill slot size in bytes, 0 for a value of none
+pub fun homes(a: *allocator.Allocator, f: *Function, g: *Graph, fr: *Frames, at: *Locations, stores: Slice[*rows.Row], clobbers: *Lists[u32], made: Slice[Made], sizes: Slice[u64], out: *vector.Vector[Home]) err[allocator.Error] {
+    val err_out: err[allocator.Error] = slice.reset[Home](out, f.virtuals.len, HOMELESS);
+    if (sel err_out.err) { ret err_out; }
+    var x: Find = Find{fr: fr, f: f, count: vector.init[u8](a), wrote: vector.init[u32](a), shut: vector.init[bool](a), of: vector.init[u32](a), list: vector.init[Candidate](a), by_root: graph.lists_init[u32](a), unheld: vector.init[bool](a), pending: vector.init[bool](a), dirty: vector.init[u32](a), bytes: vector.init[Bytes](a)};
+    fin {
+        vector.dnit[u8](?x.count);
+        vector.dnit[u32](?x.wrote);
+        vector.dnit[bool](?x.shut);
+        vector.dnit[u32](?x.of);
+        vector.dnit[Candidate](?x.list);
+        graph.lists_dnit[u32](?x.by_root);
+        vector.dnit[bool](?x.unheld);
+        vector.dnit[bool](?x.pending);
+        vector.dnit[u32](?x.dirty);
+        vector.dnit[Bytes](?x.bytes);
+    }
+    var err_failed: err[allocator.Error] = slice.fill[u8](?x.count, f.virtuals.len, 0);
+    keep(?err_failed, slice.fill[u32](?x.wrote, f.virtuals.len, NONE));
+    keep(?err_failed, slice.fill[bool](?x.shut, f.virtuals.len, false));
+    keep(?err_failed, slice.fill[u32](?x.of, f.virtuals.len, NONE));
+    if (sel err_failed.err) { ret err_failed; }
+    var i: usize = 0;
+    for (i < f.instructions.len) {
+        count_writes(?x, ?f.instructions.data[i], i::u32);
+        i = i + 1;
+    }
+    var b: usize = 0;
+    for (b < f.blocks.len) {
+        val err_found: err[allocator.Error] = candidates(?x, b::u32, at, stores, clobbers, made, sizes);
+        if (sel err_found.err) { ret err_found; }
+        b = b + 1;
+    }
+    val facts: u32 = x.list.len::u32;
+    if (facts == 0) { ret err[allocator.Error].ok{}; }
+    var keys: vector.Vector[u32] = vector.init[u32](a);
+    var ids:  vector.Vector[u32] = vector.init[u32](a);
+    var gen:  Lists[u32]         = graph.lists_init[u32](a);
+    var kill: Lists[u32]         = graph.lists_init[u32](a);
+    var into: Lists[u32]         = graph.lists_init[u32](a);
+    var work: flow.Work          = flow.work(a);
+    fin {
+        vector.dnit[u32](?keys);
+        vector.dnit[u32](?ids);
+        graph.lists_dnit[u32](?gen);
+        graph.lists_dnit[u32](?kill);
+        graph.lists_dnit[u32](?into);
+        flow.work_dnit(?work);
+    }
+    var c: u32 = 0;
+    for (c < facts) {
+        keep(?err_failed, pushed(vector.push[u32](?keys, x.list.data[c].plain.bytes.root)));
+        keep(?err_failed, pushed(vector.push[u32](?ids, c)));
+        c = c + 1;
+    }
+    keep(?err_failed, graph.group[u32](?x.by_root, f.slots.len::u32, Slice[u32]{data: keys.data, size: keys.len}, Slice[u32]{data: ids.data, size: ids.len}));
+    keep(?err_failed, slice.fill[bool](?x.unheld, facts::usize, false));
+    keep(?err_failed, slice.fill[bool](?x.pending, facts::usize, false));
+    keep(?err_failed, flow.rows(?gen));
+    keep(?err_failed, flow.rows(?kill));
+    if (sel err_failed.err) { ret err_failed; }
+    val entry: u32 = graph.entry(g);
+    b = 0;
+    for (b < f.blocks.len) {
+        val err_summed: err[allocator.Error] = summary(?x, b::u32, b::u32 == entry, ?gen, ?kill);
+        if (sel err_summed.err) { ret err_summed; }
+        b = b + 1;
+    }
+    val err_solved: err[allocator.Error] = flow.forward(?work, g, flow.Problem{facts: facts, gen: ?gen, kill: ?kill}, ?into, nil);
+    if (sel err_solved.err) { ret err_solved; }
+    b = 0;
+    for (b < f.blocks.len) {
+        val err_checked: err[allocator.Error] = verified(?x, b::u32, b::u32 == entry, flow.row(?into, b::u32));
+        if (sel err_checked.err) { ret err_checked; }
+        b = b + 1;
+    }
+    c = 0;
+    for (c < facts) {
+        val k: Candidate = x.list.data[c];
+        if (!k.failed) { out.data[k.value] = Home{store: k.store, slot: k.plain.slot, disp: k.plain.disp, size: k.plain.bytes.end - k.plain.bytes.start}; }
+        c = c + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
