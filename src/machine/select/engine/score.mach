@@ -1,3 +1,4 @@
+use mo: masc.core.operand;
 use mirl.ir.cfg.dominance;
 use mirl.ir.cfg.graph;
 use mirl.ir.cfg.loops;
@@ -12,6 +13,7 @@ use mirl.ir.value.OPERAND;
 use mirl.ir.value.Use;
 use mirl.ir.value.ValueData;
 use mirl.machine.cost;
+use mi: mirl.machine.instruction;
 use mirl.machine.select.candidates;
 use mirl.machine.select.engine.api.Error;
 use mirl.machine.select.engine.api.Operation;
@@ -19,9 +21,11 @@ use mirl.machine.select.engine.base.instruction;
 use mirl.machine.select.engine.base.pure;
 use mirl.machine.select.engine.base.stop;
 use mirl.machine.select.engine.base.value;
+use mirl.machine.select.engine.expansion.formed;
 use mirl.machine.select.engine.expansion.guard;
 use mirl.machine.select.engine.inputs.constants_of;
 use mirl.machine.select.engine.model.Choice;
+use mirl.machine.select.engine.model.NONE;
 use mirl.machine.select.engine.model.State;
 use mirl.machine.select.engine.pattern.consumes;
 use mirl.machine.select.engine.pattern.fuses_declassify;
@@ -35,7 +39,9 @@ use mirl.machine.select.match;
 use mirl.machine.select.rule;
 use mirl.machine.select.rule.Match;
 use mirl.machine.select.rule.Rule;
+use mirl.machine.tie;
 use std.allocator;
+use std.collections.vector;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
@@ -122,63 +128,81 @@ fun lives_past(st: *State, v: id.Value, i: id.Instruction, home: id.Block) res[b
     ret res[bool, *Error].ok{!loops.contains(res_nest.ok, opt_loop.some, opt_made.some::u32)};
 }
 
-# count the tied operands that need copies before their results overwrite them
-fun copy_cost(st: *State, r: *Rule, mt: *Match, i: id.Instruction, home: id.Block) res[u64, *Error] {
+# whether block `home` is inside a loop
+fun looped(st: *State, home: id.Block) res[bool, *Error] {
+    val res_nest: res[*Loops, *Error] = nest_of(st);
+    if (sel res_nest.err) { ret res[bool, *Error].err{res_nest.err}; }
+    val opt_loop: opt[u32] = loops.innermost(res_nest.ok, home::u32);
+    ret res[bool, *Error].ok{sel opt_loop.some};
+}
+
+# the moves operand `slot` of a match costs where its rule reads it in a register, tied as `tied` says, none where
+# the rule takes a constant as an immediate. `mirl.machine.constants` forms a constant once in a register of its own
+# and moves that out of loops, so a constant read in place costs the instruction forming it outside a loop and none
+# inside one, and a tied constant, written over, costs a register formed for it and the copy into its result. a tied
+# value that is read after its result overwrites it costs a copy
+fun read_moves(st: *State, r: *Rule, mt: *Match, i: id.Instruction, home: id.Block, slot: rule.Slot, tied: bool) res[u64, *Error] {
+    val opt_v: opt[id.Value] = match.operand(mt, slot);
+    if (sel opt_v.none) { ret res[u64, *Error].ok{0}; }
+    val v: id.Value   = opt_v.some;
+    val d: *ValueData = value(st, v);
+    if (sel d.def.constant) {
+        if (((r.nodes.at[slot.node].constants >> slot.index::u32) & 1) != 0) { ret res[u64, *Error].ok{0}; }
+        if (tied)                                                            { ret res[u64, *Error].ok{2 * cost.MOVE}; }
+        val res_looped: res[bool, *Error] = looped(st, home);
+        if (sel res_looped.err) { ret res[u64, *Error].err{res_looped.err}; }
+        if (res_looped.ok)      { ret res[u64, *Error].ok{0}; }
+        ret res[u64, *Error].ok{cost.MOVE};
+    }
+    if (!tied) { ret res[u64, *Error].ok{0}; }
+    val past: res[bool, *Error] = lives_past(st, v, i, home);
+    if (sel past.err) { ret res[u64, *Error].err{past.err}; }
+    if (past.ok)      { ret res[u64, *Error].ok{cost.MOVE}; }
+    ret res[u64, *Error].ok{0};
+}
+
+# the moves a choice costs beyond its rule, those of each operand it reads (`read_moves`)
+fun moves_of(st: *State, r: *Rule, mt: *Match, i: id.Instruction, home: id.Block) res[u64, *Error] {
     var moves: u64 = 0;
     var e:     u32 = 0;
     for (e < r.expansion.len) {
         val ops: rule.Sources = r.expansion.at[e].operands;
         var k:   u32          = 0;
         for (k < ops.len) {
-            val s: rule.Source = ops.at[k];
-            if (sel s.tied) {
-                val opt_v: opt[id.Value] = match.operand(mt, s.tied.value);
-                if (sel opt_v.some) {
-                    val tied: *ValueData = value(st, opt_v.some);
-                    if (sel tied.def.constant) { moves = moves + cost.MOVE; }
-                    or {
-                        val past: res[bool, *Error] = lives_past(st, opt_v.some, i, home);
-                        if (sel past.err) { ret res[u64, *Error].err{past.err}; }
-                        if (past.ok)      { moves = moves + cost.MOVE; }
-                    }
-                }
-            }
-            k = k + 1;
+            val s:     rule.Source      = ops.at[k];
+            var reads: res[u64, *Error] = res[u64, *Error].ok{0};
+            if (sel s.value)   { reads = read_moves(st, r, mt, i, home, s.value, false); }
+            or (sel s.tied)    { reads = read_moves(st, r, mt, i, home, s.tied.value, true); }
+            if (sel reads.err) { ret res[u64, *Error].err{reads.err}; }
+            moves = moves + reads.ok;
+            k     = k + 1;
         }
         e = e + 1;
     }
     ret res[u64, *Error].ok{moves};
 }
 
-# whether two choices cover the same instructions and consume the same of them, so they are two forms of one
-# operation and their costs measure the same work
-fun same_cover(a: *Choice, b: *Choice) bool {
-    if (a.found.count != b.found.count || a.consumes != b.consumes) { ret false; }
-    var n: u32 = 0;
-    for (n < a.found.count) {
-        if (a.found.nodes[n] != b.found.nodes[n]) { ret false; }
-        n = n + 1;
-    }
-    ret true;
+# whether choice `a` consumes node `n` of its match and choice `b` does not cover it, so under `b` it is selected on
+# its own
+fun leaves(a: *Choice, b: *Choice, n: u32) bool {
+    ret n != 0 && ((a.consumes >> n) & 1) != 0 && !covering(?b.found, a.found.nodes[n]);
 }
 
-# whether a rule ties a value its root reads, so `copy_cost` has anything to ask
-fun ties(r: *Rule) bool {
-    var e: u32 = 0;
-    for (e < r.expansion.len) {
-        val ops: rule.Sources = r.expansion.at[e].operands;
-        var k:   u32          = 0;
-        for (k < ops.len) {
-            if (sel ops.at[k].tied) { ret true; }
-            k = k + 1;
-        }
-        e = e + 1;
+# the moves choice `b` costs beyond choice `a` of the same cost for the instructions `a` consumes and `b` leaves: one
+# for each it reads, as what such an instruction reads in turn is selected with it
+fun left(st: *State, a: *Choice, b: *Choice) u64 {
+    val r:     *Rule = ?st.s.index.instances.rules.data[a.rule];
+    var moves: u64   = 0;
+    var n:     u32   = 1;
+    for (n < a.found.count) {
+        if (leaves(a, b, n) && !leaves(a, b, r.nodes.at[n].parent::u32)) { moves = moves + cost.MOVE; }
+        n = n + 1;
     }
-    ret false;
+    ret moves;
 }
 
 # whether a rule of cost `cost` stands in the list after position `k`, before `end`, or the rule at `k` has a way
-# round it has not tried, so a choice that copies has another of its cost to give way to
+# round it has not tried, so a choice that costs moves has another of its cost to give way to
 fun rivalled(st: *State, cs: *candidates.Candidates, k: u32, end: u32, cost: u32, more: bool) bool {
     if (more) { ret true; }
     var n: u32 = k + 1;
@@ -245,6 +269,98 @@ fun covering(mt: *Match, x: id.Instruction) bool {
     ret sel opt_slot.some;
 }
 
+# the form rule `r` emits under match `mt` where a choice may hold it beside others: one row, every operand a register
+# of a value the match reads, one of them tied to the root's first result, and none a constant made at its use. each
+# operand's value goes to `values`
+fun tie_form(st: *State, r: *Rule, mt: *Match, values: *id.Value) opt[tie.Form] {
+    var f: tie.Form;
+    if (r.expansion.len != 1) { ret opt[tie.Form].none{}; }
+    val e:  *rule.Emit = ?r.expansion.at[0];
+    val op: mi.Opcode  = e.opcode;
+    if (e.implied.len != 0 || e.operands.len > mo.MAX_OPERANDS) { ret opt[tie.Form].none{}; }
+    if (!(sel op.row))                                          { ret opt[tie.Form].none{}; }
+    f.row = op.row;
+    var tied: u32 = NONE;
+    var k:    u32 = 0;
+    for (k < e.operands.len) {
+        val src:  rule.Source = e.operands.at[k];
+        var slot: rule.Slot;
+        if (sel src.value) { slot = src.value; }
+        or (sel src.tied) {
+            if (tied != NONE || src.tied.result != 0) { ret opt[tie.Form].none{}; }
+            slot = src.tied.value;
+            tied = k;
+        }
+        or { ret opt[tie.Form].none{}; }
+        val opt_v: opt[id.Value] = match.operand(mt, slot);
+        if (sel opt_v.none)         { ret opt[tie.Form].none{}; }
+        if (formed(st, opt_v.some)) { ret opt[tie.Form].none{}; }
+        values[k] = opt_v.some;
+        f.take[k] = k::u8;
+        k         = k + 1;
+    }
+    if (tied == NONE) { ret opt[tie.Form].none{}; }
+    f.tied = tied::u8;
+    ret opt[tie.Form].some{f};
+}
+
+# form `f`, whose operands read `values`, read from the operands of the form whose operands read `first`, each from
+# one that reads the same value, none where the two read different values
+fun read_from(first: *id.Value, values: *id.Value, n: u32, f: tie.Form) opt[tie.Form] {
+    var out:  tie.Form = f;
+    var used: u32      = 0;
+    var k:    u32      = 0;
+    for (k < n) {
+        var j: u32 = 0;
+        for (j < n && (((used >> j) & 1) != 0 || first[j] != values[k])) { j = j + 1; }
+        if (j == n) { ret opt[tie.Form].none{}; }
+        used        = used | (1u32 << j);
+        out.take[k] = j::u8;
+        k           = k + 1;
+    }
+    ret opt[tie.Form].some{out};
+}
+
+# the forms of one tied row a choice gathers: the first chosen, then each other that ties another value
+rec Gathered {
+    choice: tie.Choice;
+    first:  [mo.MAX_OPERANDS]id.Value;
+    size:   u32;
+    tied:   [tie.MOST]id.Value;
+}
+
+# start `g` with the form rule `r` emits under match `mt`, where it is one tied row a choice may hold, so later forms
+# of its cost are gathered beside it. false where it is not
+fun gathering(st: *State, g: *Gathered, r: *Rule, mt: *Match) bool {
+    val opt_form: opt[tie.Form] = tie_form(st, r, mt, ?g.first[0]);
+    if (sel opt_form.none) { ret false; }
+    g.choice.count    = 1;
+    g.choice.forms[0] = opt_form.some;
+    g.size            = r.expansion.at[0].operands.len;
+    g.tied[0]         = g.first[opt_form.some.tied];
+    ret true;
+}
+
+# add the form rule `r` emits under match `mt` to `g` where it ties a value no form of `g` ties
+fun gather_form(st: *State, g: *Gathered, r: *Rule, mt: *Match) {
+    if (g.choice.count == tie.MOST) { ret; }
+    var values:   [mo.MAX_OPERANDS]id.Value;
+    val opt_form: opt[tie.Form] = tie_form(st, r, mt, ?values[0]);
+    if (sel opt_form.none)                        { ret; }
+    if (r.expansion.at[0].operands.len != g.size) { ret; }
+    val v: id.Value = values[opt_form.some.tied];
+    var n: u32      = 0;
+    for (n < g.choice.count) {
+        if (g.tied[n] == v) { ret; }
+        n = n + 1;
+    }
+    val opt_read: opt[tie.Form] = read_from(?g.first[0], ?values[0], g.size, opt_form.some);
+    if (sel opt_read.none) { ret; }
+    g.choice.forms[g.choice.count] = opt_read.some;
+    g.tied[g.choice.count]         = v;
+    g.choice.count                 = g.choice.count + 1;
+}
+
 # the least cost rule for an instruction whose pattern matches and guard
 # holds, a rule whose root names a form ahead of the rest, and the first in
 # table order among rules of one cost (`candidates`). a rule that leaks
@@ -252,7 +368,14 @@ fun covering(mt: *Match, x: id.Instruction) bool {
 # the timing check refuses it at the instruction. a rule that covers an idle
 # node (`idle`) is costed as though it consumed it, so it gives way to the first
 # later rule that covers exactly its other nodes (`rest_of`), the same
-# instructions in place of a saving it does not make
+# instructions in place of a saving it does not make. a rule that costs moves
+# beyond its own (`moves_of`) waits for a later rule of its cost, and gives way
+# to one whose moves are fewer, counting those for the instructions one
+# consumes and the other leaves (`left`). where the first rule that costs no
+# moves is one tied row, every later form of its cost that costs none and covers
+# the same instructions is gathered beside it, its choice naming them
+# (`tie_form`), so allocation picks the one whose tie saves the copy to where the
+# result is wanted (`mirl.machine.tie`)
 pub fun choose(st: *State, i: id.Instruction) res[Choice, *Error] {
     val d:  *InstructionData       = instruction(st, i);
     val op: opcode_row.Opcode      = d.opcode;
@@ -278,6 +401,8 @@ pub fun choose(st: *State, i: id.Instruction) res[Choice, *Error] {
     var waiting: Choice;
     var waited:  bool = false;
     var bar:     u32  = 0;
+    var g:       Gathered;
+    var forming: bool = false;
     val held:    u32  = constants_of(st, d);
     for (k < end) {
         val index: u32   = cs.rules.data[k];
@@ -297,23 +422,37 @@ pub fun choose(st: *State, i: id.Instruction) res[Choice, *Error] {
                             if (idled) {
                                 if (rest_of(st, ?idling, ?picked)) { ret res[Choice, *Error].ok{picked}; }
                             }
-                            or (waited && !same_cover(?waiting, ?picked)) {}
+                            or (forming) {
+                                val res_moves: res[u64, *Error] = moves_of(st, r, ?mt, i, home);
+                                if (sel res_moves.err)                                                                         { ret res[Choice, *Error].err{res_moves.err}; }
+                                if (res_moves.ok == 0 && left(st, ?waiting, ?picked) == 0 && left(st, ?picked, ?waiting) == 0) { gather_form(st, ?g, r, ?mt); }
+                            }
                             or (idles(st, r, ?picked)) {
                                 if (!waited) {
                                     idling = picked;
                                     idled  = true;
                                 }
                             }
-                            or (ties(r) && (waited || rivalled(st, cs, k, end, r.cost, mask != swaps))) {
-                                val copies: res[u64, *Error] = copy_cost(st, r, ?mt, i, home);
-                                if (sel copies.err) { ret res[Choice, *Error].err{copies.err}; }
-                                if (copies.ok == 0) { ret res[Choice, *Error].ok{picked}; }
-                                if (!waited || copies.ok < moves) {
-                                    moves   = copies.ok;
+                            or (waited) {
+                                val res_moves: res[u64, *Error] = moves_of(st, r, ?mt, i, home);
+                                if (sel res_moves.err) { ret res[Choice, *Error].err{res_moves.err}; }
+                                val beyond: u64 = res_moves.ok + left(st, ?waiting, ?picked);
+                                if (beyond < moves + left(st, ?picked, ?waiting)) {
+                                    if (beyond == 0 && !gathering(st, ?g, r, ?mt)) { ret res[Choice, *Error].ok{picked}; }
+                                    forming = beyond == 0;
+                                    moves   = res_moves.ok;
                                     waiting = picked;
-                                    waited  = true;
-                                    bar     = r.cost;
                                 }
+                            }
+                            or (rivalled(st, cs, k, end, r.cost, mask != swaps)) {
+                                val res_moves: res[u64, *Error] = moves_of(st, r, ?mt, i, home);
+                                if (sel res_moves.err)                               { ret res[Choice, *Error].err{res_moves.err}; }
+                                if (res_moves.ok == 0 && !gathering(st, ?g, r, ?mt)) { ret res[Choice, *Error].ok{picked}; }
+                                forming = res_moves.ok == 0;
+                                moves   = res_moves.ok;
+                                waiting = picked;
+                                waited  = true;
+                                bar     = r.cost;
                             }
                             or { ret res[Choice, *Error].ok{picked}; }
                         }
@@ -328,6 +467,11 @@ pub fun choose(st: *State, i: id.Instruction) res[Choice, *Error] {
             mask = ((mask | ~swaps) + 1) & swaps;
         }
         k = k + 1;
+    }
+    if (forming && g.choice.count > 1) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[tie.Choice](?st.tying, g.choice);
+        if (sel res_pushed.err) { ret res[Choice, *Error].err{stop(st, Error.alloc{res_pushed.err})}; }
+        waiting.tie = st.tying.len::u32;
     }
     if (waited) { ret res[Choice, *Error].ok{waiting}; }
     if (idled)  { ret res[Choice, *Error].ok{idling}; }

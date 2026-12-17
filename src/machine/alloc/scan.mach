@@ -37,12 +37,15 @@ use mirl.machine.alloc.scan.model.ACTIVE;
 use mirl.machine.alloc.scan.model.HANDLED;
 use mirl.machine.alloc.scan.model.Hint;
 use mirl.machine.alloc.scan.model.INACTIVE;
+use mirl.machine.alloc.scan.model.Option;
 use mirl.machine.alloc.scan.model.Room;
 use mirl.machine.alloc.scan.model.Scan;
 use mirl.machine.alloc.scan.model.Spot;
 use mirl.machine.alloc.scan.model.alloc_err;
+use mirl.machine.alloc.scan.model.pushed;
 use mirl.machine.alloc.scan.place.walk;
 use mirl.machine.function.Function;
+use mirl.machine.tie;
 
 fwd mirl.machine.alloc.scan.model.NONE;
 fwd mirl.machine.alloc.scan.model.Asked;
@@ -52,6 +55,7 @@ fwd mirl.machine.alloc.scan.model.Error;
 fwd mirl.machine.alloc.scan.model.Result;
 fwd mirl.machine.alloc.scan.model.Trial;
 fwd mirl.machine.alloc.scan.model.Scratch;
+fwd mirl.machine.alloc.scan.model.Formed;
 
 # one round's scan over a virtual form
 # ---
@@ -68,13 +72,17 @@ fwd mirl.machine.alloc.scan.model.Scratch;
 # trials:  the loop splits to try for the values the round spills
 # cuts:    by virtual register, whether it is eligible for a cut at cold calls: a whole value or a range's own
 # joined:  by instruction, whether it is a copy the fuse stage joins with the row beside it, which hints nothing
+# ties:    the forms the tied instructions of the input may take (`mirl.machine.tie`)
+# chosen:  by instruction, the index of its choice among `ties` where the round chooses its form, NONE elsewhere
 # ret:     ok, or why the round was refused
-pub fun run(w: *Scratch, out: *Result, f: *Function, ctx: *core_state.Context, l: *Live, at: *Locations, allowed: *Allowed, kinds: Slice[u8], made: Slice[remade.Made], trials: Slice[Trial], cuts: Slice[bool], joined: Slice[bool]) err[Error] {
+pub fun run(w: *Scratch, out: *Result, f: *Function, ctx: *core_state.Context, l: *Live, at: *Locations, allowed: *Allowed, kinds: Slice[u8], made: Slice[remade.Made], trials: Slice[Trial], cuts: Slice[bool], joined: Slice[bool], ties: Slice[tie.Choice], chosen: Slice[u32]) err[Error] {
     begin(w);
     vector.clear[u32](?out.locations);
     vector.clear[u32](?out.spilled);
     vector.clear[Half](?out.own);
     vector.clear[u32](?out.dead);
+    vector.clear[Formed](?out.forms);
+    vector.clear[u32](?out.retie);
     var room: Room;
     var s:    Scan = Scan{
         f:         f,
@@ -93,6 +101,10 @@ pub fun run(w: *Scratch, out: *Result, f: *Function, ctx: *core_state.Context, l
         trials:    trials,
         cuts:      cuts,
         joined:    joined,
+        ties:      ties,
+        chosen:    chosen,
+        pending:   ?w.pending,
+        options:   ?w.options,
         trial:     ?w.trial,
         failed:    ?w.failed,
         owned:     ?w.owned,
@@ -138,12 +150,13 @@ pub fun run(w: *Scratch, out: *Result, f: *Function, ctx: *core_state.Context, l
     ret steps(?s);
 }
 
-# whether a round's assignment stands, with nothing spilled and no half given a value of its own
+# whether a round's assignment stands, with nothing spilled, no half given a value of its own and no tie whose choice
+# found no location left to tie as it stands
 # ---
 # r:   the round's result
 # ret: whether the allocator may stop at this round
 pub fun settled(r: *Result) bool {
-    ret r.spilled.len == 0 && r.own.len == 0;
+    ret r.spilled.len == 0 && r.own.len == 0 && r.retie.len == 0;
 }
 
 # the allocator's refusal a scan's error stands for, its own or a step's it carries
@@ -160,7 +173,7 @@ pub fun starved(e: Error) opt[allocator.Error] {
 # a:   the storage its lists grow in
 # ret: the result
 pub fun init(a: *allocator.Allocator) Result {
-    ret Result{locations: vector.init[u32](a), spilled: vector.init[u32](a), own: vector.init[Half](a), dead: vector.init[u32](a)};
+    ret Result{locations: vector.init[u32](a), spilled: vector.init[u32](a), own: vector.init[Half](a), dead: vector.init[u32](a), forms: vector.init[Formed](a), retie: vector.init[u32](a)};
 }
 
 # give back a result's storage
@@ -172,6 +185,8 @@ pub fun dnit(r: *Result) err[allocator.Error] {
     keep(?err_failed, vector.dnit[u32](?r.spilled));
     keep(?err_failed, vector.dnit[Half](?r.own));
     keep(?err_failed, vector.dnit[u32](?r.dead));
+    keep(?err_failed, vector.dnit[Formed](?r.forms));
+    keep(?err_failed, vector.dnit[u32](?r.retie));
     ret err_failed;
 }
 
@@ -235,6 +250,8 @@ pub fun scratch(a: *allocator.Allocator) Scratch {
         skeys:     vector.init[u32](a),
         svals:     vector.init[Segment](a),
         grouped:   graph.lists_init[Segment](a),
+        pending:   vector.init[u32](a),
+        options:   vector.init[Option](a),
     };
 }
 
@@ -297,6 +314,8 @@ pub fun scratch_dnit(w: *Scratch) err[allocator.Error] {
     keep(?err_failed, vector.dnit[u32](?w.skeys));
     keep(?err_failed, vector.dnit[Segment](?w.svals));
     keep(?err_failed, graph.lists_dnit[Segment](?w.grouped));
+    keep(?err_failed, vector.dnit[u32](?w.pending));
+    keep(?err_failed, vector.dnit[Option](?w.options));
     ret err_failed;
 }
 
@@ -340,6 +359,33 @@ fun finish(s: *Scan) err[Error] {
         v = v + 1;
     }
     sort.sort_by[u32](s.out.spilled.data, s.out.spilled.len, by_number);
+    ret chosen_forms(s);
+}
+
+# the form each destination whose tie the walk chose takes: the first of its options whose register holds the
+# destination's location. a destination with a location none holds names its choice to stand as it is in the next
+# round, and one with none leaves the round unsettled by its spill
+fun chosen_forms(s: *Scan) err[Error] {
+    var v: usize = 0;
+    for (v < s.f.virtuals.len) {
+        val at: u32 = s.out.locations.data[v];
+        if (s.pending.data[v] != NONE && at != NONE) {
+            var o: usize = s.pending.data[v]::usize;
+            for (o < s.options.len && s.options.data[o].dest == v::u32 && s.out.locations.data[s.options.data[o].source] != at) { o = o + 1; }
+            if (o < s.options.len && s.options.data[o].dest == v::u32) {
+                val x: Option = s.options.data[o];
+                if (x.form != 0) {
+                    val err_formed: err[Error] = pushed(vector.push[Formed](?s.out.forms, Formed{instruction: x.instruction, choice: x.choice, form: x.form}));
+                    if (sel err_formed.err) { ret err_formed; }
+                }
+            }
+            or {
+                val err_retie: err[Error] = pushed(vector.push[u32](?s.out.retie, s.options.data[s.pending.data[v]].choice));
+                if (sel err_retie.err) { ret err_retie; }
+            }
+        }
+        v = v + 1;
+    }
     ret err[Error].ok{};
 }
 
@@ -406,6 +452,8 @@ fun begin(w: *Scratch) {
     vector.clear[u32](?w.skeys);
     vector.clear[Segment](?w.svals);
     lists_clear[Segment](?w.grouped);
+    vector.clear[u32](?w.pending);
+    vector.clear[Option](?w.options);
 }
 
 # empty a list of lists, its storage kept
