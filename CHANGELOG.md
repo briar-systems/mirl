@@ -9,6 +9,19 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-17
+
+### Changed
+
+- aarch64 pairs secret loads and stores into `ldp` and `stp` outside constant-time functions. No reason to skip them was recorded, and constant-time functions are already left out of pairing as a whole (#1415).
+- Selection's quiet test asks `mirl.ct.latency` for each input that carries a value, the same per-row timing test the constant-time walk and `mirl.machine.timing` use. Value tracking stays separate per checker, and `doc/machine/select.md` gives the reason (#1178).
+- Loops are rebuilt after a dominance change, on purpose. Local repair was built and measured, and it gained nothing at mach's function sizes. `doc/analysis/journal.md` records the numbers (#826).
+
+### Fixed
+
+- `thread` hoisted a deciding block's instructions into an immediate dominator that the moved edges no longer passed through. That left an edge argument whose definition did not dominate it, which the verifier caught in `std.io.runtime.wait` and `git.repository.open`. They now go to the nearest block above that dominates every moved edge. Hoisting above a definition they read is refused as a broken invariant (#1421).
+- `pack` read memory facts after its own edits had made them stale. It now reads memory as of the pass's start (#1105).
+
 ## [0.32.1] - 2026-12-17
 
 ### Fixed
