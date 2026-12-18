@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.4] - 2026-12-18
+
+### Fixed
+
+- x86-64: the binary16 load rule stated two tests over an array holding one, so validating the selection table read past that array. The native build happened to find a valid test there, and the wasm32 build found zeroes and refused every x86-64 target. This affects 0.31.0 to 0.34.3 (#1443).
+
 ## [0.34.3] - 2026-12-18
 
 ### Fixed
