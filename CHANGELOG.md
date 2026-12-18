@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.2] - 2026-12-18
+
+### Fixed
+
+- A function under `#[extension]` that opens registers past the build's, such as avx2's `ymm`, avx512's `zmm` and `xmm16` to `xmm31`, or riscv V's vector registers, took its calls' clobber sets from the build's narrower view. The allocator kept values in those registers across calls, and the callee overwrote them. Each extension set now resolves the convention's registers under its own selection, while values are still passed and the stack aligned as the build does (#1436).
+
+### Changed
+
+- x86: an `and` or `xor` of two vector masks is itself a mask, so an any-lane test of it takes `pmovmskb` and `test` directly, two instructions fewer (#1436).
+
 ## [0.34.1] - 2026-12-17
 
 ### Fixed
