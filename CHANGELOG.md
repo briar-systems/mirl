@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.3] - 2026-12-18
+
+### Fixed
+
+- aarch64: a returned two-case tag's case was copied into the carry flag with `cmp w, #1`, which reads all 32 bits of the register. The bits above the one-byte discriminant can be padding, and when they weren't zero a failure case returned as success. The copy now reads bit 0 alone, with `ubfx` then `cmp`, and is still removed where the case is a constant or comes straight from a call's flag. This affects code built with 0.34.0 to 0.34.2 (#1440).
+
 ## [0.34.2] - 2026-12-18
 
 ### Fixed
