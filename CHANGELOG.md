@@ -9,6 +9,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-17
+
+### Fixed
+
+- aarch64: masc marks a float conversion's destination as also read when FPCR.NEP is set. That read only keeps the register's bits above the result, but it was taken as a read of the value being written, so the allocation checker refused a conversion in a loop (#1430).
+- A plain flag test such as `cmp w, #1` with `b.eq` was taken for a flag-return copy and rewritten as a carry-only set or clear, which inverted the branch. A copy is now rewritten only when nothing between it and the return reads or writes the flag (#1431).
+- With 32-bit addresses, an element address at a 64-bit index was taken as a root of its own, held apart from the slot it indexes. Dead-store elimination dropped a fill that a later load read, and forwarding folded a load to a stale value. The index is now followed at the pointer's width, and an address that can't be followed has an unknown base, not a root (#1433).
+
 ## [0.34.0] - 2026-12-17
 
 ### Added
