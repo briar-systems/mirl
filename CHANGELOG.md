@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.5] - 2026-12-20
+
+### Fixed
+
+- Carrying a place through a loop erased the loads it replaced before working out what each exit stores. Where a path stored back the value it had just loaded, the exit store was left reading an erased load, and select refused the function with "a value's definition was removed". This affects optimized builds, such as a loop adding `str_len` of a literal to a global (briar-systems/mach#5483).
+
 ## [0.34.4] - 2026-12-18
 
 ### Fixed
