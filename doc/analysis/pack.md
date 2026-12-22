@@ -6,8 +6,8 @@ the target's units hold (`mirl.opt.pack`)
 A group is a run of stores of one block to adjacent scalars of one object, record fields or array elements at
 consecutive offsets, each of one integer or float type as wide as its bytes, plain (no volatile, kept, coherent or
 ordered access), the memory analysis placing each at one base and one offset form a whole number of elements past the
-first (`memory.distance`). a run starts at a store no other candidate lies one element below, and its stores are found
-within `WINDOW` candidates of it. the values the stores write are the lanes of a tree read down from them, each node a
+first (`memory.distance`). a run starts at a store no other candidate within `WINDOW` of it lies one element below, and
+its stores are found within the same. the values the stores write are the lanes of a tree read down from them, each node a
 run of one value per lane (`Form`):
 - a splat: one value in every lane, made once.
 - a load run: plain loads of the lanes' type, each read by its lane alone, standing in the block, lane `k` loading the
@@ -57,8 +57,9 @@ So every load of a record still stands ahead of every store of it. The pass leav
 its block, a store that writes some of the bytes the vector load would read and not all of them (`stalls`): a processor
 forwards a store to a load only where the one store holds every byte the load reads, so the words, each given its own
 store's value, are sooner read than the vector. The other way round, a word read out of what a vector store wrote,
-forwards. A store of another block is not looked for. The pass declares `Time.breaks`, so a function that requires
-constant time keeps its word moves, and a volatile move is of no group.
+forwards. The `WINDOW` stores nearest ahead of the load are looked at, and one further back or of another block is
+not. The pass declares `Time.breaks`, so a function that requires constant time keeps its word moves, and a volatile
+move is of no group.
 
 Rules: the pass over the groups that compute changes how long the code takes, so it declares `Time.guards` and decides
 in a function that requires constant time what the function's proof accepts:
@@ -78,4 +79,5 @@ the other seed a member may add, under the reassociation rules the vectoriser's 
 (`mirl.transform.reduction`).
 
 Cost: per block a compare of each candidate store with those within `WINDOW` of it, and per group a tree of at most
-`NODES` nodes and a walk of the instructions between the block's start and the group's last store.
+`NODES` nodes and a walk of the instructions between the group's first access and its last store. the instructions of a
+block that holds two candidates are numbered once, which tells a group's first and last members.
