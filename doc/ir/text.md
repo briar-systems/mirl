@@ -355,7 +355,8 @@ decorators
                             the default when left out
   #[placed(type, places)]   the abi legalisation has put the body in pieces:
                             the signature the function keeps, then one place
-                            per entry parameter
+                            per entry parameter. a module given to a
+                            compilation holds none (see ir.md, rule 27)
   #[volatile] #[coherent]   an instruction's flags
   #[kept] #[bounded]
   #[checked]
