@@ -467,7 +467,7 @@ A family defines its attributes in a **schema** (`mirl.target.capability.Schema`
 
 A target's `attributes` declaration is the schema of its family, or none when it accepts no attribute. Verifier rule 4 refuses an attribute whose family word is not the schema's, whose name the schema has no entry for, attached to the other kind of symbol, with a datum of another kind, or that breaks its entry's rule, and `mirl.verify.module.unfit` gives which, a broken rule carrying its violation's row. The family word is the text spelling only: it is matched against the schema the target names and never looked up.
 
-The register family (`mirl.target.register.schema`) defines four attributes:
+The register family (`mirl.target.register.schema`) defines five attributes:
 
 | name | datum | on | what it states |
 |---|---|---|---|
@@ -475,6 +475,7 @@ The register family (`mirl.target.register.schema`) defines four attributes:
 | `exit` | text | function | the function is an exit thunk of a bridge, the datum the name of the callee a native caller leaves for, which the bridge legalisation makes |
 | `guest` | text | function | the function is a guest exit thunk of a bridge, the datum the name of the callee it stands in for, which the bridge legalisation makes |
 | `naked` | integer, 1 | function | the function is its body as written: selection moves none of its parameters, which arrive where the convention places them, and the frame lays no prologue, epilogue or save. The body holds only inline assembly items that bind nothing and the `unreachable` that ends each block, refused at selection otherwise, and a block may return from it, as it has no epilogue to skip, and a body that needs a frame slot is refused when the frame is laid |
+| `noreturn` | integer, 1 | function | the function, stated `naked` too, never returns and holds no return address, as a program's entry or a thread's first code. Its frame is the outermost one: in an object whose tables are call frame information or compact unwind it states the return address lost, and a stack walk ends there. Windows' unwind codes have none for it, so a COFF object states nothing. mirl trusts it and never checks it against the body. Refused without `naked`, since a frame mirl lays holds its return address wherever its control goes |
 
 The SPIR-V family (`mirl.target.spirv.schema`) defines its entry points and interface, every value checked against masc's enumerations of the SPIR-V grammar:
 
