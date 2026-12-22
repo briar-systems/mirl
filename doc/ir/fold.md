@@ -36,7 +36,7 @@ The **outcome** is one of two cases.
 
 An operation that would trap is refused by the trap and never answered. A fold gives exactly what the operation gives when it runs, or it refuses.
 
-The folder decides nothing by opcode name. The row decides everything but the arithmetic. Its rules type the request through the one checker, its traps refuse what would trap, its overshift rule settles shifts past the width, its order settles comparisons of a not-a-number, and its secrecy rule marks the results. The arithmetic itself is the row's entry in the evaluation table, one entry for each row of the opcode table. A row added to the opcode table without an entry fails a test.
+The folder decides nothing by opcode name. The row decides everything but the arithmetic. Its rules type the request through the one checker, its traps refuse what would trap, its overshift rule settles shifts past the width, its order settles comparisons of a not-a-number, and its secrecy rule marks the results. The arithmetic itself is the entry the row states in its `folding` field (`mirl.ir.opcode.folding`), `unfoldable` for a row that is not evaluated on constants. What a row is algebraically it states in its `algebra` field (`mirl.ir.opcode.algebra`), so the two sit with every other fact of the opcode and cannot fall out of step with it.
 
 ## What folds
 
