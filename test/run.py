@@ -23,7 +23,7 @@
 # a `# reformats:` line states that the file reads back from what `mirl fmt` prints of it: the
 # printed text formats to itself, and every compile takes it in the file's place, so whatever
 # the file states survives the printer and the reader.
-# a `# refuse:` line states that every compile of the file is refused, its error blocks on
+# a `# refuse:` line states that every compile of the file is refused as input, exiting 1, its error blocks on
 # stderr, their lines joined by spaces, holding the line's text, as a case the walk of
 # constant-time code must refuse on each target it names.
 # an `# emits:` line names mnemonics the listing of every compile of the file holds, and a
@@ -343,6 +343,8 @@ def one(cfg, version, path):
             if refuse is not None:
                 if p.returncode == 0:
                     fails.append(f'{rel} [{where}, {state}] compiled, where it must be refused: {refuse}')
+                elif p.returncode != 1:
+                    fails.append(f'{rel} [{where}, {state}] exit {p.returncode}, where refused input exits 1: ' + ' '.join(said[:3]))
                 elif refuse not in ' '.join(said):
                     fails.append(f'{rel} [{where}, {state}] refused without `{refuse}`: ' + ' '.join(said[:3]))
                 continue

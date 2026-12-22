@@ -90,7 +90,7 @@ An instruction is refused, naming the function, the instruction and the operand,
 
 A global is refused, naming it, when its initial value holds an address and the target states no address model, it names a section another names with another kind, the data layout gives its type no extent, or an address in its initial value is wider than a datum masc relocates.
 
-The object is refused as `Error.unmapped` when masc finishes it with a relocation whose kind the object's format does not map for the architecture (masc's `build.NO_RELOCATION`). It names the function or global the relocation aims at, none for a block or a marker, and keeps masc's refusal, whose mink failure names the kind and the format. `mirl compile` reports it as refused input. Any other refusal of masc's is `Error.builder`.
+The object is refused as `Error.unmapped` when masc finishes it with a relocation whose kind the object's format does not map for the architecture (masc's `build.NO_RELOCATION`). It names the function or global the relocation aims at, none for a block or a marker, the function or global it stands in and the source location of its code, and keeps masc's refusal, whose mink failure names the kind and the format. The location is an inline assembly block's own in every build, and other code's where the build states lines. `mirl compile` reports it as refused input. Any other refusal of a place an inline assembly block wrote, such as a branch that does not reach its label, is `Error.inline` at that block, and every other refusal of masc's is `Error.builder`.
 
 ## Limits
 
