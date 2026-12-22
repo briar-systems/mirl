@@ -24,6 +24,7 @@ A shader that gains from a driver fusing a product and a sum must now state `flo
 - SPIR-V: a driver could fuse a product and a sum, or regroup them, in a function that does not permit it. The results of float arithmetic there are now decorated `NoContraction`. A function that permits `float-contract` is written as before (#1471).
 - SPIR-V: a cooperative matrix load or store of workgroup memory or of a coherent buffer had no memory operands, so a barrier did not order it with the accesses of other invocations. It now carries the ones a plain access does. One that leaves out its stride there is refused, where an invalid module was written (#1476).
 - SPIR-V: a conversion to `f16` rounded in the direction the driver chose, toward zero on some. It rounds to nearest with ties to even on every device (#1475).
+- SPIR-V: code that follows a loop could be taken into it, a barrier or a call holding one included. Invocations that left the loop after different numbers of rounds then met at the barrier before they converged, which gave wrong results on a real driver. A loop left to one block now merges there, and one left to several takes in no block that holds a barrier, a group operation, a derivative or a call. It showed in unoptimized shaders, and optimized ones could have it too (#1483).
 - SPIR-V: a bit cast between `i16` and `f16` was refused in a build with `Float16` and without `Int16` (#1475).
 
 ## [0.34.9] - 2026-12-22
