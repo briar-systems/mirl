@@ -45,7 +45,16 @@ records would have at its last test (`mirl.opt.vectorise.bound`).
 The proofs below hold with an origin: the trips are the stepping parameter's alone; the stream's element at trip
 `t` is at `origin + t * size`, the address the latch's access at that trip reads, so every vector access covers
 exactly the addresses of its trips' accesses, at the alignment each of them stated; and two streams of one size lie
-the same bytes apart on every trip, their origins' difference, which is what each overlap test reads.
+the same bytes apart on every trip, their origins' difference, which is what each test of a distance reads.
+
+A vector trip makes every load of its lanes, then every store in the order the trip makes them, each for all its
+lanes at once, so what one lane does may come before what an earlier trip did. two loads never mind it. every other
+pair of accesses, a load and a store or two stores, is settled (`mirl.opt.vectorise.pairs`): called the first and
+the second in the order the vector trip makes them, the vectors give what the trips gave unless the second lies past
+the first by one byte up to the vector's bytes less one, where a lane of the first would run before the store of an
+earlier trip it must follow. where the trip itself makes the store before the load, as `d[i] = a[i]; s = s + b[i]`
+does, a load of the very element its trip stored is out of order too, so the second must not lie below the first by
+less than an element either (`Pair.back`).
 
 What is known of two streams before the loop runs decides their overlap without a test: two streams in distinct
 objects (`mirl.pass.analysis.memory.independent`: two slots, or two globals that nothing elsewhere may stand for) never
