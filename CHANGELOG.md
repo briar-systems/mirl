@@ -9,6 +9,15 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.8] - 2026-12-22
+
+### Changed
+
+- A loop that dispatches through a jump table, as an interpreter's does, ends each arm in an indirect jump of its own, so the processor predicts what follows each arm apart. The run from the loop's header to the jump is copied into each arm that returns to it, up to 16 instructions, and every copy reads the one table (#1454).
+- If-conversion leaves a branch alone where it chooses the address a table dispatch loads its case from. A `select` there hid the outcome of the test from the prediction of the jump after it (#1454).
+- A test of a small unsigned range, up to eight values, joins a chain of tests as the cases it holds, so an arm of a few adjacent values stays in the one jump table (#1453).
+- x86-64: a splat of a loaded scalar broadcasts from memory, at 16, 32 and 64 bytes, where it took a load and a register broadcast (#1462).
+
 ## [0.34.7] - 2026-12-21
 
 ### Fixed
