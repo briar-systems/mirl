@@ -83,7 +83,9 @@ a location also conflicts with a bundle when an instruction of its members
 would not stand against its row's register constraints with the bundle
 there, every other operand at its bundle's location, at its pin while it
 has none, or not chosen yet. a bundle no location of its class stands at is
-refused, naming the instruction and its breach.
+refused, naming the instruction and its breach. a loop range tried in the
+round that spills its carrier is asked against the instructions of its loop
+alone, its carrier at the location tried there.
 
 asking costs a walk of every constrained instruction of the bundle's members,
 so a location is asked only where its answer can change the choice below: a
