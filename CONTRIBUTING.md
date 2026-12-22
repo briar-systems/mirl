@@ -6,9 +6,8 @@ constructive, and professional.
 
 ## Building
 
-mirl is built with the Mach compiler at the commit CI pins (`MACH_REF` in
-`.github/workflows/ci.yml`), which CI builds through that commit's own bootstrap
-chain. Build that commit for your host and put `mach` on `PATH`.
+mirl is built with a released Mach compiler in the range `mach.toml` allows, as
+CI does. Install it with mach's script and put `mach` on `PATH`.
 
 ```bash
 git clone https://github.com/briar-systems/mirl.git
@@ -61,7 +60,13 @@ puts the library's version statement, `mirl "<mirl --version>";`, before a file 
 compiles every file unoptimised and optimised with `--verify`, for its own target or for
 each target a `# targets:` line under its target statement names, and fails on any
 refusal. Every SPIR-V module it writes must pass `spirv-val`, so a run that compiles a
-file for SPIR-V needs spirv-tools installed and refuses to start without it.
+file for SPIR-V needs spirv-tools installed and refuses to start without it, unless
+`--no-spirv-val` leaves the modules unvalidated.
+
+CI builds every target once, on linux, then runs the unit tests and the harness on each
+host it tests, with the program built for that host, and all hosts must write the same
+bytes. A pull request tests linux-x86_64. A release tests every host, and publishes the
+very files they ran.
 
 
 ## Branching
@@ -95,7 +100,9 @@ no scope, and a release commit is `chore(release): <version>`.
 - Leave `CHANGELOG.md` alone. The changelog is written from the merged
   commits when a release is cut.
 - Say briefly what changed and which checks you ran. Every pull request runs
-  CI on linux, and CI has no windows or darwin leg.
+  CI on linux. To test a windows or darwin change before it merges, dispatch
+  CI on the branch, which tests every host unless `-f hosts=linux` says
+  otherwise.
 - Squash merge, so the pull request title is the conventional commit and its
   body the explanation.
 
