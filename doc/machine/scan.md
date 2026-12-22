@@ -85,7 +85,9 @@ there, every other operand at its bundle's location, at its pin while it
 has none, or not chosen yet. a bundle no location of its class stands at is
 refused, naming the instruction and its breach. a loop range tried in the
 round that spills its carrier is asked against the instructions of its loop
-alone, its carrier at the location tried there.
+alone, its carrier at the location tried there. one no free location stands
+at refuses nothing and evicts nothing: its range is dead and its carrier
+stays in pieces in the loop.
 
 asking costs a walk of every constrained instruction of the bundle's members,
 so a location is asked only where its answer can change the choice below: a
