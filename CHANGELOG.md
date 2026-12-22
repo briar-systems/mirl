@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.7] - 2026-12-21
+
+### Fixed
+
+- x86-64: an optimized function could read garbage in the upper half of a 64-bit value. A load of a 32-bit stack slot was dropped where its register already held a truncated integer stored there, although the load also clears the bits above it. Copies between registers were also credited with moving 64-bit values when written as 32-bit moves. `--verify` accepted both, and now refuses them. The first affects 0.34.0 to 0.34.6 and the second 0.33.0 to 0.34.6 (#1456).
+
 ## [0.34.6] - 2026-12-21
 
 ### Fixed
