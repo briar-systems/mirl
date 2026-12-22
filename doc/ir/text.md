@@ -31,7 +31,8 @@ Equality is **insensitive** to
 - the order and repetition of the target's extensions, compared as a set,
 - the names of values and blocks,
 - value, instruction and block ids, the order in which blocks were made, and the order of a block's predecessors and of a value's uses,
-- debug table ids and order, since a file, location, site or variable is compared by what it holds wherever it is named and the debug types are compared as a set keyed by their keys.
+- debug table ids and order, since a file, location, site or variable is compared by what it holds wherever it is named and the debug types are compared as a set keyed by their keys,
+- the ids of the declarations calls state their callees keep, since each is compared by what it holds wherever a call names it.
 
 Equality is **sensitive** to
 
@@ -151,7 +152,7 @@ module
   target      = "target" "{" field { "," field } "}" ";" ;
   field       = ident ":" string | "ext" ":" "[" [ string { "," string } ] "]" ;
   language    = "language" "{" "name" ":" string "," "code" ":" uint "}" ";" ;
-  item        = typedef | debug | global | function ;
+  item        = typedef | debug | global | function | stated ;
 
   `parse` reads a module, `parse_body` a file and `parse_into` items. the
   target states every part of the target's tuple, each once and in any
@@ -358,6 +359,10 @@ decorators
                             the signature the function keeps, then one place
                             per entry parameter. a module given to a
                             compilation holds none (see ir.md, rule 27)
+  #[stated(label)]          the declaration a call that reaches its callee
+                            through a value states that callee keeps, by the
+                            label of its `stated` item (see stated
+                            declarations)
   #[volatile] #[coherent]   an instruction's flags
   #[kept] #[bounded]
   #[checked]
@@ -392,6 +397,19 @@ decorators
   `public` and a secret result are how an access states its secrecy, and one
   with neither is unstated. a reader refuses a decorator mirl does not know
   on an item it does not apply to.
+
+stated declarations
+
+  stated      = { decorator } "stated" ident name ":" signature ";" ;
+
+  a `stated` item is a declaration a call through a value trusts its callee
+  to keep, as a function's declaration is: a label, the spelling a refusal
+  calls it by, which names no symbol, and its signature. it takes the
+  decorators a call reads of its callee, `constant_time`, `secret_parameters`,
+  `secret_result`, `result_follows`, `public_pointers` and the promises, and
+  refuses every other. a call names it with `#[stated(label)]`. a label means
+  nothing beyond the text, and the printer writes `d` and the declaration's
+  position.
 
 globals
 
