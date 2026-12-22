@@ -2,7 +2,7 @@
 
 A module and its text are interchangeable. The text form is the printed form of a module, written for people and for tests, and a front end may write it instead of calling the builder. It is spelled as mach is wherever the two mean the same thing: declarations, signatures, types, decorators, literals and comments are mach's, and only what mach has no word for is mirl's own.
 
-`mirl.ir.text.item.print(w, m)` writes a module to any `std.io.writer.Writer`, and `mirl.ir.text.equal.same(a, b)` compares two modules for structural equality. `mirl.ir.text.parse.parse(a, text)` reads a text that begins with its version statement into a module, and `mirl.ir.text.parse.parse_body(a, text)` reads a text that has none, as the IR text files under `test/ir` do. `mirl.ir.text.parse.parse_into(m, a, text)` reads a text that has neither a version nor a target statement into a module that already holds other items, as legalisation delivers a helper written in the text form: its names resolve among the module's symbols and its own, and a name the module already holds is refused. A refusal names the line, the column and the reason, and `mirl.ir.text.parse.refusal.describe` spells it.
+`mirl.ir.text.item.print(w, m)` writes a module to any `std.io.writer.Writer`. `mirl.ir.text.parse.parse(a, text)` reads a text that begins with its version statement into a module, and `mirl.ir.text.parse.parse_body(a, text)` reads a text that has none, as the IR text files under `test/ir` do. `mirl.ir.text.parse.parse_into(m, a, text)` reads a text that has neither a version nor a target statement into a module that already holds other items, as legalisation delivers a helper written in the text form: its names resolve among the module's symbols and its own, and a name the module already holds is refused. A refusal names the line, the column and the reason, and `mirl.ir.text.parse.refusal.describe` spells it.
 
 ## Version and stability
 
@@ -17,30 +17,6 @@ A comment is no part of the module, so `parse` drops it and two texts that diffe
 ## Names
 
 A function or global prints by its symbol name, which is unique and means the same in every module. A value, a block, a debug entry, a structure or union type and a member of one print by a name that carries no meaning beyond the text. The printer gives each a name unique among its kind, and a reader takes any name and gives it to what it names. Two modules that differ only in such names are the same module.
-
-## Equality
-
-Two modules are equal when they say the same thing, up to the naming and ordering that carry no meaning.
-
-Equality is **insensitive** to
-
-- the order of functions and of globals, each paired with the one of the same symbol name in the other module,
-- the order of a symbol's attributes, compared as a multiset,
-- type ids and the names of types and their members, since a type is compared by its structure, and an interned type that nothing names is not compared,
-- constant ids, their order and repetition, since a constant is compared by what it is,
-- the order and repetition of the target's extensions, compared as a set,
-- the names of values and blocks,
-- value, instruction and block ids, the order in which blocks were made, and the order of a block's predecessors and of a value's uses,
-- debug table ids and order, since a file, location, scope or variable is compared by what it holds wherever it is named and the debug types are compared as a set keyed by their keys,
-- the ids of the declarations calls state their callees keep, since each is compared by what it holds wherever a call names it.
-
-Equality is **sensitive** to
-
-- the instructions of a block, in order, and its value binding records, in order and each at the same position among the instructions,
-- the entry block, and every other block as the same edge reaches it from the entry,
-- a block's parameters, an instruction's operands, immediates, edges, edge arguments and results, aggregate elements, structure members and signature lists, each in order.
-
-Only instructions placed in a block are compared. A detached or erased instruction is in no block and is not part of what the function does, and an erased block is not compared either.
 
 ## An example
 
