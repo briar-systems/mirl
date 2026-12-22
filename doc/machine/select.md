@@ -61,6 +61,10 @@ Which tables read data, and why the rest do not:
 - RISC-V's `fsgnj`, `fsgnjn` and `fsgnjx`, and its vector unit's, apply the sign with no mask.
 - WebAssembly and SPIR-V have the three operations as instructions of their own.
 
+## Named forms
+
+A node may name a form (`Node.form`, `mirl.ir.form`), an operation the IR spells as a pattern of its own opcodes, such as a splat, a `vbuild` of one value in every lane. The node then matches only an instruction that is the form. Any node may name one: the root, as a rule computing a splat, or an operand, as a multiply by a splat. The rule's nodes hold the form's parts, each the node that covers its operand of the part it hangs from, and the table check refuses a rule whose nodes do not, or where such a part commutes or is exchanged, since a form states its operands as they stand. An operand the form does not read, as each lane of a splat after the first, needs no node and counts as no read.
+
 ## Shared nodes
 
 A pattern's node is consumed, and emits nothing, when its parent is consumed and the parent is the only use of its results. A node several patterns read is shared. The engine counts the node slots of chosen patterns that read each instruction, and when that count equals the uses of the instruction's results, every use is a pattern and the instruction is consumed, each pattern repeating its computation. A load or a store of a slot's bytes in place through the instruction's result as its address (`in_place`) reads no register, since it names the slot, so it does not count as a use: a frame address that volatile accesses repeat and plain accesses reach in place is formed at each volatile access and nowhere else. Only an instruction whose opcode row neither reads, writes nor traps is repeated. Any other is selected once, on its own, and the patterns that would read it do not match. This concerns selection of shared nodes and no particular opcode.
