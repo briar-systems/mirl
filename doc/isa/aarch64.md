@@ -21,6 +21,7 @@ A float of either width and a vector live in a v register. With FPCR.DN clear, a
 - A float to integer conversion is `fcvtzs` or `fcvtzu`, which round toward zero, saturate at 32 and 64 bits and give 0 for a NaN, as the IR does. A narrow destination clamps the saturated word against its least and greatest values with `cmp` and `csel`, with no branch, so it keeps constant time. A conversion to a condition is true for a signed value of minus one or less and an unsigned one of one or more.
 - Under BF16 binary32 narrows to bfloat16 by `bfcvt`, and four lanes by `bfcvtn`, which round, keep subnormals and quiet a NaN as `fcvt` does. No instruction widens it, so that stays a shift of the encoding.
 - `fminnum` and `fmaxnum` take the other operand where one is a NaN by two `fcmp` of an operand with itself and two `fcsel`, then `fmin` or `fmax`, since `fminnm` gives the default NaN for a signalling operand. `fcopysign` goes through the general registers.
+- A bitcast between a general register and a vector one is `fmov`, and a count of an integer's bits without CSSC is `fmov`, `cnt`, `addv` and `umov`. Arm lists `fmov` as no data-independent-time instruction (DDI 0487, "About PSTATE.DIT"), so for a secret in a constant-time function a value goes in by `dup` and comes out by `umov`, which it lists. That covers a vector of 1, 2 or 4 bytes, which AAPCS64's row passes in a general register.
 
 ## Calls, returns and addresses
 
