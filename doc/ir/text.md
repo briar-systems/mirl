@@ -44,8 +44,10 @@ Only instructions placed in a block are compared. A detached or erased instructi
 
 ## An example
 
+`<version>` in the first line stands for what `mirl --version` prints, which is the only version that reads the text.
+
 ```mach
-mirl "0.12.0";
+mirl "<version>";
 target { arch: "riscv64", sys: "linux", env: "gnu", abi: "lp64d", isa: "rv64gc" };
 language { name: "mach", code: 0x804d };
 
