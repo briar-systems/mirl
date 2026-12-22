@@ -171,7 +171,10 @@ types
   results     = param | "(" param { "," param } ")" ;
   handle      = "handle" "[" name { "," ( uint | [ "signed" ] type ) } "]" ;  ; the target's kind, then its operands
 
-  typedef     = ( "rec" | "uni" ) ident [ "packed" ] [ "align" uint ] "{" { member } "}" ;
+  typedef     = "rec" ident traits "{" { member } "}"
+              | "uni" ident traits [ cases ] "{" { member } "}" ;
+  traits      = [ "packed" ] [ "align" uint ] ;
+  cases       = "cases" "[" uint { "," uint } "]" ;
   member      = ident ":" type [ "at" uint ] ";" ;
 
   f16, f32, f64 and bf16 are the binary16, binary32, binary64 and bfloat16
@@ -182,7 +185,11 @@ types
   structure's members with no padding and aligns either aggregate at one,
   and `align` states a power of two its alignment is raised to, so an opaque
   type of a size and an alignment is a `rec` of one byte array at that
-  alignment. a text that states neither reads and prints as before. two typedefs of one
+  alignment. a text that states neither reads and prints as before. `cases`
+  states the discriminant each member of a union is held under, one distinct
+  integer for each member in order, `uni T1 cases [0, 1] { _0: i32; _1: f32; }`,
+  and only a structure led by an integer that holds each of them may hold the
+  union. two typedefs of one
   structure are refused, since a type is its structure. an array with
   `stride` states the bytes from one element to the next, and one with no
   count is a run-time array, `[]i32` or `[stride 8]i32`. a signature's

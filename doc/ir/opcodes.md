@@ -1905,7 +1905,7 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - targets: 0
 - typing:
   - `address` is a pointer
-  - the type in `type` is a structure
+  - the type in `type` is a structure or a union
   - `member` is below the member count of the type in `type`, or its element count when it is an array
 - results:
   - one result of the type of `address`
