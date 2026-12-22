@@ -134,11 +134,11 @@ Where a variable's value is, at a record's point or over a range of code below t
 | `constant` | a constant of the module |
 | `pieces` | in parts, each a number of bits at its own location, in order from the variable's lowest bit. A piece is never pieces |
 
-Each producer is a row of `mirl.debug.rows` that states the kinds it writes as a set, and `mirl.debug.producer.admit` refuses a location, or a piece of one, of a kind its producer does not state, naming that kind. `unavailable` is not a place but the absence of one, so every producer writes it, as optimised out, and no set states it.
+Each producer is a row of `mirl.debug.rows` that states the kinds it writes as a set, and `mirl.debug.producer.admit` refuses a location, or a piece of one, of a kind its producer does not state, naming that kind. `unavailable` is not a place but the absence of one, so every producer writes it, as optimised out, and no set states it. The DWARF producer is the one that admits through its row. mirl writes no CodeView, and the SPIR-V writer does not read a `Where`, so nothing enforces those two rows.
 
 | producer | kinds |
 |---|---|
-| DWARF | `register`, `slot`, `constant`, `pieces`, and the webassembly `local`, `global` and `operand` |
+| DWARF | `register`, `slot`, `constant`, `pieces`, and the webassembly `local` and `operand` |
 | CodeView | `register`, `slot` |
 | SPIR-V | `ssa`, and `slot` as the variable an `OpVariable` declares |
 
