@@ -66,10 +66,11 @@ exactly, or a float sum or product where the build permits float reassociation (
 passes of WAYS trips the same way, WAYS copies in a ring, every test but one going: the gate reads the trips left
 modulo a pass, and the loop itself runs trips ahead, its back edge entering the gate, until they are a whole number
 of passes. a stepping parameter that comes round to where it was in fewer than WAYS steps, as an `i8` stepping by 128
-does in two, cannot tell the trips apart modulo WAYS, and its loop runs in pairs. each copy combines into a chain of its own, a parameter of every copy's header that starts at the operation's
-identity, so the partial results of trips one after another are computed side by side, and an edge leaving the
-pass loop passes the chains combined where it passed the one. the chains keep exactly the result of the one where
-the operation regroups exactly, which is what the relaxation grants a float sum.
+does in two, cannot tell the trips apart modulo WAYS, and its loop runs in pairs. each copy combines into a chain of
+its own, a parameter of every copy's header that starts at the operation's identity, so the partial results of trips
+one after another are computed side by side, and an edge leaving the pass loop passes the chains combined where it
+passed the one. the chains keep exactly the result of the one where the operation regroups exactly, which is what the
+relaxation grants a float sum.
 
 ## The once form
 
@@ -132,6 +133,12 @@ entry. a loop whose exits all
 leave to one block that code outside it enters too, as each version of a loop a guard chose between does, is first
 given a block of its own for them to enter (`mirl.ir.cfg.edge.gather`), which goes on to that block. a loop with no exit is copied as any other. a counted loop whose start or bound is
 secret is copied once, as the pair form would branch on them.
+
+a loop that holds an instruction the invocations of a shader run together (`mirl.ir.together`), as a barrier or a group
+operation, takes neither the pair form nor the lane form's ring. both pick the copy a trip runs in by the trips left, so
+invocations with different numbers left would run one trip in different copies, each meeting only part of the others. the
+once form picks it by the trips run, and a chain that runs every trip gives each trip its one copy, so those are the same
+for all of them.
 
 ## Cost and constant time
 
