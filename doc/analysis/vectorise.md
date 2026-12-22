@@ -4,7 +4,7 @@ Vectorisation: a counted innermost loop over arrays becomes, where a runtime tes
 the bytes it moves, or a loop over vectors of the lanes the build's units hold followed by the loop for the rest
 
 A loop is taken when it is counted (`mirl.pass.analysis.induction`) by a compare of its stepping parameter itself,
-stepping by one, against a bound it does not define, staying while `iv < bound`, `bound > iv` or `iv != bound` (signed
+stepping by one, against a bound it does not define, staying while `iv < bound`, `iv <= bound` or `iv != bound` (signed
 or unsigned), its header holding only that compare and its branch, and its other blocks a chain the trip runs straight
 through, the last the latch, holding only exits, the step and accesses through element addresses `ptr.index(base,
 index)` of a base the loop does not define, each element of the access's own size, and the integer operations that
@@ -12,6 +12,13 @@ compute their indices. the step is read by the branch back and otherwise only to
 the step `i + 1`), so no lane of it is needed. nothing volatile or kept takes part. a function that states `vectorise(never)` is
 left alone. a secret takes part as any other value, its secrecy kept on every vector made of it and every access made
 in a scalar one's place stating what that one stated.
+
+A test of a sum, `iv + 1 < n` of a stencil or `iv + 4 <= 1024` of a window, is a test of the stepping parameter itself
+by the time the pass reads it: `mirl.opt.recount` moves the constant to the bound ahead of the loop, and makes a closed
+test strict where its bound is not the last number of its order. where that stays open, `iv <= n` for any `n`, the
+vectors run up to `n + 1` (`access.settle`) and the header is always entered after them, by the test it had. so where
+`n` is the last number, whose loop never ends by its test, the trips up to the first number run as vectors and the
+header goes on from there.
 
 An index is affine in the stepping parameter: the latch computes it from the stepping parameter, constants and
 values the loop does not define by sums, differences, products by a constant and shifts by a constant, each of the

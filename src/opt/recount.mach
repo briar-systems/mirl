@@ -1,0 +1,354 @@
+# loop recounting: a counted loop whose header compares a sum of its index with a bound compares the index itself
+#
+# a loop over a stencil or a window stops short of its bound, as `for (i + 1 < n)` does, and one over a closed range
+# reads `for (i <= 1023)`. what counts trips (`mirl.opt.vectorise`, `mirl.opt.unroll`) reads a strict test of the
+# stepping parameter against a value the loop does not define, so the header's `i + c < n` becomes `i < n - c`, and
+# `i + c <= n` becomes `i < n - c + 1`, the bound made once ahead of the loop. the sum, where the trip reads it too,
+# moves out of the header into the trip, which leaves the header its test alone.
+#
+# the bound is one the loop's own test gives, whatever wraps. with a step of one the sum passes from what it is at the
+# start up to the bound through every number between, so where the first test holds the loop runs until the parameter is
+# the bound less the constant, counted modulo the width. three facts then choose the test (`Form`):
+#
+# where neither the start plus the constant nor the bound less it wraps, as the test orders numbers, the order of the
+# two sides is that of the parameter and the new bound, and the test is the strict one with nothing ahead of it.
+# where the bound may wrap but the constant moves the sum the way the loop steps, the first test holding puts the bound
+# far enough along, so the new bound is chosen by that test, and is the start where it fails, which runs no trip.
+# where the start may wrap as well, the bound is chosen the same way and the test is that the two differ.
+#
+# a test that they differ counts exactly for every step and constant, so it takes the constant alone.
+#
+# the rule by which a loop is left alone: a test that holds at its bound where the ranges leave open that the bound is
+# the last number of its order, since that loop never ends by its test; an ordered test and a step other than one
+# toward the bound; a header that is its own latch; and a secret parameter, start or bound.
+#
+# it runs after the rows that make a bound a value of the loop's outside and before the widening of counters, which
+# reads a compare of the parameter alone. it costs each counted loop its uses and at most four range queries. it reads
+# the function's loops, inductions and ranges. it adds what a loop's entry computes, so it breaks constant time and
+# every function that requires it is skipped.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+
+use mirl.ir.body;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.cfg.membership;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use mirl.ir.type.table.integer_bits;
+use mirl.ir.value.Def;
+use mirl.ir.value.Use;
+use mirl.pass.analysis;
+use mirl.pass.analysis.dependence.wrapped;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.range;
+use mirl.pass.analysis.range.Ranges;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use mirl.transform.stepping;
+
+# the pass: it rewrites a header's compare and moves no edge, so the graph and the loops hold
+pub val RECOUNT: Pass = Pass{name: "recount", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_RANGES, time: Time.breaks{}, applies: physical, counts: "loop tests of a sum read off the index"};
+
+# one run over a function
+# ---
+# c:      the run
+# f:      the function
+# b:      its body
+# l:      its loops
+# ranges: its value ranges
+rec Run {
+    c:      *Context;
+    f:      Function;
+    b:      *Body;
+    l:      *Loops;
+    ranges: *Ranges;
+}
+
+# the test a loop's header makes, read with the sum on the left and true where the loop stays
+# ---
+# compare: the compare
+# sp:      the stepping parameter
+# sum:     the operand it compares, the parameter plus `by`
+# by:      the constant, zero for the parameter itself
+# bound:   the other operand, which the loop does not define
+# bits:    the width of both
+# unequal: it stays while the two differ, else while they are ordered
+# signed:  the order is that of signed numbers
+# below:   it stays while the sum lies below the bound, else above
+# closed:  it stays at the bound too
+# leaves:  the compare is true where the loop leaves, so it states the opposite
+rec Test {
+    compare: Instruction;
+    sp:      induction.Step;
+    sum:     Value;
+    by:      i64;
+    bound:   Value;
+    bits:    u32;
+    unequal: bool;
+    signed:  bool;
+    below:   bool;
+    closed:  bool;
+    leaves:  bool;
+}
+
+# how the new test counts what the old one did
+# ---
+# strict:  the parameter lies on the staying side of the new bound
+# guarded: the same, of a bound the old test of the start chooses
+# differs: the parameter is not the new bound, which the old test of the start chooses
+tag Form: u8 {
+    strict;
+    guarded;
+    differs;
+}
+
+# whether a target's addresses are numbers, so its loops are the ones the readers of a count take
+fun physical(g: *Ground) bool {
+    ret sel g.t.caps.addressing.physical;
+}
+
+# the test loop `lp` leaves on where its header ends in a branch out of the loop on a compare of a stepping parameter,
+# or of its sum with a constant, with a public value the loop does not define, none otherwise
+fun test_of(x: *Run, ind: *Inductions, lp: u32) opt[Test] {
+    val none: opt[Test]        = opt[Test].none{};
+    val head: Block            = loops.loop(x.l, lp).header;
+    val d:    *InstructionData = ?x.b.instructions.data[x.b.blocks.data[head].last];
+    if (d.opcode != table.CBR || d.edges.len != 2 || d.operands.len != 1) { ret none; }
+    val stays: bool = loops.contains(x.l, lp, d.edges.data[0].block);
+    if (stays == loops.contains(x.l, lp, d.edges.data[1].block)) { ret none; }
+    val def: Def = x.b.values.data[d.operands.data[0]].def;
+    if (!(sel def.result)) { ret none; }
+    val at: Instruction      = def.result.instruction;
+    val c:  *InstructionData = ?x.b.instructions.data[at];
+    if (!induction.comparing(c.opcode) || c.operands.len != 2 || membership.block_of(x.b, at) != head) { ret none; }
+    if (c.metadata.flags.volatile || c.metadata.flags.kept)                                            { ret none; }
+
+    val all: Slice[induction.Step] = induction.steps(ind, lp);
+    var k:   usize                 = 0;
+    for (k < all.size) {
+        val sp:   induction.Step = all.data[k];
+        val bits: u32            = integer_bits(?x.c.m.types, x.b.values.data[sp.value].type);
+        k = k + 1;
+        if (bits == 0 || bits > 64) { cnt; }
+        var side: usize = 0;
+        for (side < 2) {
+            val sum:   Value = c.operands.data[side];
+            val bound: Value = c.operands.data[1 - side];
+            val left:  bool  = side == 0;
+            side = side + 1;
+            var opt_by: opt[i64] = opt[i64].some{0};
+            if (sum != sp.value)                                                          { opt_by = induction.stepped(x.c.m, x.b, sp.value, sum); }
+            if (sel opt_by.none)                                                          { cnt; }
+            if (!induction.outside(x.b, x.l, lp, bound) || x.b.values.data[bound].secret) { cnt; }
+            val unequal: bool = c.opcode == table.EQ || c.opcode == table.NE;
+            val le:      bool = c.opcode == table.LE_U || c.opcode == table.LE_S;
+            ret opt[Test].some{Test{
+                compare: at, sp: sp, sum: sum, by: opt_by.some, bound: bound, bits: bits, unequal: unequal,
+                signed:  c.opcode == table.LT_S || c.opcode == table.LE_S, below: left == stays, closed: !unequal && le == stays, leaves: !stays,
+            }};
+        }
+    }
+    ret none;
+}
+
+# what the new bound is past the old one: the constant back, and one further along where the test holds at the bound
+fun moved(t: *Test) i64 {
+    var by: i64 = 0 - t.by;
+    if (t.closed && t.below)  { by = by + 1; }
+    if (t.closed && !t.below) { by = by - 1; }
+    ret by;
+}
+
+# the form that counts loop trips from `start`, passed by a branch of block `from`, as ordered test `t` does, none where
+# no form does
+fun form_of(x: *Run, t: *Test, start: Value, from: Block) res[opt[Form], refusal.Error] {
+    val none: res[opt[Form], refusal.Error] = res[opt[Form], refusal.Error].ok{opt[Form].none{}};
+    var way:  i64                           = 1;
+    if (!t.below)         { way = 0 - 1; }
+    if (t.sp.step != way) { ret none; }
+
+    # a test that holds at the last number of its order never fails
+    if (t.closed) {
+        val res_short: res[bool, refusal.Error] = range.unwrapped(x.ranges, t.bound, way, t.signed, from);
+        if (sel res_short.err) { ret res[opt[Form], refusal.Error].err{res_short.err}; }
+        if (!res_short.ok)     { ret none; }
+    }
+    val res_first: res[bool, refusal.Error] = range.unwrapped(x.ranges, start, t.by, t.signed, from);
+    if (sel res_first.err) { ret res[opt[Form], refusal.Error].err{res_first.err}; }
+    val res_last: res[bool, refusal.Error] = range.unwrapped(x.ranges, t.bound, moved(t), t.signed, from);
+    if (sel res_last.err)                      { ret res[opt[Form], refusal.Error].err{res_last.err}; }
+    if (res_first.ok && res_last.ok)           { ret res[opt[Form], refusal.Error].ok{opt[Form].some{Form.strict{}}}; }
+    if (res_first.ok && (t.by > 0) == t.below) { ret res[opt[Form], refusal.Error].ok{opt[Form].some{Form.guarded{}}}; }
+    ret res[opt[Form], refusal.Error].ok{opt[Form].some{Form.differs{}}};
+}
+
+# ordering `code`, strict or closed, of `a` and `b`, with the operands exchanged where the test reads above the bound
+fun ordered(s: *Site, t: *Test, closed: bool, below: bool, a: Value, b: Value) Value {
+    var code: Opcode = table.LT_U;
+    if (closed)             { code = table.LE_U; }
+    if (t.signed)           { code = table.LT_S; }
+    if (t.signed && closed) { code = table.LE_S; }
+    if (below)              { ret emit.binary(s, code, a, b); }
+    ret emit.binary(s, code, b, a);
+}
+
+# `v` plus a constant at the test's width, `v` itself where the constant is zero
+fun plus(s: *Site, t: *Test, v: Value, by: i64) res[Value, refusal.Error] {
+    if (by == 0) { ret res[Value, refusal.Error].ok{v}; }
+    val res_by: res[Value, refusal.Error] = emit.word_constant(s, s.b.values.data[v].type, wrapped(by::u64, t.bits));
+    if (sel res_by.err) { ret res_by; }
+    ret res[Value, refusal.Error].ok{emit.binary(s, table.ADD, v, res_by.ok)};
+}
+
+# the bound the parameter is tested against, made ahead of `entry`, the branch that enters the loop with `start`
+fun rebound(s: *Site, t: *Test, form: Form, start: Value, entry: Instruction) res[Value, refusal.Error] {
+    emit.begin(s, entry);
+    val res_bound: res[Value, refusal.Error] = plus(s, t, t.bound, moved(t));
+    if (sel res_bound.err)            { ret res_bound; }
+    if (t.unequal || sel form.strict) { ret res_bound; }
+    val res_first: res[Value, refusal.Error] = plus(s, t, start, t.by);
+    if (sel res_first.err) { ret res_first; }
+    val runs: Value = ordered(s, t, t.closed, t.below, res_first.ok, t.bound);
+    ret res[Value, refusal.Error].ok{emit.ternary(s, table.SELECT, runs, res_bound.ok, start)};
+}
+
+# put the test of the parameter against `bound` in the place of the compare
+fun retest(s: *Site, t: *Test, form: Form, bound: Value) {
+    emit.begin(s, t.compare);
+    emit.end(s, t.compare);
+    if (t.unequal || sel form.differs) {
+        var code: Opcode = table.NE;
+        if (t.leaves) { code = table.EQ; }
+        emit.binary(s, code, t.sp.value, bound);
+        ret;
+    }
+    ordered(s, t, t.leaves, t.below != t.leaves, t.sp.value, bound);
+}
+
+# move the sum the header no longer reads into the trip, where only the trip reads it: ahead of the first instruction
+# of the block the header enters the trip by, which it alone enters
+fun sink(x: *Run, lp: u32, sum: Value) err[refusal.Error] {
+    val head: Block            = loops.loop(x.l, lp).header;
+    val d:    *InstructionData = ?x.b.instructions.data[x.b.blocks.data[head].last];
+    var into: Block            = d.edges.data[0].block;
+    if (!loops.contains(x.l, lp, into))                              { into = d.edges.data[1].block; }
+    if (into == head || x.b.blocks.data[into].predecessors.len != 1) { ret err[refusal.Error].ok{}; }
+    var k: usize = 0;
+    for (k < x.b.values.data[sum].uses.len) {
+        val u: Use = x.b.values.data[sum].uses.data[k];
+        if (!membership.holds(x.b, x.l, lp, u.instruction) || membership.block_of(x.b, u.instruction) == head) { ret err[refusal.Error].ok{}; }
+        k = k + 1;
+    }
+    val def: Def = x.b.values.data[sum].def;
+    if (!(sel def.result))                                                 { ret err[refusal.Error].ok{}; }
+    if (x.b.instructions.data[def.result.instruction].metadata.flags.kept) { ret err[refusal.Error].ok{}; }
+    ret edit(body.relocate(x.c.m, x.f, def.result.instruction, x.b.blocks.data[into].first));
+}
+
+# read the test of loop `lp` off its stepping parameter, answering whether it did
+fun recount(x: *Run, ind: *Inductions, lp: u32, scratch: *allocator.Allocator) res[bool, refusal.Error] {
+    val no:   res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    val head: Block                    = loops.loop(x.l, lp).header;
+    if (head == 0 || loops.children(x.l, lp).size != 0 || loops.latches(x.l, lp).size != 1) { ret no; }
+    if (loops.latches(x.l, lp).data[0] == head)                                             { ret no; }
+    val opt_test: opt[Test] = test_of(x, ind, lp);
+    if (sel opt_test.none) { ret no; }
+    var t: Test = opt_test.some;
+    if (t.by == 0 && (t.unequal || !t.closed)) { ret no; }
+    if (!stepping.public(x.b, x.l, t.sp))      { ret no; }
+    val opt_entry: opt[stepping.Entry] = stepping.entry_of(x.b, x.l, t.sp);
+    if (sel opt_entry.none) { ret no; }
+    val start: Value       = opt_entry.some.start;
+    val entry: Instruction = opt_entry.some.at;
+
+    var form: Form = Form.differs{};
+    if (!t.unequal) {
+        val res_form: res[opt[Form], refusal.Error] = form_of(x, ?t, start, membership.block_of(x.b, entry));
+        if (sel res_form.err)     { ret res[bool, refusal.Error].err{res_form.err}; }
+        if (sel res_form.ok.none) { ret no; }
+        form = res_form.ok.some;
+    }
+
+    var s: Site = emit.init(x.c.m, x.f, x.b, scratch);
+    fin { emit.dnit(?s); }
+    val res_bound: res[Value, refusal.Error] = rebound(?s, ?t, form, start, entry);
+    if (sel res_bound.err) { ret res[bool, refusal.Error].err{res_bound.err}; }
+    retest(?s, ?t, form, res_bound.ok);
+    val err_made: err[refusal.Error] = emit.done(?s);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{err_made.err}; }
+    if (t.by != 0) {
+        val err_sunk: err[refusal.Error] = sink(x, lp, t.sum);
+        if (sel err_sunk.err) { ret res[bool, refusal.Error].err{err_sunk.err}; }
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# read the test of every counted loop of one function off its index
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val res_loops: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+    if (sel res_loops.err) { ret res[bool, refusal.Error].err{res_loops.err}; }
+    val res_inductions: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
+    if (sel res_inductions.err) { ret res[bool, refusal.Error].err{res_inductions.err}; }
+    val res_ranges: res[*Ranges, refusal.Error] = analysis.ranges_of(c.cache, u.f);
+    if (sel res_ranges.err) { ret res[bool, refusal.Error].err{res_ranges.err}; }
+
+    # a rewrite changes no parameter's step and no edge, so the pass reads the loops, inductions and ranges as of its
+    # start
+    val res_was: res[cache.Set, refusal.Error] = cache.pin(c.cache, u.f, analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_RANGES);
+    if (sel res_was.err) { ret res[bool, refusal.Error].err{res_was.err}; }
+    fin { cache.unpin(c.cache, res_was.ok); }
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+
+    var x:       Run  = Run{c: c, f: u.f, b: res_body.ok, l: res_loops.ok, ranges: res_ranges.ok};
+    var changed: bool = false;
+    var lp:      u32  = 0;
+    for (lp < loops.count(x.l)) {
+        arena.reset(?ar);
+        val res_done: res[bool, refusal.Error] = recount(?x, res_inductions.ok, lp, ?scratch);
+        if (sel res_done.err) { ret res_done; }
+        if (res_done.ok) {
+            changed = true;
+            did(c, u.f, 1);
+        }
+        lp = lp + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
