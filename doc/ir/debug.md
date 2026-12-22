@@ -146,7 +146,7 @@ A storage binding on an instruction's metadata is the `slot` kind by constructio
 
 ## On an instruction
 
-An instruction's metadata record names the location it was built for, the site it was inlined through and its list of storage bindings. All three are optional. A copy of an instruction copies the record whole.
+An instruction's metadata record names the location it was built for, the site it was inlined through and its list of storage bindings. All three are optional. The code that stores an arriving parameter in the storage its variable is bound to is located in the function's header, no further than the declaration of the last parameter, which is how the line table tells it from the body and marks the prologue's end past it (doc/machine/emit.md). A copy of an instruction copies the record whole.
 
 ## What the verifier holds
 

@@ -35,6 +35,8 @@
 # a `# converged:` line names fragments of instruction text, separated by `;`, each held by some instruction line of
 # every SPIR-V listing and each line that holds one standing in no loop construct, as a barrier written after a loop,
 # which the invocations that left it on different turns must all reach.
+# a `# states:` line names fragments, separated by `;`, each held by some line of the listing of every compile, its
+# directives and labels included and its spaces collapsed, as a source line's row a case must state.
 # a `# bytes:` line names runs of bytes, in hex and separated by `;`, that the object of every
 # compile holds, for a target that writes no listing, as wasm's encoding of a memarg's offset.
 # a `# lacks:` line names runs of bytes the same way that the object of no compile holds, as the
@@ -358,7 +360,7 @@ def one(cfg, version, path):
                 found = [r.strip() for r in h['lacks'].split(';') if r.strip() and bytes.fromhex(r.strip()) in held]
                 if found:
                     fails.append(f'{rel} [{where}, {state}] object holds ' + '; '.join(found))
-            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'once' in h or 'omits' in h or 'converged' in h:
+            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'once' in h or 'omits' in h or 'converged' in h or 'states' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
                 if spirv_target(path, t):
                     if cfg.no_spirv_val:
@@ -393,6 +395,10 @@ def one(cfg, version, path):
                 if strayed:
                     fails.append(f'{rel} [{where}, {state}] listing holds in a loop, or nowhere, ' + '; '.join(strayed))
                 whole = open(listing, encoding='utf-8').read()
+                held = [' '.join(line.split()) for line in whole.splitlines()]
+                absent = [f for f in (x.strip() for x in h.get('states', '').split(';')) if f and not any(f in l for l in held)]
+                if absent:
+                    fails.append(f'{rel} [{where}, {state}] listing states no ' + '; '.join(absent))
                 kept = [f for f in (x.strip() for x in h.get('omits', '').split(';')) if f and f in whole]
                 if kept:
                     fails.append(f'{rel} [{where}, {state}] listing holds ' + '; '.join(kept))
