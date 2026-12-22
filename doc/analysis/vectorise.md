@@ -99,8 +99,14 @@ A lanewise loop loads elements of its streams, computes operations of the latch 
 define, and stores one element to each of any number of streams. each operation gives each lane from the same lane of
 its operands, never traps and reads no memory: a lanewise one (`lanewise`), a conversion keeping each lane's value (a
 zero or sign extension, an integer's conversion to a float), a narrowing that need not (a truncation, the rounding of
-a float to a narrower one, a float's saturating conversion to an integer), or a comparison, whose condition only an
-accumulator's select reads. a loop that loads nothing and stores a value it does not define that no fill writes is one too: each
+a float to a narrower one, a float's saturating conversion to an integer), a comparison or a combination of two, whose
+condition only a select, an extension or an exit reads (`reads_mask`), or a select. a condition stands as its mask, all
+ones in each lane where it holds and zero where it does not, taken to the lanes of its reader by a sign extension or a
+truncation (`fitted`), which either keeps. a select is formed as `e ^ ((e ^ t) & m)` of the two it chooses between and
+the mask, or as an `and` of the one with the mask or its complement where the other is zero (`picked`), over the
+integers of their encodings where they are floats, and a target states its own blends as patterns of it. an extension
+of a condition is its mask, or the mask's low bit for a zero extension (`spread`), and a sum of zero extended conditions
+subtracts the mask itself (`tallied`). a loop that loads nothing and stores a value it does not define that no fill writes is one too: each
 vector stores the splat of that value, every lane the bytes a trip stored.
 
 Every vector of the loop holds the trip's lanes, one lane per trip: the most lanes of the loop's narrowest lane type
@@ -168,14 +174,14 @@ Every other header parameter of a lanewise loop must be an accumulator: the latc
 operation combining it with one other value, whose result only the branch back reads, and the operation regroups
 exactly (integer sum, product, and, or, exclusive or) or is a float sum or product in a build that permits float
 reassociation (`mirl.ir.relaxation`). without that permission a float sum keeps its order and the loop is left
-alone. or the branch back passes a select, by a comparison of the latch, between the parameter and its integer sum,
+alone. or the branch back passes a select, by a condition of the latch, between the parameter and its integer sum,
 or or exclusive or with one other value, read by nothing else: the trip combines `select(c, v, 0)`, zero being the
-operation's identity, which the vector loop forms as `and(v, m)` of the comparison's mask sign extended to v's lanes,
+operation's identity, which the vector loop forms as `and(v, m)` of the condition's mask at v's lanes,
 all ones where c holds and zero where it does not (`accumulated`), so a lane whose condition fails combines the
 identity and is not skipped. or the branch back passes a select of the integer parameter and a value the select's
 comparison, read by nothing else, orders the parameter against, so the select keeps the greater or the lesser of the
 two, a maximum or minimum by the comparison's signedness (`mirl.transform.reduction.extreme_of`). the vector loop
-forms the comparison's mask and the select as `e ^ ((e ^ t) & m)`, and reduces the lanes after it by `reduce.smax`
+forms the comparison's mask and the select by it (`picked`), and reduces the lanes after it by `reduce.smax`
 and the rest (`extremed`). where an unsigned comparison is computed packed only as the signed one of its operands
 with their sign bits flipped, as quadwords are on avx2, the vector holds its lanes flipped, so only the trip's value
 is flipped each trip, and the signed reduction of the flipped lanes, flipped back, is the unsigned one. a float
@@ -188,7 +194,7 @@ and combined with what the accumulator held before the level, which the next lev
 extended to the accumulator's width, its extension read by nothing else, is formed as the unit's widening sums
 (`ext.sum.u`, `ext.sum.s`) where a unit states them, directly or through intermediate widths (`sum_route`), so the
 accumulator holds fewer, wider partial sums, each the sum of a run of adjacent trips: the lanes are only summed at
-the end, so how they are grouped changes nothing. a sum of one under a condition, a count, is the condition's mask
+the end, so how they are grouped changes nothing. a sum of one under a condition, or of a condition zero extended, a count, is the condition's mask
 anded to a one at the compared width and summed the same way (`counted`). an integer sum of products of two lanes
 extended alike from one narrower type (`factors_of`), the product read by nothing else, is formed as the unit's
 widening product sums (`mul.sum.u`, `mul.sum.s`, `dot_of`) where a unit states them at the accumulator's own lane,
