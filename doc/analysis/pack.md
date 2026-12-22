@@ -21,7 +21,7 @@ run of one value per lane (`Form`):
 - a gather: any other lanes, built into a vector of the values they are, which stay as they were.
 
 What the pass forms is the target's to answer, asked as the vector legalisation asks it of the function
-(`mirl.opt.packs`). a group takes a count of lanes, a power of two of at least two, only where the target holds a vector
+(`mirl.transform.packs`). a group takes a count of lanes, a power of two of at least two, only where the target holds a vector
 of that many lanes of the type whole in one piece (`piece_of`), a unit computes every operation of the tree packed by a
 row it does not mark expanded (`packed_any`), and every splat and gather by a row of its own (`served_whole`). so a
 target with no vector unit packs nothing, and one adding a unit or a row packs more with no change here. the count is
