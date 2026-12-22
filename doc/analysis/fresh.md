@@ -5,7 +5,7 @@ that never point into one
 
 an origin is the result of a call whose callee promises a fresh pointer in it (`mirl.ir.function.Fact`), at the
 members its promise names, a call of one result of exactly its signature's result type, so a call the abi
-legalisation took apart into pieces is none. the promise is trusted, never checked. its pointer is nil or addresses
+legalisation took apart into pieces is none. a result promised fresh at several pointers is an origin for each. the promise is trusted, never checked. its pointer is nil or addresses
 an object no pointer that exists when the call returns reaches, so until the function lets the pointer out
 (captures it) no value it reads or is given points into that object but those formed from the pointer itself.
 
