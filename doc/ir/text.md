@@ -425,6 +425,11 @@ functions
   immediate   = [ ident ":" ] spelled ;
   target      = [ uint ":" ] ident [ "(" [ operand { "," operand } ] ")" ] ;
 
+  a callee written as one of the words a literal starts with would read as
+  a literal, so a symbol spelled `zero`, `unspecified` or `spec` is written
+  as a string wherever it is referred to, and no value or type prints by one
+  of them.
+
   a function with a body is defined here, and an `ext` one is declared here
   and defined by another module. its signature is mach's: the entry
   parameters with their types, then its results. its body starts in its

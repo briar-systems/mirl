@@ -17,6 +17,9 @@
 # own, as `-t` spells them, `own` naming its own, as a case the walk of constant-time code
 # must accept on each architecture that runs it at emission.
 # a `# flags:` line adds its words to every compile of the file.
+# a `# reformats:` line states that the file reads back from what `mirl fmt` prints of it: the
+# printed text formats to itself, and every compile takes it in the file's place, so whatever
+# the file states survives the printer and the reader.
 # a `# refuse:` line states that every compile of the file is refused, its error blocks on
 # stderr, their lines joined by spaces, holding the line's text, as a case the walk of
 # constant-time code must refuse on each target it names.
@@ -295,6 +298,17 @@ def one(cfg, version, path):
     h = header(path)
     targets = targets_of(path)
     fails, done = [], 0
+    if 'reformats' in h:
+        printed = subprocess.run([cfg.mirl, 'fmt', name + '.mirl'], cwd=out, capture_output=True, text=True)
+        if printed.returncode != 0:
+            return 1, [f'{rel} fmt exit {printed.returncode}: ' + ' '.join(said_of(printed.stderr)[:3])]
+        with open(text, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(printed.stdout)
+        again = subprocess.run([cfg.mirl, 'fmt', name + '.mirl'], cwd=out, capture_output=True, text=True)
+        if again.returncode != 0:
+            return 1, [f'{rel} fmt of its own text exit {again.returncode}: ' + ' '.join(said_of(again.stderr)[:3])]
+        if again.stdout != printed.stdout:
+            return 1, [f'{rel} fmt of its own text changed it']
     for t in targets:
         for state, words in STATES:
             where = t or 'own'
