@@ -1,0 +1,573 @@
+# the pieces of a value that travels out, an argument at its call or a result
+# at its return, formed from the value, from the memory it was loaded from or
+# from a slot it is stored to
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.collections.vector.Vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mirl.build.builder;
+use mirl.build.builder.Builder;
+use mirl.ir.cfg.graph.Graph;
+use mirl.ir.function.Body;
+use mirl.ir.global.Secrecy;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.metadata.Flags;
+use mirl.ir.metadata.NO_FLAGS;
+use mirl.ir.opcode.row.Immediate;
+use opcode_table: mirl.ir.opcode.table;
+use mirl.ir.place.Placed;
+use mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
+use mirl.legal.abi.memory.copy;
+use mirl.legal.abi.memory.read_piece;
+use mirl.legal.abi.passage.WORD;
+use mirl.legal.abi.travel.Travel;
+use mirl.legal.abi.travel.area;
+use mirl.legal.abi.travel.as_bits;
+use mirl.legal.abi.travel.convert;
+use mirl.legal.abi.travel.cut_run;
+use mirl.legal.abi.travel.laid;
+use mirl.legal.abi.travel.laid_as;
+use mirl.legal.abi.travel.lane_type;
+use mirl.legal.abi.travel.piece_type;
+use mirl.legal.abi.travel.placed_as;
+use mirl.legal.abi.travel.travel;
+use mirl.legal.abi.travel.widened;
+use mirl.legal.abi.travel.width_for;
+use mirl.legal.abi.work.Work;
+use mirl.legal.abi.work.aggregate;
+use mirl.legal.abi.work.align_of;
+use mirl.legal.abi.work.binary;
+use mirl.legal.abi.work.block_of;
+use mirl.legal.abi.work.body_of;
+use mirl.legal.abi.work.built;
+use mirl.legal.abi.work.graph_of;
+use mirl.legal.abi.work.integer;
+use mirl.legal.abi.work.integer_type;
+use mirl.legal.abi.work.make;
+use mirl.legal.abi.work.mark;
+use mirl.legal.abi.work.note_unused;
+use mirl.legal.abi.work.reading;
+use mirl.legal.abi.work.shape_of;
+use mirl.legal.abi.work.size_of;
+use mirl.legal.abi.work.slot;
+use mirl.legal.abi.work.store;
+use mirl.legal.abi.work.unary;
+use mirl.legal.leaves;
+use mirl.legal.members;
+use mirl.pass.refusal;
+use mirl.target.abi.call;
+use mirl.target.abi.piece;
+use mirl.target.abi.piece.Assignment;
+use mirl.target.abi.piece.Passed;
+use mirl.target.abi.piece.Piece;
+use mirl.target.abi.piece.Side;
+use mirl.target.abi.piece.Uncarried;
+use target_record: mirl.target.record;
+use mirl.target.steps;
+use mirl.transform.handover;
+
+# what the reads of the copy of value `x` from the memory load `from` read state: public where the load states its
+# access public and the value holds no secret, and coherent where the load is
+pub fun copy_flags(w: *Work, x: Sent, from: Instruction) Flags {
+    val f: Flags = body_of(w).instructions.data[from].metadata.flags;
+    ret reading(f.public && !x.secret, f.coherent);
+}
+
+# the load a value that travels by reference is copied from, at the load: an
+# aggregate's, when it is in the block of the instruction the value travels
+# at and so runs once for each time that instruction does. none when the value
+# is stored whole just ahead of that instruction
+pub fun copied_from(w: *Work, x: Sent, at: Instruction) opt[Instruction] {
+    if (!aggregate(x.shape)) { ret opt[Instruction].none{}; }
+    val opt_from: opt[Instruction] = handover.loaded(body_of(w), x.value);
+    if (sel opt_from.none) { ret opt_from; }
+    val b: *Body = body_of(w);
+    if (block_of(b, opt_from.some) != block_of(b, at)) { ret opt[Instruction].none{}; }
+    ret opt_from;
+}
+
+# the address of the memory an argument by reference may be handed in, with no copy: the address an aggregate is loaded
+# from, in the call's block, of a stack slot whose address went nowhere but its own accesses and markers before any
+# call was rewritten (`slots_apart`), at an alignment the load states at least as the copy needs. the slot holds what
+# was loaded at the call, nothing else the call takes reaches the slot, the callee being free to write either of two
+# objects it is given, so the same value at several positions is handed its slot at the first and copied for the rest,
+# no result of the call is stored in it, and nothing reads the slot past the call before its storage ends or the
+# function returns (`handover.dies_past`), so nothing sees what the callee writes there. the load is then unused. none
+# for any other argument, or a value that travels out otherwise
+fun given(w: *Work, x: Sent, at: Instruction, align: u64, side: Side) res[opt[Value], refusal.Error] {
+    val none: res[opt[Value], refusal.Error] = res[opt[Value], refusal.Error].ok{opt[Value].none{}};
+    if (!(sel side.argument)) { ret none; }
+    val opt_from: opt[Instruction] = copied_from(w, x, at);
+    if (sel opt_from.none) { ret none; }
+    val b:       *Body            = body_of(w);
+    val from:    Instruction      = opt_from.some;
+    val ld:      *InstructionData = ?b.instructions.data[from];
+    val address: Value            = ld.operands.data[0];
+    val root:    Value            = steps.root_of(b, address);
+    val def:     Def              = b.values.data[root].def;
+    if (!(sel def.result))                                                         { ret none; }
+    if (b.instructions.data[def.result.instruction].opcode != opcode_table.ALLOCA) { ret none; }
+    if (instruction.alignment(ld) < align || !apart(w, root))                      { ret none; }
+    if (!handover.stands_until(b, from, at))                                       { ret none; }
+
+    # the callee is operand 0, so the argument at a position is the operand past it
+    val call: *InstructionData = ?b.instructions.data[at];
+    val own:  usize            = side.argument::usize + 1;
+    var k:    usize            = 0;
+    for (k < call.operands.len) {
+        val v:     Value = call.operands.data[k];
+        val clear: bool  = k == own || (k > own && v == x.value);
+        k = k + 1;
+        if (clear)                       { cnt; }
+        if (steps.root_of(b, v) == root) { ret none; }
+        val opt_other: opt[Instruction] = handover.loaded(b, v);
+        if (sel opt_other.some && steps.root_of(b, b.instructions.data[opt_other.some].operands.data[0]) == root) { ret none; }
+    }
+
+    # a result handed the slot as its destination is written while the callee reads the argument
+    k = 0;
+    for (k < call.results.len) {
+        val opt_into: opt[Instruction] = handover.stored(b, at, k);
+        if (sel opt_into.some && steps.root_of(b, b.instructions.data[opt_into.some].operands.data[0]) == root) { ret none; }
+        k = k + 1;
+    }
+
+    val res_graph: res[*Graph, refusal.Error] = graph_of(w);
+    if (sel res_graph.err) { ret res[opt[Value], refusal.Error].err{res_graph.err}; }
+    val res_dies: res[bool, allocator.Error] = handover.dies_past(w.m.a, b, res_graph.ok, root, at);
+    if (sel res_dies.err) { ret res[opt[Value], refusal.Error].err{refusal.Error.alloc{res_dies.err}}; }
+    if (!res_dies.ok)     { ret none; }
+    val err_noted: err[refusal.Error] = note_unused(w, from);
+    if (sel err_noted.err) { ret res[opt[Value], refusal.Error].err{err_noted.err}; }
+    ret res[opt[Value], refusal.Error].ok{opt[Value].some{address}};
+}
+
+# a value about to travel and what it travels from
+# ---
+# value:  the value
+# ty:     its type
+# shape:  its shape
+# secret: whether it is secret
+pub rec Sent {
+    value:  Value;
+    ty:     Type;
+    shape:  table.Shape;
+    secret: bool;
+}
+
+# a value that travels out, with its type, its shape and its secrecy
+pub fun sent(w: *Work, v: Value) res[Sent, refusal.Error] {
+    val b:            *Body                           = body_of(w);
+    val ty:           Type                            = b.values.data[v].type;
+    val res_shape_of: res[table.Shape, refusal.Error] = shape_of(w, ty);
+    if (sel res_shape_of.err) { ret res[Sent, refusal.Error].err{res_shape_of.err}; }
+    ret res[Sent, refusal.Error].ok{Sent{value: v, ty: ty, shape: res_shape_of.ok, secret: b.values.data[v].secret}};
+}
+
+# the pieces of one value that travels out, at the end of out, with their
+# places
+# ---
+# w:      the lowering
+# bld:    the builder, ahead of the instruction the value travels at
+# at:     that instruction
+# side:   which value it is, for a refusal
+# x:      the value
+# passed: how it travels
+# asg:    the assignment
+# out:    the piece values
+# places: where each travels
+# direct: whether it travels with no memory between, as `Direct` states
+# held:   what a declaration states of its secrecy, which a slot it is laid in
+#         states where the value is not secret (`slot`), none for none
+# ending: the slots made for an argument that the call reads through their
+#         address, begun here, whose storage ends just past the call
+pub fun send(w: *Work, bld: *Builder, at: Instruction, side: Side, x: Sent, passed: Passed, asg: *Assignment, out: *Vector[Value], places: *Vector[Placed], direct: bool, held: opt[Secrecy], ending: *Vector[Value]) err[refusal.Error] {
+    var opt_slotted: opt[Secrecy] = held;
+    if (x.secret) { opt_slotted = opt[Secrecy].none{}; }
+    if (sel passed.passing.reference) {
+        if (passed.count != 1) { ret err[refusal.Error].err{refusal.Error.defect{"a value by reference that travels in other than one piece"}}; }
+        val c:         piece.Copy                     = passed.passing.reference;
+        val res_given: res[opt[Value], refusal.Error] = given(w, x, at, c.align, side);
+        if (sel res_given.err)     { ret err[refusal.Error].err{res_given.err}; }
+        if (sel res_given.ok.some) { ret push(w, bld, out, places, res_given.ok.some, piece.piece(asg, passed.first)); }
+        val res_made: res[Value, refusal.Error] = slot(w, x.ty, c.align, opt_slotted);
+        if (sel res_made.err) { ret err[refusal.Error].err{res_made.err}; }
+        val spanned: bool = sel side.argument;
+        if (spanned) {
+            val res_kept: res[usize, allocator.Error] = vector.push[Value](ending, res_made.ok);
+            if (sel res_kept.err) { ret refusal.lost(res_kept.err); }
+        }
+        val opt_from: opt[Instruction] = copied_from(w, x, at);
+        if (sel opt_from.some) {
+            val b:    *Body   = body_of(w);
+            val k:    Block   = block_of(b, opt_from.some);
+            var near: Builder = builder.make(w.m);
+            builder.enter(?near, w.f);
+            builder.derive(?near, opt_from.some);
+            builder.secret(?near, x.secret);
+            builder.after(?near, opt_from.some);
+            if (spanned) { mark(?near, res_made.ok, true); }
+            val err_copied: err[refusal.Error] = copy(w, ?near, b.instructions.data[opt_from.some].operands.data[0], res_made.ok, c.size, c.align, copy_flags(w, x, opt_from.some));
+            if (sel err_copied.err) { ret err_copied; }
+            val err_done: err[refusal.Error] = built(?near);
+            if (sel err_done.err) { ret err_done; }
+            val err_noted: err[refusal.Error] = note_unused(w, opt_from.some);
+            if (sel err_noted.err) { ret err_noted; }
+        }
+        or {
+            val res_align_of: res[u64, refusal.Error] = align_of(w, x.ty);
+            if (sel res_align_of.err) { ret err[refusal.Error].err{res_align_of.err}; }
+            if (spanned)              { mark(bld, res_made.ok, true); }
+            store(bld, res_made.ok, x.value, res_align_of.ok);
+        }
+        ret push(w, bld, out, places, res_made.ok, piece.piece(asg, passed.first));
+    }
+    if (passed.count == 0) { ret err[refusal.Error].ok{}; }
+    if (sel side.argument) {
+        val res_block: res[opt[u64], refusal.Error] = laid(w, x.ty, passed, asg);
+        if (sel res_block.err) { ret err[refusal.Error].err{res_block.err}; }
+        if (sel res_block.ok.some) {
+            val res_size: res[u64, refusal.Error] = size_of(w, x.ty);
+            if (sel res_size.err) { ret err[refusal.Error].err{res_size.err}; }
+            val res_align_of: res[u64, refusal.Error] = align_of(w, x.ty);
+            if (sel res_align_of.err) { ret err[refusal.Error].err{res_align_of.err}; }
+            val res_laid_as: res[Type, refusal.Error] = laid_as(w, x.ty, passed.align);
+            if (sel res_laid_as.err) { ret err[refusal.Error].err{res_laid_as.err}; }
+            val b:        *Body            = body_of(w);
+            val opt_from: opt[Instruction] = handover.loaded(b, x.value);
+            if (sel opt_from.some) {
+                val res_graph: res[*Graph, refusal.Error] = graph_of(w);
+                if (sel res_graph.err) { ret err[refusal.Error].err{res_graph.err}; }
+                val res_stands: res[bool, allocator.Error] = handover.stands_across(w.m.a, b, res_graph.ok, opt_from.some, at);
+                if (sel res_stands.err) { ret refusal.lost(res_stands.err); }
+                if (res_stands.ok) {
+                    val err_noted: err[refusal.Error] = note_unused(w, opt_from.some);
+                    if (sel err_noted.err) { ret err_noted; }
+                    ret copy(w, bld, b.instructions.data[opt_from.some].operands.data[0], area(w, bld, res_laid_as.ok, res_block.ok.some, false), res_size.ok, res_align_of.ok, copy_flags(w, x, opt_from.some));
+                }
+            }
+            val opt_read: opt[Instruction] = copied_from(w, x, at);
+            if (sel opt_read.none) {
+                store(bld, area(w, bld, res_laid_as.ok, res_block.ok.some, false), x.value, res_align_of.ok);
+                ret err[refusal.Error].ok{};
+            }
+            # its memory is written ahead of the call in the load's block, so a copy made at the load holds it until then
+            val res_home: res[Value, refusal.Error] = slot(w, x.ty, res_align_of.ok, opt_slotted);
+            if (sel res_home.err) { ret err[refusal.Error].err{res_home.err}; }
+            var near: Builder = builder.make(w.m);
+            builder.enter(?near, w.f);
+            builder.derive(?near, opt_read.some);
+            builder.secret(?near, x.secret);
+            builder.after(?near, opt_read.some);
+            mark(?near, res_home.ok, true);
+            val err_copied: err[refusal.Error] = copy(w, ?near, b.instructions.data[opt_read.some].operands.data[0], res_home.ok, res_size.ok, res_align_of.ok, copy_flags(w, x, opt_read.some));
+            if (sel err_copied.err) { ret err_copied; }
+            val err_done: err[refusal.Error] = built(?near);
+            if (sel err_done.err) { ret err_done; }
+            val err_noted: err[refusal.Error] = note_unused(w, opt_read.some);
+            if (sel err_noted.err) { ret err_noted; }
+            val err_moved: err[refusal.Error] = copy(w, bld, res_home.ok, area(w, bld, res_laid_as.ok, res_block.ok.some, false), res_size.ok, res_align_of.ok, NO_FLAGS);
+            if (sel err_moved.err) { ret err_moved; }
+            mark(bld, res_home.ok, false);
+            ret err[refusal.Error].ok{};
+        }
+    }
+    val res_travel: res[Travel, refusal.Error] = travel(w, ?x.shape, passed, asg);
+    if (sel res_travel.err) { ret err[refusal.Error].err{res_travel.err}; }
+    # a vector loaded from memory reads each piece from that memory instead, as one that travels through it
+    val opt_loaded: opt[Instruction] = handover.loaded(body_of(w), x.value);
+    if (sel res_travel.ok.lanes) {
+        if (sel opt_loaded.none) { ret send_lanes(w, bld, side, x, res_travel.ok.lanes, passed, asg, out, places); }
+    }
+    if (sel res_travel.ok.runs) {
+        var n: u32 = 0;
+        for (n < passed.count) {
+            val q:       Piece                     = piece.piece(asg, passed.first + n);
+            val res_cut: res[Value, refusal.Error] = cut_run(w, bld, x.value, res_travel.ok.runs, q);
+            if (sel res_cut.err) { ret err[refusal.Error].err{res_cut.err}; }
+            val err_pushed: err[refusal.Error] = push(w, bld, out, places, res_cut.ok, q);
+            if (sel err_pushed.err) { ret err_pushed; }
+            n = n + 1;
+        }
+        ret err[refusal.Error].ok{};
+    }
+    if (sel res_travel.ok.bits) {
+        val res_size: res[u64, refusal.Error] = size_of(w, x.ty);
+        if (sel res_size.err) { ret err[refusal.Error].err{res_size.err}; }
+        val p: Piece = piece.piece(asg, passed.first);
+        if (passed.count == 1 && p.offset == 0 && p.size == res_size.ok) {
+            val res_piece_type: res[Type, refusal.Error] = piece_type(w, side, p, x.ty, true);
+            if (sel res_piece_type.err) { ret err[refusal.Error].err{res_piece_type.err}; }
+            val res_convert: res[Value, refusal.Error] = convert(w, bld, x.value, x.ty, res_piece_type.ok);
+            if (sel res_convert.err) { ret err[refusal.Error].err{res_convert.err}; }
+            ret push(w, bld, out, places, res_convert.ok, p);
+        }
+        val res_bits: res[Type, refusal.Error] = integer_type(w, (res_size.ok * 8)::u32);
+        if (sel res_bits.err) { ret err[refusal.Error].err{res_bits.err}; }
+        val res_whole: res[Value, refusal.Error] = convert(w, bld, x.value, x.ty, res_bits.ok);
+        if (sel res_whole.err) { ret err[refusal.Error].err{res_whole.err}; }
+        var n: u32 = 0;
+        for (n < passed.count) {
+            val q: Piece = piece.piece(asg, passed.first + n);
+            if (q.offset + q.size > res_size.ok) { ret err[refusal.Error].err{refusal.Error.pieces{Uncarried.partial{side}}}; }
+            var part: Value = res_whole.ok;
+            if (q.offset > 0) {
+                val res_integer: res[Value, refusal.Error] = integer(w, res_bits.ok, q.offset * 8);
+                if (sel res_integer.err) { ret err[refusal.Error].err{res_integer.err}; }
+                part = binary(bld, opcode_table.SHR_U, part, res_integer.ok);
+            }
+            val res_narrow: res[Type, refusal.Error] = integer_type(w, width_for(q.size));
+            if (sel res_narrow.err)                      { ret err[refusal.Error].err{res_narrow.err}; }
+            if (!table.same(res_narrow.ok, res_bits.ok)) { part = unary(bld, opcode_table.TRUNC, part, res_narrow.ok); }
+            val res_piece_type: res[Type, refusal.Error] = piece_type(w, side, q, x.ty, false);
+            if (sel res_piece_type.err) { ret err[refusal.Error].err{res_piece_type.err}; }
+            val res_convert: res[Value, refusal.Error] = convert(w, bld, part, res_narrow.ok, res_piece_type.ok);
+            if (sel res_convert.err) { ret err[refusal.Error].err{res_convert.err}; }
+            val err_pushed: err[refusal.Error] = push(w, bld, out, places, res_convert.ok, q);
+            if (sel err_pushed.err) { ret err_pushed; }
+            n = n + 1;
+        }
+        ret err[refusal.Error].ok{};
+    }
+    val res_align_of: res[u64, refusal.Error] = align_of(w, x.ty);
+    if (sel res_align_of.err) { ret err[refusal.Error].err{res_align_of.err}; }
+    val opt_from: opt[Instruction] = handover.loaded(body_of(w), x.value);
+    if (direct && sel opt_from.none) { ret send_direct(w, bld, side, x, passed, asg, out, places); }
+    if (sel opt_from.some) {
+        val b:    *Body   = body_of(w);
+        val k:    Block   = block_of(b, opt_from.some);
+        var near: Builder = builder.make(w.m);
+        builder.enter(?near, w.f);
+        builder.derive(?near, opt_from.some);
+        builder.secret(?near, x.secret);
+        builder.after(?near, opt_from.some);
+        val base:   Value         = b.instructions.data[opt_from.some].operands.data[0];
+        val from:   Flags         = b.instructions.data[opt_from.some].metadata.flags;
+        val stated: Flags         = reading(from.public && !x.secret, from.coherent);
+        var reads:  Vector[Value] = vector.init[Value](w.m.a);
+        fin { vector.dnit[Value](?reads); }
+        var n: u32 = 0;
+        for (n < passed.count) {
+            val p:              Piece                    = piece.piece(asg, passed.first + n);
+            val res_piece_type: res[Type, refusal.Error] = piece_type(w, side, p, x.ty, false);
+            if (sel res_piece_type.err) { ret err[refusal.Error].err{res_piece_type.err}; }
+            val res_read_piece: res[Value, refusal.Error] = read_piece(w, ?near, base, x.ty, p, res_align_of.ok, res_piece_type.ok, stated);
+            if (sel res_read_piece.err) { ret err[refusal.Error].err{res_read_piece.err}; }
+            val res_kept: res[usize, allocator.Error] = vector.push[Value](?reads, res_read_piece.ok);
+            if (sel res_kept.err) { ret refusal.lost(res_kept.err); }
+            n = n + 1;
+        }
+        val err_done: err[refusal.Error] = built(?near);
+        if (sel err_done.err) { ret err_done; }
+        n = 0;
+        for (n < passed.count) {
+            val err_pushed: err[refusal.Error] = push(w, bld, out, places, reads.data[n], piece.piece(asg, passed.first + n));
+            if (sel err_pushed.err) { ret err_pushed; }
+            n = n + 1;
+        }
+        ret note_unused(w, opt_from.some);
+    }
+    val res_home: res[Value, refusal.Error] = slot(w, x.ty, res_align_of.ok, opt_slotted);
+    if (sel res_home.err) { ret err[refusal.Error].err{res_home.err}; }
+    store(bld, res_home.ok, x.value, res_align_of.ok);
+    var n: u32 = 0;
+    for (n < passed.count) {
+        val p:              Piece                    = piece.piece(asg, passed.first + n);
+        val res_piece_type: res[Type, refusal.Error] = piece_type(w, side, p, x.ty, false);
+        if (sel res_piece_type.err) { ret err[refusal.Error].err{res_piece_type.err}; }
+        val res_read_piece: res[Value, refusal.Error] = read_piece(w, bld, res_home.ok, x.ty, p, res_align_of.ok, res_piece_type.ok, NO_FLAGS);
+        if (sel res_read_piece.err) { ret err[refusal.Error].err{res_read_piece.err}; }
+        val err_pushed: err[refusal.Error] = push(w, bld, out, places, res_read_piece.ok, p);
+        if (sel err_pushed.err) { ret err_pushed; }
+        n = n + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# a leaf of a value that travels out with no memory between, taken out of it
+# by `extract`
+# ---
+# offset: its byte offset in the value
+# size:   its bytes
+# value:  the leaf
+rec Taken {
+    offset: u64;
+    size:   u64;
+    value:  Value;
+}
+
+# the pieces of a vector that travels one lane a piece (`Travel.lanes`): lane
+# k of its reinterpretation as `view` is piece k, read as the piece's type
+fun send_lanes(w: *Work, bld: *Builder, side: Side, x: Sent, view: Type, passed: Passed, asg: *Assignment, out: *Vector[Value], places: *Vector[Placed]) err[refusal.Error] {
+    val res_lane: res[Type, refusal.Error] = lane_type(w, view);
+    if (sel res_lane.err) { ret err[refusal.Error].err{res_lane.err}; }
+    val res_whole: res[Value, refusal.Error] = convert(w, bld, x.value, x.ty, view);
+    if (sel res_whole.err) { ret err[refusal.Error].err{res_whole.err}; }
+    var n: u32 = 0;
+    for (n < passed.count) {
+        val p:              Piece                    = piece.piece(asg, passed.first + n);
+        var ops:            [1]Value                 = [1]Value{res_whole.ok};
+        var imm:            [1]Immediate             = [1]Immediate{Immediate.lane{n}};
+        val got:            Value                    = make(bld, opcode_table.VEXTRACT, Slice[Value]{data: ?ops[0], size: $length_of(ops)}, Slice[Immediate]{data: ?imm[0], size: $length_of(imm)});
+        val res_piece_type: res[Type, refusal.Error] = piece_type(w, side, p, x.ty, false);
+        if (sel res_piece_type.err) { ret err[refusal.Error].err{res_piece_type.err}; }
+        val res_convert: res[Value, refusal.Error] = convert(w, bld, got, res_lane.ok, res_piece_type.ok);
+        if (sel res_convert.err) { ret err[refusal.Error].err{res_convert.err}; }
+        val err_pushed: err[refusal.Error] = push(w, bld, out, places, res_convert.ok, p);
+        if (sel err_pushed.err) { ret err_pushed; }
+        n = n + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# the pieces of a value that travels out with no memory between, each formed
+# from the leaves it holds, which `extract` takes out of the value, so a value
+# built of leaves is never stored to be read. a value loaded from memory reads
+# its pieces from that memory instead, one load for each
+fun send_direct(w: *Work, bld: *Builder, side: Side, x: Sent, passed: Passed, asg: *Assignment, out: *Vector[Value], places: *Vector[Placed]) err[refusal.Error] {
+    var parts: Vector[Taken] = vector.init[Taken](w.m.a);
+    fin { vector.dnit[Taken](?parts); }
+    val err_taken: err[refusal.Error] = taken(w, bld, x.value, x.ty, 0, ?parts);
+    if (sel err_taken.err) { ret err_taken; }
+    var n: u32 = 0;
+    for (n < passed.count) {
+        val p:              Piece                    = piece.piece(asg, passed.first + n);
+        val res_piece_type: res[Type, refusal.Error] = piece_type(w, side, p, x.ty, false);
+        if (sel res_piece_type.err) { ret err[refusal.Error].err{res_piece_type.err}; }
+        val res_formed: res[Value, refusal.Error] = formed(w, bld, ?parts, p, res_piece_type.ok);
+        if (sel res_formed.err) { ret err[refusal.Error].err{res_formed.err}; }
+        val err_pushed: err[refusal.Error] = push(w, bld, out, places, res_formed.ok, p);
+        if (sel err_pushed.err) { ret err_pushed; }
+        n = n + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# member `index` of an aggregate
+fun extract(bld: *Builder, whole: Value, index: u32) Value {
+    var ops: [1]Value     = [1]Value{whole};
+    var imm: [1]Immediate = [1]Immediate{Immediate.member{index}};
+    ret make(bld, opcode_table.EXTRACT, Slice[Value]{data: ?ops[0], size: $length_of(ops)}, Slice[Immediate]{data: ?imm[0], size: $length_of(imm)});
+}
+
+# the leaves of v, a value of a type made of leaves at an offset in the value
+# that travels, taken out by `extract` at the end of out. a union's leaf is its
+# cover (mirl.legal.leaves) and a member of no bytes has none
+fun taken(w: *Work, bld: *Builder, v: Value, ty: Type, base: u64, out: *Vector[Taken]) err[refusal.Error] {
+    val opt_one: opt[u64] = leaves.scalar(w.l, w.basis, ty);
+    if (sel opt_one.some) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[Taken](out, Taken{offset: base, size: opt_one.some, value: v});
+        if (sel res_pushed.err) { ret refusal.lost(res_pushed.err); }
+        ret err[refusal.Error].ok{};
+    }
+    val res_shape_of: res[table.Shape, refusal.Error] = shape_of(w, ty);
+    if (sel res_shape_of.err) { ret err[refusal.Error].err{res_shape_of.err}; }
+    val shape: table.Shape = res_shape_of.ok;
+    if (sel shape.union) {
+        val opt_cover: opt[u32] = leaves.cover(w.l, w.basis, ty, WORD);
+        if (sel opt_cover.none) { ret err[refusal.Error].err{refusal.Error.defect{"a union that travels with no memory between with no cover"}}; }
+        ret taken(w, bld, extract(bld, v, opt_cover.some), shape.union.members.data[opt_cover.some], base, out);
+    }
+    var i: usize = 0;
+    for (i < members.count(?shape)) {
+        val mt:       Type                    = members.type_at(?shape, i);
+        val res_size: res[u64, refusal.Error] = size_of(w, mt);
+        if (sel res_size.err) { ret err[refusal.Error].err{res_size.err}; }
+        if (res_size.ok > 0) {
+            val res_member_offset: res[u64, target_record.Error] = members.offset(w.l, ty, ?shape, i);
+            if (sel res_member_offset.err) { ret err[refusal.Error].err{refusal.unlaid(res_member_offset.err, "a value of a call with no size in memory")}; }
+            val err_member: err[refusal.Error] = taken(w, bld, extract(bld, v, i::u32), mt, base + res_member_offset.ok, out);
+            if (sel err_member.err) { ret err_member; }
+        }
+        i = i + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# a piece of a value that travels with no memory between, of a type, formed
+# from the leaves it holds: a leaf that is the whole piece as it is, and
+# otherwise each leaf's bits moved up to its offset in the piece and joined
+# by `or`, so a byte of the piece no leaf holds is zero
+fun formed(w: *Work, bld: *Builder, parts: *Vector[Taken], p: Piece, ty: Type) res[Value, refusal.Error] {
+    val res_narrow: res[Type, refusal.Error] = integer_type(w, width_for(p.size));
+    if (sel res_narrow.err) { ret res[Value, refusal.Error].err{res_narrow.err}; }
+    var acc:  Value = 0;
+    var some: bool  = false;
+    var i:    usize = 0;
+    for (i < parts.len) {
+        val part: Taken = parts.data[i];
+        if (part.offset >= p.offset && part.offset + part.size <= p.offset + p.size) {
+            if (part.offset == p.offset && part.size == p.size && table.same(body_of(w).values.data[part.value].type, ty)) {
+                ret res[Value, refusal.Error].ok{part.value};
+            }
+            val res_raw: res[Value, refusal.Error] = as_bits(w, bld, part.value);
+            if (sel res_raw.err) { ret res_raw; }
+            var bits: Value = res_raw.ok;
+            if (!table.same(body_of(w).values.data[bits].type, res_narrow.ok)) { bits = unary(bld, opcode_table.EXT_U, bits, res_narrow.ok); }
+            if (part.offset > p.offset) {
+                val res_integer: res[Value, refusal.Error] = integer(w, res_narrow.ok, (part.offset - p.offset) * 8);
+                if (sel res_integer.err) { ret res_integer; }
+                bits = binary(bld, opcode_table.SHL, bits, res_integer.ok);
+            }
+            if (some) { acc = binary(bld, opcode_table.OR, acc, bits); }
+            or        { acc = bits; }
+            some = true;
+        }
+        i = i + 1;
+    }
+    if (!some) {
+        val res_nothing: res[Value, refusal.Error] = integer(w, res_narrow.ok, 0);
+        if (sel res_nothing.err) { ret res_nothing; }
+        acc = res_nothing.ok;
+    }
+    ret convert(w, bld, acc, res_narrow.ok, ty);
+}
+
+# a piece and its place at the end of the lists, an integer the fill extends
+# made the place's width by the extension, so its place holds it exact
+fun push(w: *Work, bld: *Builder, out: *Vector[Value], places: *Vector[Placed], v: Value, p: Piece) err[refusal.Error] {
+    var given:        Value                           = v;
+    var extended:     bool                            = false;
+    val res_shape_of: res[table.Shape, refusal.Error] = shape_of(w, body_of(w).values.data[v].type);
+    if (sel res_shape_of.err) { ret err[refusal.Error].err{res_shape_of.err}; }
+    if (sel res_shape_of.ok.integer) {
+        val opt_widened: opt[u32] = widened(w, p, res_shape_of.ok.integer.width);
+        if (sel opt_widened.some) {
+            val res_integer_type: res[Type, refusal.Error] = integer_type(w, opt_widened.some);
+            if (sel res_integer_type.err) { ret err[refusal.Error].err{res_integer_type.err}; }
+            if (sel p.fill.sign)          { given = unary(bld, opcode_table.EXT_S, v, res_integer_type.ok); }
+            or                            { given = unary(bld, opcode_table.EXT_U, v, res_integer_type.ok); }
+            extended = true;
+        }
+    }
+    val res_out_pushed: res[usize, allocator.Error] = vector.push[Value](out, given);
+    if (sel res_out_pushed.err) { ret refusal.lost(res_out_pushed.err); }
+    val res_places_pushed: res[usize, allocator.Error] = vector.push[Placed](places, placed_as(p, extended));
+    if (sel res_places_pushed.err) { ret refusal.lost(res_places_pushed.err); }
+    ret err[refusal.Error].ok{};
+}
+
+# whether a slot's alloca result was noted apart before any call was rewritten (`slots_apart`)
+fun apart(w: *Work, root: Value) bool {
+    var k: usize = 0;
+    for (k < w.apart.len) {
+        if (w.apart.data[k] == root) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}

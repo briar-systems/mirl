@@ -1,0 +1,383 @@
+# the lowering of one function and the code it emits: the record the modules
+# of the abi legalisation share, what it asks of the types and the layout, and
+# the instructions, constants and stack slots it builds
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.collections.vector.Vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use rf: masc.core.register;
+
+use mirl.build.builder;
+use mirl.build.builder.Builder;
+use mirl.build.failure;
+use mirl.fold.word;
+use mirl.ir.body;
+use mirl.ir.cfg.graph.Graph;
+use mirl.ir.cfg.view;
+use mirl.ir.constant.Bits;
+use mirl.ir.constant.ConstantData;
+use mirl.ir.function.Body;
+use mirl.ir.global.Secrecy;
+use mirl.ir.id.Block;
+use mirl.ir.id.Constant;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use Spot: mirl.ir.instruction.Place;
+use mirl.ir.instruction.Request;
+use mirl.ir.metadata.Flags;
+use mirl.ir.metadata.NO_FLAGS;
+use mirl.ir.metadata.Publics;
+use mirl.ir.module;
+use mirl.ir.module.Module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Opcode;
+use opcode_table: mirl.ir.opcode.table;
+use mirl.ir.place.Place;
+use mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
+use mirl.legal.abi.passage.Passages;
+use mirl.legal.abi.passage.kind_under;
+use mirl.legal.publics;
+use mirl.pass.refusal;
+use mirl.target.abi.convention.Resolved;
+use mirl.target.basis.Basis;
+use mirl.target.build.Build;
+use mirl.target.layout;
+use mirl.target.layout.Layout;
+use target_record: mirl.target.record;
+use mirl.target.record.Target;
+
+# one function's lowering
+# ---
+# m:          the module
+# t:          the target, whose capabilities bound the words a copy moves
+# basis:      the build's selection, which says which float formats it holds
+# build:      the build
+# passages:   the module's signatures placed under the build's rows
+# convention: the row the entry, return or call being lowered is under, the
+#             one its signature names, set as it is classified
+# own:        the row the function is defined under, which a call it makes
+#             leaving it as a jump must keep (`call.tail_admits`)
+# l:          the module's data layout
+# f:          the function
+# entry:      its entry block
+# slots:      the first stack slot made at the entry's head, the last of the
+#             head, `NO_INSTRUCTION` before one is made
+# ptr:        the pointer type an address has
+# slot:       the pointer type a stack slot's address has, into the target's
+#             slot space
+# offset:     the integer type an address offset has
+# unused:     aggregate loads the pass read pieces from, which go once unused
+# apart:      the slots whose address no use lets out, noted before a call is
+#             rewritten (`slots_apart`)
+# carrier:    the parameter the caller's result address arrives in, when a
+#             result travels by reference
+# storage:    the instruction that addresses the result's memory through the
+#             carrier, made once a variable is bound to that memory
+# graph:      the graph of the function's blocks, none until one is asked for
+pub rec Work {
+    m:          *Module;
+    t:          *Target;
+    basis:      opt[*Basis];
+    build:      *Build;
+    passages:   *Passages;
+    convention: *Resolved;
+    own:        *Resolved;
+    l:          *Layout;
+    f:          Function;
+    entry:      Block;
+    slots:      Instruction;
+    ptr:        Type;
+    slot:       Type;
+    offset:     Type;
+    unused:     Vector[Instruction];
+    apart:      Vector[Value];
+    carrier:    opt[Value];
+    storage:    opt[Instruction];
+    graph:      opt[Graph];
+}
+
+# the body of the function
+pub fun body_of(w: *Work) *Body {
+    ret ?w.m.functions.data[w.f].body;
+}
+
+# the graph of the function's blocks, made the first time it is asked for. the pass adds no block and no edge, so it
+# stays the graph of the body throughout
+pub fun graph_of(w: *Work) res[*Graph, refusal.Error] {
+    if (sel w.graph.none) {
+        val err_made: err[refusal.Error] = make_graph(w);
+        if (sel err_made.err) { ret res[*Graph, refusal.Error].err{err_made.err}; }
+    }
+    if (sel w.graph.some) { ret res[*Graph, refusal.Error].ok{?w.graph.some}; }
+    ret res[*Graph, refusal.Error].err{refusal.Error.defect{"a graph of the blocks that was not kept"}};
+}
+
+# make the graph of the function's blocks
+fun make_graph(w: *Work) err[refusal.Error] {
+    val res_made: res[Graph, module.Error] = view.of(w.m, w.f);
+    if (sel res_made.err) { ret err[refusal.Error].err{refusal.Error.ir{res_made.err}}; }
+    w.graph = opt[Graph].some{res_made.ok};
+    ret err[refusal.Error].ok{};
+}
+
+# where the storage of a slot the pass made for one call begins or ends, marked public as a marker reads no value
+pub fun mark(bld: *Builder, slot: Value, begins: bool) {
+    val kept: bool     = bld.secret;
+    var code: Opcode   = opcode_table.SLOT_END;
+    var ops:  [1]Value = [1]Value{slot};
+    if (begins) { code = opcode_table.SLOT_BEGIN; }
+    builder.secret(bld, false);
+    builder.emit(bld, Request{opcode: code, operands: Slice[Value]{data: ?ops[0], size: $length_of(ops)}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: no_targets()});
+    builder.secret(bld, kept);
+}
+
+# an edit of the module as the outcome of the pass
+pub fun ir(r: err[module.Error]) err[refusal.Error] {
+    ret refusal.edit(r);
+}
+
+# the shape of a type
+pub fun shape_of(w: *Work, ty: Type) res[table.Shape, refusal.Error] {
+    val res_shape: res[table.Shape, table.Error] = table.shape(?w.m.types, ty);
+    if (sel res_shape.err) { ret res[table.Shape, refusal.Error].err{refusal.Error.ir{module.Error.types{res_shape.err}}}; }
+    ret res[table.Shape, refusal.Error].ok{res_shape.ok};
+}
+
+# the type of a shape
+pub fun intern(w: *Work, s: table.Shape) res[Type, refusal.Error] {
+    val res_intern: res[Type, table.Error] = table.intern(?w.m.types, s);
+    if (sel res_intern.err) { ret res[Type, refusal.Error].err{refusal.Error.ir{module.Error.types{res_intern.err}}}; }
+    ret res[Type, refusal.Error].ok{res_intern.ok};
+}
+
+# the integer type of a width
+pub fun integer_type(w: *Work, width: u32) res[Type, refusal.Error] {
+    ret intern(w, table.Shape.integer{table.Integer{width: width}});
+}
+
+# whether a type is held in memory rather than as one scalar
+pub fun aggregate(s: table.Shape) bool {
+    ret sel s.array || sel s.structure || sel s.union;
+}
+
+# the bytes a type takes in memory
+pub fun size_of(w: *Work, ty: Type) res[u64, refusal.Error] {
+    val res_size: res[u64, target_record.Error] = layout.size(w.l, ty, table.DEFAULT_SPACE);
+    if (sel res_size.err) { ret res[u64, refusal.Error].err{refusal.unlaid(res_size.err, "a value of a call with no size in memory")}; }
+    ret res[u64, refusal.Error].ok{res_size.ok};
+}
+
+# the alignment of a type in memory
+pub fun align_of(w: *Work, ty: Type) res[u64, refusal.Error] {
+    val res_align: res[u64, target_record.Error] = layout.align(w.l, ty, table.DEFAULT_SPACE);
+    if (sel res_align.err) { ret res[u64, refusal.Error].err{refusal.unlaid(res_align.err, "a value of a call with no alignment in memory")}; }
+    ret res[u64, refusal.Error].ok{res_align.ok};
+}
+
+# a constant integer of a type in the function
+pub fun integer(w: *Work, ty: Type, x: u64) res[Value, refusal.Error] {
+    val res_width: res[u32, table.Error] = table.width(?w.m.types, ty);
+    if (sel res_width.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{module.Error.types{res_width.err}}}; }
+    val n:        usize                      = word.words_for(res_width.ok)::usize;
+    val res_room: res[*u64, allocator.Error] = allocator.zallocate[u64](w.m.a, n);
+    if (sel res_room.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_room.err}}; }
+    res_room.ok[0] = x;
+    val res_made: res[Constant, module.Error] = module.add_constant(w.m, ConstantData.integer{Bits{type: ty, words: Slice[u64]{data: res_room.ok, size: n}}});
+    allocator.deallocate[u64](w.m.a, res_room.ok, n);
+    if (sel res_made.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{res_made.err}}; }
+    val res_constant: res[Value, module.Error] = body.constant(w.m, w.f, res_made.ok);
+    if (sel res_constant.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{res_constant.err}}; }
+    ret res[Value, refusal.Error].ok{res_constant.ok};
+}
+
+# an empty list of immediates
+fun no_immediates() Slice[Immediate] {
+    ret Slice[Immediate]{data: nil, size: 0};
+}
+
+# an empty list of branch targets
+pub fun no_targets() Slice[Branch] {
+    ret Slice[Branch]{data: nil, size: 0};
+}
+
+# emit an instruction of one result at the builder, its type read from its operands and immediates. it answers the
+# body's first value once the builder refused a call, which `built` reports
+pub fun make(bld: *Builder, code: Opcode, operands: Slice[Value], immediates: Slice[Immediate]) Value {
+    val v: Value = builder.value(bld, Request{opcode: code, operands: operands, immediates: immediates, targets: no_targets()});
+    if (builder.failed(bld)) { ret 0; }
+    ret v;
+}
+
+# a conversion of a value to a type
+pub fun unary(bld: *Builder, code: Opcode, v: Value, to: Type) Value {
+    var ops: [1]Value     = [1]Value{v};
+    var imm: [1]Immediate = [1]Immediate{Immediate.ty{to}};
+    ret make(bld, code, Slice[Value]{data: ?ops[0], size: $length_of(ops)}, Slice[Immediate]{data: ?imm[0], size: $length_of(imm)});
+}
+
+# an operation of two values
+pub fun binary(bld: *Builder, code: Opcode, a: Value, b: Value) Value {
+    var ops: [2]Value = [2]Value{a, b};
+    ret make(bld, code, Slice[Value]{data: ?ops[0], size: $length_of(ops)}, no_immediates());
+}
+
+# a load at the builder
+pub fun load(bld: *Builder, address: Value, ty: Type, align: u64) Value {
+    var ops: [1]Value     = [1]Value{address};
+    var imm: [2]Immediate = [2]Immediate{Immediate.ty{ty}, Immediate.alignment{align}};
+    ret make(bld, opcode_table.LOAD, Slice[Value]{data: ?ops[0], size: $length_of(ops)}, Slice[Immediate]{data: ?imm[0], size: $length_of(imm)});
+}
+
+# a store at the builder
+pub fun store(bld: *Builder, address: Value, v: Value, align: u64) {
+    var ops: [2]Value     = [2]Value{address, v};
+    var imm: [1]Immediate = [1]Immediate{Immediate.alignment{align}};
+    builder.emit(bld, Request{opcode: opcode_table.STORE, operands: Slice[Value]{data: ?ops[0], size: $length_of(ops)}, immediates: Slice[Immediate]{data: ?imm[0], size: $length_of(imm)}, targets: no_targets()});
+}
+
+# the address an offset past another, as secret as the base alone: the
+# offset follows from types, so a piece of a secret value has a public address
+pub fun address(w: *Work, bld: *Builder, base: Value, offset: u64) res[Value, refusal.Error] {
+    if (offset == 0) { ret res[Value, refusal.Error].ok{base}; }
+    val res_integer: res[Value, refusal.Error] = integer(w, w.offset, offset);
+    if (sel res_integer.err) { ret res_integer; }
+    val kept: bool = bld.secret;
+    builder.secret(bld, body_of(w).values.data[base].secret);
+    val v: Value = binary(bld, opcode_table.PTR_ADD, base, res_integer.ok);
+    builder.secret(bld, kept);
+    ret res[Value, refusal.Error].ok{v};
+}
+
+# end what the builder made, giving the first refusal it met
+pub fun built(bld: *Builder) err[refusal.Error] {
+    val err_done: err[failure.Error] = builder.done(bld);
+    if (sel err_done.err) { ret err[refusal.Error].err{refusal.Error.build{err_done.err}}; }
+    ret err[refusal.Error].ok{};
+}
+
+# a stack slot of a type at the entry's head, where every slot the pass makes
+# stands, so it dominates every use, stating public the bytes a declaration
+# `held` of what it keeps leaves (`publics_of`), none stating nothing
+pub fun slot(w: *Work, ty: Type, align: u64, held: opt[Secrecy]) res[Value, refusal.Error] {
+    val res_publics: res[Publics, refusal.Error] = publics_of(w, ty, held);
+    if (sel res_publics.err) { ret res[Value, refusal.Error].err{res_publics.err}; }
+    var bld: Builder = builder.make(w.m);
+    builder.enter(?bld, w.f);
+    builder.at_start(?bld, w.entry);
+    var imm:       [3]Immediate       = [3]Immediate{Immediate.ty{ty}, Immediate.ty{w.slot}, Immediate.alignment{align}};
+    val v:         Value              = make(?bld, opcode_table.ALLOCA, Slice[Value]{data: nil, size: 0}, Slice[Immediate]{data: ?imm[0], size: $length_of(imm)});
+    val err_built: err[refusal.Error] = built(?bld);
+    if (sel err_built.err) { ret res[Value, refusal.Error].err{err_built.err}; }
+    val def: Def = body_of(w).values.data[v].def;
+    if (sel def.result) {
+        body_of(w).instructions.data[def.result.instruction].metadata.publics = res_publics.ok;
+        if (w.slots == NO_INSTRUCTION) { w.slots = def.result.instruction; }
+    }
+    ret res[Value, refusal.Error].ok{v};
+}
+
+# the public ranges of a slot of type `ty` whose bytes a declaration `stated`
+# states the secrecy of, as a callee's declaration states its parameters'
+# and its result's from their source types: every byte of it no secret range
+# covers, none for one secret whole. no statement for no declaration
+fun publics_of(w: *Work, ty: Type, stated: opt[Secrecy]) res[Publics, refusal.Error] {
+    val res_size: res[u64, refusal.Error] = size_of(w, ty);
+    if (sel res_size.err) { ret res[Publics, refusal.Error].err{res_size.err}; }
+    val res_made: res[Publics, module.Error] = publics.declared(w.m, res_size.ok, stated);
+    if (sel res_made.err) { ret res[Publics, refusal.Error].err{refusal.Error.ir{res_made.err}}; }
+    ret res[Publics, refusal.Error].ok{res_made.ok};
+}
+
+# build at the entry's head, past the stack slots made there
+pub fun at_head(w: *Work, bld: *Builder) {
+    if (w.slots == NO_INSTRUCTION) { builder.at_start(bld, w.entry); }
+    or                             { builder.after(bld, w.slots); }
+}
+
+# the block an instruction stands in
+pub fun block_of(b: *Body, i: Instruction) Block {
+    val at: Spot = b.instructions.data[i].place;
+    if (sel at.placed) { ret at.placed; }
+    ret 0;
+}
+
+# the kind of register a place is in, none for a place that is no register
+pub fun kind_of(w: *Work, p: Place) opt[rf.Kind] {
+    ret kind_under(w.convention, p);
+}
+
+# an instruction forming a piece from bytes the pass moves, which carries no secrecy mark: a mark would declare the
+# register it writes secret whatever the bytes hold (`machine/emit/handover.seed_results`), where the walk takes the
+# secrecy of what it computes from the loads, each marked as the value is
+pub fun derived_unary(bld: *Builder, code: Opcode, v: Value, to: Type) Value {
+    val marked: bool = bld.secret;
+    builder.secret(bld, false);
+    val x: Value = unary(bld, code, v, to);
+    builder.secret(bld, marked);
+    ret x;
+}
+
+# `binary` of values the pass moves, which carry no secrecy mark of their own
+pub fun derived_binary(bld: *Builder, code: Opcode, a: Value, b: Value) Value {
+    val marked: bool = bld.secret;
+    builder.secret(bld, false);
+    val x: Value = binary(bld, code, a, b);
+    builder.secret(bld, marked);
+    ret x;
+}
+
+# the flags of a load the pass makes of bytes another access read: public and coherent as that access states them
+pub fun reading(public: bool, coherent: bool) Flags {
+    var f: Flags = NO_FLAGS;
+    f.public   = public;
+    f.coherent = coherent;
+    ret f;
+}
+
+# a load stating what `reads` states, as the access the bytes it reads were loaded by states them
+pub fun stated_load(bld: *Builder, address: Value, ty: Type, align: u64, reads: Flags) Value {
+    builder.flags(bld, reading(reads.public, reads.coherent));
+    val x: Value = load(bld, address, ty, align);
+    builder.flags(bld, NO_FLAGS);
+    ret x;
+}
+
+# keep an aggregate load the pass read pieces from, to go once nothing uses it
+pub fun note_unused(w: *Work, i: Instruction) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < w.unused.len) {
+        if (w.unused.data[k] == i) { ret err[refusal.Error].ok{}; }
+        k = k + 1;
+    }
+    val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?w.unused, i);
+    if (sel res_pushed.err) { ret refusal.lost(res_pushed.err); }
+    ret err[refusal.Error].ok{};
+}
+
+# take out the markers of a slot's storage, before memory that is no slot of
+# the function stands in for it for the whole function
+pub fun unmark(w: *Work, slot: Value) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < body_of(w).values.data[slot].uses.len) {
+        val u: Instruction = body_of(w).values.data[slot].uses.data[k].instruction;
+        if (opcode_table.marks(body_of(w).instructions.data[u].opcode)) {
+            val err_gone: err[refusal.Error] = ir(body.erase(w.m, w.f, u));
+            if (sel err_gone.err) { ret err_gone; }
+        }
+        or { k = k + 1; }
+    }
+    ret err[refusal.Error].ok{};
+}
