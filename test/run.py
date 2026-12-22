@@ -5,10 +5,14 @@
 # statement and has no version statement, so the run puts the library's own,
 # `mirl "<mirl --version>";`, before a copy of it.
 #
-#   test/run.py [--mirl <path>] [--jobs <n>] [filter...]
+#   test/run.py [--mirl <path>] [--jobs <n>] [--digests <path>] [--no-spirv-val] [filter...]
 #
-# a filter is a substring of a file's path. output goes to test/out, which must not be
-# shared with another run at once.
+# a filter is a substring of a file's path. output goes to test/out, which each run empties, so
+# two runs must not share it at once.
+# --digests writes the digest of every file the compiles wrote, a line each in one order, which is
+# the same on every host.
+# --no-spirv-val leaves the SPIR-V modules unvalidated, for a host whose modules are held to the
+# digests of one that validates them.
 # a `# targets:` line in a file's header names the targets it compiles for instead of its
 # own, as `-t` spells them, `own` naming its own, as a case the walk of constant-time code
 # must accept on each architecture that runs it at emission.
@@ -40,7 +44,7 @@
 # module, with the same flags, which must compile and pass. a refused compile writes no module. spirv-val comes from spirv-tools,
 # which a run that compiles a file for SPIR-V needs.
 # exit 0: nothing failed.
-import argparse, concurrent.futures, os, re, shutil, subprocess, sys
+import argparse, concurrent.futures, hashlib, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -139,6 +143,8 @@ def validate(cfg, path, t, flags, written):
     check = spirv_validation(module, path, t, flags)
     if isinstance(check, str):
         return check
+    if cfg.no_spirv_val:
+        return module
     v = subprocess.run([cfg.spirv_val, *check, written], capture_output=True, text=True)
     if v.returncode != 0:
         told = ' '.join(l.strip() for l in (v.stdout + v.stderr).splitlines() if l.strip())
@@ -227,12 +233,13 @@ def corpus():
 
 
 def one(cfg, version, path):
-    # every compile of one file, a line per failure
+    # every compile of one file, a line per failure. a compile runs where its input is, since a listing
+    # names the input as it was given and must not hold the host's own path
     rel = os.path.relpath(path, HERE)
     name = rel[:-len('.mirl')].replace(os.sep, '-')
     out = os.path.join(HERE, 'out', 'ir')
     text = os.path.join(out, name + '.mirl')
-    with open(text, 'w', encoding='utf-8') as f:
+    with open(text, 'w', encoding='utf-8', newline='\n') as f:
         f.write(f'mirl "{version}";\n' + open(path, encoding='utf-8').read())
     h = header(path)
     targets = targets_of(path)
@@ -240,12 +247,12 @@ def one(cfg, version, path):
     for t in targets:
         for state, words in STATES:
             where = t or 'own'
-            base = [cfg.mirl, 'compile', text, *words, '--verify', *h.get('flags', '').split()]
+            base = [cfg.mirl, 'compile', name + '.mirl', *words, '--verify', *h.get('flags', '').split()]
             if t:
                 base += ['-t', t]
             obj = os.path.join(out, f'{name}.{where}.{state}.o')
             cmd = base + ['-o', obj]
-            p = subprocess.run(cmd, capture_output=True, text=True)
+            p = subprocess.run(cmd, cwd=out, capture_output=True, text=True)
             done += 1
             said = said_of(p.stderr)
             refuse = h.get('refuse')
@@ -266,7 +273,7 @@ def one(cfg, version, path):
                 elif module[1] and module[2]:
                     # an object with an entry point is also built as the finished module a consumer takes
                     image = os.path.join(out, f'{name}.{where}.{state}.spv')
-                    q = subprocess.run(base + ['--emit', 'exe', '-o', image], capture_output=True, text=True)
+                    q = subprocess.run(base + ['--emit', 'exe', '-o', image], cwd=out, capture_output=True, text=True)
                     if q.returncode != 0:
                         fails.append(f'{rel} [{where}, {state}] image exit {q.returncode}: ' + ' '.join(said_of(q.stderr)[:3]))
                     else:
@@ -275,7 +282,7 @@ def one(cfg, version, path):
                             fails.append(f'{rel} [{where}, {state}] image {told}')
             if 'remarks' in h:
                 marked = os.path.join(out, f'{name}.{where}.{state}.remarked.o')
-                q = subprocess.run(base + ['--remarks', '-o', marked], capture_output=True, text=True)
+                q = subprocess.run(base + ['--remarks', '-o', marked], cwd=out, capture_output=True, text=True)
                 given = remarks_of(q.stderr)
                 if q.returncode != 0:
                     fails.append(f'{rel} [{where}, {state}] remarks exit {q.returncode}: ' + ' '.join(said_of(q.stderr)[:3]))
@@ -299,7 +306,7 @@ def one(cfg, version, path):
                     fails.append(f'{rel} [{where}, {state}] object holds no ' + '; '.join(lost))
             if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'once' in h or 'omits' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
-                q = subprocess.run(base + ['--emit', 'asm', '-o', listing], capture_output=True, text=True)
+                q = subprocess.run(base + ['--emit', 'asm', '-o', listing], cwd=out, capture_output=True, text=True)
                 if q.returncode != 0:
                     fails.append(f'{rel} [{where}, {state}] listing exit {q.returncode}: ' + ' '.join(said_of(q.stderr)[:3]))
                     continue
@@ -331,22 +338,31 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--mirl', default=os.path.join(ROOT, 'out', 'linux-x86_64', 'debug', 'bin', 'mirl'))
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
+    ap.add_argument('--digests')
+    ap.add_argument('--no-spirv-val', action='store_true')
     ap.add_argument('filter', nargs='*')
     cfg = ap.parse_args()
+    cfg.mirl = os.path.abspath(cfg.mirl)
     if not os.path.isfile(cfg.mirl):
         sys.exit(f'{cfg.mirl} is not built: mach build . -a mirl')
     version = subprocess.run([cfg.mirl, '--version'], capture_output=True, text=True).stdout.strip()
-    os.makedirs(os.path.join(HERE, 'out', 'ir'), exist_ok=True)
+    out = os.path.join(HERE, 'out', 'ir')
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
     files = [p for p in corpus() if not cfg.filter or any(f in p for f in cfg.filter)]
     cfg.spirv_val = shutil.which('spirv-val')
     spirv = [p for p in files if 'refuse' not in header(p) and any(spirv_target(p, t) for t in targets_of(p))]
-    if spirv and not cfg.spirv_val:
+    if spirv and not cfg.spirv_val and not cfg.no_spirv_val:
         sys.exit(f'spirv-val is not installed: {len(spirv)} files write SPIR-V, which spirv-val from spirv-tools validates')
     fails, done = [], 0
     with concurrent.futures.ThreadPoolExecutor(cfg.jobs) as pool:
         for n, f in pool.map(lambda p: one(cfg, version, p), files):
             done += n
             fails += f
+    if cfg.digests:
+        with open(cfg.digests, 'w', encoding='utf-8', newline='\n') as f:
+            for name in sorted(os.listdir(out)):
+                f.write(hashlib.sha256(open(os.path.join(out, name), 'rb').read()).hexdigest() + f' {name}\n')
     print(f'ir: {len(files)} files, {done} compiles, {len(fails)} failed')
     for f in fails:
         print('FAIL ' + f)

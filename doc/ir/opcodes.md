@@ -2529,3 +2529,4 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
   - traps when the address in `address` cannot be accessed
 - secrecy: no results
 - vector: none
+
