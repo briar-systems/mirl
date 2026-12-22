@@ -54,7 +54,9 @@ held writable too. nothing else is held.
 A slot is private (`Place.private`) where its address never escapes (`mirl.pass.analysis.slots`), or escapes only
 as an argument of calls that each keep it within the call (`kept_by_calls`): a call of a function the unit follows
 whose argument summary (`arguments.Footprint`, found by `mirl.opt.effects` for the body as it stands) lets that
-parameter neither escape the call nor come back in its result. nothing but the accesses whose address is formed from
+parameter neither escape the call nor come back in its result. the addresses list a slot's loans once for each
+parameter of each callee (`slots.loans`), so a query costs the callees a slot is lent to, however many calls lend
+it. nothing but the accesses whose address is formed from
 a private slot and the calls it is lent to reaches it, and no root value points into it, so a root's place never
 aliases one. an access that touches memory through no address, as a call, touches every byte but those of a private
 slot, and a call lent one names the slot among its places as well (`lend`), so it meets every access of the slot. an
