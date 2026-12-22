@@ -98,26 +98,31 @@ bulk legalisation's.
 A lanewise loop loads elements of its streams, computes operations of the latch over them and values the loop does not
 define, and stores one element to each of any number of streams. each operation gives each lane from the same lane of
 its operands, never traps and reads no memory: a lanewise one (`lanewise`), a conversion keeping each lane's value (a
-zero or sign extension, an integer's conversion to a float), or a comparison, whose condition only an accumulator's
-select reads. a loop that loads nothing and stores a value it does not define that no fill writes is one too: each
+zero or sign extension, an integer's conversion to a float), a narrowing that need not (a truncation, the rounding of
+a float to a narrower one, a float's saturating conversion to an integer), or a comparison, whose condition only an
+accumulator's select reads. a loop that loads nothing and stores a value it does not define that no fill writes is one too: each
 vector stores the splat of that value, every lane the bytes a trip stored.
 
 Every vector of the loop holds the trip's lanes, one lane per trip: the most lanes of the loop's narrowest lane type
 the function's code holds on its widest unit (`mirl.target.vector.split_for`), a power of two of at least two, halved
 until every step the vector loop forms is computed packed. so a widening makes the vector holding sixteen bytes the
-pieces holding sixteen lanes of the wider type, or the loop takes fewer lanes a trip, except that a loop storing
-nothing whose steps only widen, select and reduce is taken only at a count that fills some unit's register, the
+pieces holding sixteen lanes of the wider type, a narrowing makes such pieces one vector again, or the loop takes
+fewer lanes a trip, except that a loop storing
+nothing whose steps only convert, select and reduce is taken only at a count that fills some unit's register, the
 widest unit's or a narrower one's, or not at all (`reduces_only`). each step is asked as the vector legalisation takes it for the same function on the same basis, after the served check's
 verdict, so nothing the pass forms is split back into scalar operations (`served_step`): over the runs of its widest
-lane type, each a whole piece of its result, each operand's run cut by a packed shuffle from a wider piece holding
+lane type, each a whole piece of its result, or for a narrowing a part of one that a build of lanes as wide as the
+part puts together packed (`mirl.legal.vector.lanes.joined`), each operand's run cut by a packed shuffle from a wider piece holding
 it, and a unit computing the operation at its lane types holding the run of each (`mirl.target.vector.packed`,
 `holds_for`), by a row the unit does not mark expanded (`mirl.target.vector.direct`): an operation served by a
 sequence of three or more instructions packs, and a program writing it keeps it packed, but without a cost model a
-loop formed on it is no gain. each splat of a value the loop does not define, each accumulator's reduction and every
+loop formed on it is no gain. a saturating conversion is admitted expanded, as a unit whose rows expand it converts a
+scalar in as many instructions. each splat of a value the loop does not define, each accumulator's reduction and every
 stream's vector held in pieces are asked the same way, an expanded row admitted, as each is taken once outside the
 trip or is the legalisation's own cut. a conversion no unit computes at its run goes through a wider integer
 (`route`): an extension of an extension of one kind is that extension, and a float conversion of a value-keeping
-extension gives what the conversion gives. an extension wider than twice whose run no unit packs whole is formed in
+extension gives what the conversion gives. a truncation no unit computes at its run goes through half its width at a
+time (`narrow`). an extension wider than twice whose run no unit packs whole is formed in
 stages, each doubling the width by the low and high halves of every piece (`mirl.target.vector.staged_for`), so a
 vector of bytes widens to quadwords with no lane leaving a register. a comparison is formed with its mask sign
 extended to integer lanes as wide as those compared, the language's mask of all ones and zeros, as the latch states
