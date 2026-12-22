@@ -225,7 +225,7 @@ literals
   number      = uint ;
   aggregate   = [ type ] "{" [ literal { "," literal } ] "}" ;
   bytes       = [ type ] string ;
-  address     = "?" name [ ( "+" | "-" ) uint ] ;
+  address     = "?" name [ "-" "?" name ] [ ( "+" | "-" ) uint ] ;
   spec        = "spec" "(" uint "," [ "-" ] uint ")" ;
   typed       = literal [ "::" type ] ;
 
@@ -247,7 +247,8 @@ literals
   and it is wider than one bit, and any other number in hex. `zero` is every
   bit zero. braces hold an aggregate's members, elements or lanes in order.
   `?` and a symbol is the address of a function or global plus a byte
-  offset, of a pointer type, `ptr` when nothing states another. `spec` is a
+  offset, of a pointer type, `ptr` when nothing states another.
+  `?a - ?b` is the difference of two symbols' addresses, plus the offset. `spec` is a
   specialization constant of an integer or float type: its id, at most 32
   bits, and its default.
 
