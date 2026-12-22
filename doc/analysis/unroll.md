@@ -70,7 +70,8 @@ does in two, cannot tell the trips apart modulo WAYS, and its loop runs in pairs
 its own, a parameter of every copy's header that starts at the operation's identity, so the partial results of trips
 one after another are computed side by side, and an edge leaving the pass loop passes the chains combined where it
 passed the one. the chains keep exactly the result of the one where the operation regroups exactly, which is what the
-relaxation grants a float sum.
+relaxation grants a float sum. a debug record of the pass loop that read the one reads nothing, as no value there
+holds the reduction whole.
 
 ## The once form
 
