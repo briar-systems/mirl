@@ -1,0 +1,369 @@
+# the constants a function's values are made of: the bits of one, the
+# constant instruction of the module a value made of constants alone is, and
+# what a stack slot holds where a call reads it as a constant
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use masc.isa.spirv.gen_row_index;
+
+use mirl.ir.cfg.graph.NONE;
+use mirl.ir.constant.ConstantData;
+use mirl.ir.constant.classify;
+use mirl.ir.id.Constant;
+use mirl.ir.id.Global;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Symbol;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.opcode.table;
+use mirl.ir.pool.Growing;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
+use mirl.ir.value.Use;
+use mirl.target.spirv.access;
+use mirl.target.spirv.buffer;
+use mirl.target.spirv.buffer.Slot;
+use mirl.target.spirv.emitter;
+use mirl.target.spirv.emitter.Emitter;
+use mirl.target.spirv.emitter.Pointer;
+use spirv_types: mirl.target.spirv.types;
+use mirl.target.spirv.unit;
+
+# the bits of an integer constant value, none for any other value
+pub fun constant_bits(e: *Emitter, v: Value) opt[u64] {
+    val d: Def = e.b.values.data[v].def;
+    if (!(sel d.constant)) { ret opt[u64].none{}; }
+    val res_constant_data: res[ConstantData, module.Error] = module.constant_data(e.u.m, d.constant);
+    if (sel res_constant_data.err) { ret opt[u64].none{}; }
+    val data: ConstantData = res_constant_data.ok;
+    if (sel data.zero) { ret opt[u64].some{0}; }
+    if (sel data.integer) {
+        if (data.integer.words.size > 0) { ret opt[u64].some{data.integer.words.data[0]}; }
+    }
+    ret opt[u64].none{};
+}
+
+# a constant instruction of the module
+# ---
+# id:      its id
+# special: whether it is a specialization constant, or a composite holding one
+pub rec Fixed {
+    id:      u32;
+    special: bool;
+}
+
+# a constant composite of type `t` over the `n` members at `ids`, `special` whether one is a specialization constant.
+# a composite holding one is set with it, so it is a specialization constant itself (spir-v, OpSpecConstantComposite)
+fun composed(e: *Emitter, t: u32, ids: *u32, n: usize, special: bool) Fixed {
+    var row: u32 = gen_row_index.OPCONSTANTCOMPOSITE;
+    if (special) { row = gen_row_index.OPSPECCONSTANTCOMPOSITE; }
+    val id:    u32     = unit.fresh(e.u);
+    var slots: [3]Slot = [3]Slot{Slot.id{t}, Slot.id{id}, Slot.list{unit.list(e.u, ids, n)}};
+    unit.put(e.u, buffer.TYPES, row, ?slots[0], 3);
+    ret Fixed{id: id, special: special};
+}
+
+# the constant a value is where it is made of constants alone, a constant, an operation over specialization constants
+# the module states as one, a vector built or splat of constants or a load of one, none for any other value
+pub fun fixed(e: *Emitter, v: Value) opt[Fixed] {
+    val d: Def = e.b.values.data[v].def;
+    if (sel d.constant || emitter.special(e, v)) { ret opt[Fixed].some{Fixed{id: emitter.id_of(e, v), special: emitter.special(e, v)}}; }
+    if (!(sel d.result))                         { ret opt[Fixed].none{}; }
+    val di: *InstructionData = ?e.b.instructions.data[d.result.instruction];
+    if (di.opcode == table.LOAD && di.operands.len == 1) { ret loaded_constant(e, v, di.operands.data[0], d.result.instruction); }
+    if (di.opcode != table.VBUILD)                       { ret opt[Fixed].none{}; }
+    val lanes: u32 = spirv_types.lanes_of(e.u, emitter.value_type(e, v));
+    if (lanes > 16) { ret opt[Fixed].none{}; }
+    var ids:     [16]u32;
+    var special: bool = false;
+    var k:       u32  = 0;
+    for (k < lanes) {
+        if (k::usize >= di.operands.len) { ret opt[Fixed].none{}; }
+        val opt_lane: opt[Fixed] = fixed(e, di.operands.data[k]);
+        if (sel opt_lane.none) { ret opt[Fixed].none{}; }
+        ids[k]  = opt_lane.some.id;
+        special = special || opt_lane.some.special;
+        k       = k + 1;
+    }
+    ret opt[Fixed].some{composed(e, emitter.type_id(e, v), ?ids[0], lanes::usize, special)};
+}
+
+# the constant the load `at` of value `v` reads through `p`: a module-scope
+# `val` read whole, or a stack slot nothing writes but stores in the load's
+# block, the last of them ahead of the load a constant. none for any other
+fun loaded_constant(e: *Emitter, v: Value, p: Value, at: Instruction) opt[Fixed] {
+    val pd: Def = e.b.values.data[p].def;
+    if (sel pd.constant) {
+        val opt_global: opt[Global] = constant_global(e, pd.constant);
+        if (sel opt_global.none)                                                       { ret opt[Fixed].none{}; }
+        if (e.u.m.globals.data[opt_global.some].data.type != emitter.value_type(e, v)) { ret opt[Fixed].none{}; }
+        ret global_constant(e, opt_global.some);
+    }
+    val opt_stored: opt[Value] = slot_stored(e, p, at);
+    if (sel opt_stored.none) { ret opt[Fixed].none{}; }
+    ret fixed(e, opt_stored.some);
+}
+
+# the value the load `at` reads from the stack slot `p` where nothing writes the slot but stores in the load's block,
+# the last of them ahead of the load, none for any other
+fun slot_stored(e: *Emitter, p: Value, at: Instruction) opt[Value] {
+    val pd: Def = e.b.values.data[p].def;
+    if (!(sel pd.result))                                                    { ret opt[Value].none{}; }
+    if (e.b.instructions.data[pd.result.instruction].opcode != table.ALLOCA) { ret opt[Value].none{}; }
+    val home:   u32           = emitter.block_of(?e.b.instructions.data[at]);
+    var last:   Instruction   = NONE;
+    var stored: Value         = p;
+    val uses:   *Growing[Use] = ?e.b.values.data[p].uses;
+    var j:      usize         = 0;
+    for (j < uses.len) {
+        val u:  Instruction      = uses.data[j].instruction;
+        val ud: *InstructionData = ?e.b.instructions.data[u];
+        j = j + 1;
+        if (ud.opcode == table.LOAD)                                                                                      { cnt; }
+        if (ud.opcode != table.STORE || ud.operands.len != 2 || ud.operands.data[0] != p || emitter.block_of(ud) != home) { ret opt[Value].none{}; }
+        if (!ahead(e, home, u, at))                                                                                       { cnt; }
+        if (last == NONE || ahead(e, home, last, u)) {
+            last   = u;
+            stored = ud.operands.data[1];
+        }
+    }
+    if (last == NONE) { ret opt[Value].none{}; }
+    ret opt[Value].some{stored};
+}
+
+# whether instruction `a` stands ahead of instruction `b` in block `k`, by
+# their places in it: an instruction a pass adds ahead of another is made
+# after it, so an id says nothing of order
+fun ahead(e: *Emitter, k: u32, a: Instruction, b: Instruction) bool {
+    var j: Instruction = e.b.blocks.data[k].first;
+    for (j != NO_INSTRUCTION) {
+        if (j == b) { ret false; }
+        if (j == a) { ret true; }
+        j = e.b.instructions.data[j].next;
+    }
+    ret false;
+}
+
+# the bits of the first component of the constant `v` that is not zero, none where every component is zero, read
+# through the shapes `fixed` makes a constant of
+pub fun nonzero(e: *Emitter, v: Value) opt[u64] {
+    val d: Def = e.b.values.data[v].def;
+    if (sel d.constant)  { ret nonzero_constant(e, d.constant); }
+    if (!(sel d.result)) { ret opt[u64].some{1}; }
+    val at: Instruction      = d.result.instruction;
+    val di: *InstructionData = ?e.b.instructions.data[at];
+    if (di.opcode == table.LOAD && di.operands.len == 1) {
+        val pd: Def = e.b.values.data[di.operands.data[0]].def;
+        if (sel pd.constant) {
+            val opt_global: opt[Global] = constant_global(e, pd.constant);
+            if (sel opt_global.none) { ret opt[u64].some{1}; }
+            val initial: opt[Constant] = e.u.m.globals.data[opt_global.some].data.initial;
+            if (sel initial.none) { ret opt[u64].none{}; }
+            ret nonzero_constant(e, initial.some);
+        }
+        val opt_stored: opt[Value] = slot_stored(e, di.operands.data[0], at);
+        if (sel opt_stored.none) { ret opt[u64].some{1}; }
+        ret nonzero(e, opt_stored.some);
+    }
+    if (di.opcode != table.VBUILD) { ret opt[u64].some{1}; }
+    var k: usize = 0;
+    for (k < di.operands.len) {
+        val opt_lane: opt[u64] = nonzero(e, di.operands.data[k]);
+        if (sel opt_lane.some) { ret opt_lane; }
+        k = k + 1;
+    }
+    ret opt[u64].none{};
+}
+
+fun nonzero_constant(e: *Emitter, c: Constant) opt[u64] {
+    val res_constant_data: res[ConstantData, module.Error] = module.constant_data(e.u.m, c);
+    if (sel res_constant_data.err) { ret opt[u64].some{1}; }
+    val data: ConstantData = res_constant_data.ok;
+    if (sel data.zero) { ret opt[u64].none{}; }
+    if (sel data.integer) {
+        var k: usize = 0;
+        for (k < data.integer.words.size) {
+            if (data.integer.words.data[k] != 0) { ret opt[u64].some{data.integer.words.data[k]}; }
+            k = k + 1;
+        }
+        ret opt[u64].none{};
+    }
+    if (sel data.aggregate) {
+        var k: usize = 0;
+        for (k < data.aggregate.elements.size) {
+            val opt_element: opt[u64] = nonzero_constant(e, data.aggregate.elements.data[k]);
+            if (sel opt_element.some) { ret opt_element; }
+            k = k + 1;
+        }
+        ret opt[u64].none{};
+    }
+    ret opt[u64].some{1};
+}
+
+# the module-scope `val` the address constant `c` names whole, none for any
+# other address
+fun constant_global(e: *Emitter, c: Constant) opt[Global] {
+    val res_constant_data: res[ConstantData, module.Error] = module.constant_data(e.u.m, c);
+    if (sel res_constant_data.err) { ret opt[Global].none{}; }
+    val data: ConstantData = res_constant_data.ok;
+    if (!(sel data.address))      { ret opt[Global].none{}; }
+    if (data.address.offset != 0) { ret opt[Global].none{}; }
+    val s: Symbol = data.address.symbol;
+    if (!(sel s.global))                             { ret opt[Global].none{}; }
+    if (!e.u.m.globals.data[s.global].data.constant) { ret opt[Global].none{}; }
+    ret opt[Global].some{s.global};
+}
+
+# the constant a module-scope `val` holds, none where it holds none
+fun global_constant(e: *Emitter, g: Global) opt[Fixed] {
+    val initial: opt[Constant] = e.u.m.globals.data[g].data.initial;
+    if (sel initial.none) { ret opt[Fixed].none{}; }
+    val id: u32 = spirv_types.constant_of(e.u, initial.some, spirv_types.PLAIN);
+    if (id == NONE) { ret opt[Fixed].none{}; }
+    ret opt[Fixed].some{Fixed{id: id, special: classify.specialized(e.u.m, initial.some)}};
+}
+
+# the most elements of an aggregate a constant operand is read from
+val SLOT_ELEMENTS: u32 = 64;
+
+# the constant a call reads from the stack slot `slot` at instruction `at`,
+# none where what the slot holds there is no constant: the slot written whole,
+# by a copy of a module-scope `val`, of another slot that holds a constant or
+# by a fill of zero, and then any of its elements stored a constant, every
+# write in the call's own block ahead of it, as an aggregate literal or a copy
+# of a `val` passed whole is written. a write the slot takes any other way, a
+# write a run-time value makes, or an element a whole copy of a `val` leaves
+# under a store, is no constant
+pub fun slot_constant(e: *Emitter, slot: Value, at: Instruction, depth: u32) opt[Fixed] {
+    val d: Def = e.b.values.data[slot].def;
+    if (depth > 4 || !(sel d.result)) { ret opt[Fixed].none{}; }
+    if (sel d.result) {
+        if (e.b.instructions.data[d.result.instruction].opcode != table.ALLOCA) { ret opt[Fixed].none{}; }
+    }
+    val opt_pointer: opt[Pointer] = access.pointer_of(e, slot, at);
+    if (sel opt_pointer.none) { ret opt[Fixed].none{}; }
+    val ty:   Type = opt_pointer.some.pointee;
+    val n:    u64  = spirv_types.count_of(e.u, ty);
+    val home: u32  = emitter.block_of(?e.b.instructions.data[at]);
+    if (n == 0 || n > SLOT_ELEMENTS::u64) { ret opt[Fixed].none{}; }
+    var stored: [64]Value;
+    var when:   [64]u32;
+    var k:      u32 = 0;
+    for (k < n::u32) {
+        when[k] = NONE;
+        k       = k + 1;
+    }
+    var whole: Whole         = Whole{held: Fixed{id: NONE, special: false}, null: false};
+    var from:  Instruction   = NONE;
+    val uses:  *Growing[Use] = ?e.b.values.data[slot].uses;
+    var j:     usize         = 0;
+    for (j < uses.len) {
+        val u:  Instruction      = uses.data[j].instruction;
+        val ud: *InstructionData = ?e.b.instructions.data[u];
+        j = j + 1;
+        if (u == at || ud.opcode == table.LOAD)                                                                                { cnt; }
+        if (ud.opcode == table.MEM_COPY && ud.operands.len == 3 && ud.operands.data[1] == slot && ud.operands.data[0] != slot) { cnt; }
+        if (emitter.block_of(ud) != home || !ahead(e, home, u, at))                                                            { ret opt[Fixed].none{}; }
+        if ((ud.opcode == table.MEM_COPY || ud.opcode == table.MEM_FILL) && ud.operands.len == 3 && ud.operands.data[0] == slot) {
+            if (from == NONE || ahead(e, home, from, u)) {
+                val opt_whole: opt[Whole] = whole_constant(e, ud, ty, u, depth);
+                if (sel opt_whole.none) { ret opt[Fixed].none{}; }
+                whole = opt_whole.some;
+                from  = u;
+            }
+            cnt;
+        }
+        if (ud.opcode != table.PTR_INDEX || ud.operands.len != 2 || ud.operands.data[0] != slot || ud.results.len != 1) { ret opt[Fixed].none{}; }
+        val opt_index: opt[u64] = constant_bits(e, ud.operands.data[1]);
+        if (sel opt_index.none)  { ret opt[Fixed].none{}; }
+        if (opt_index.some >= n) { ret opt[Fixed].none{}; }
+        val element: Value         = ud.results.data[0];
+        val writes:  *Growing[Use] = ?e.b.values.data[element].uses;
+        var w:       usize         = 0;
+        for (w < writes.len) {
+            val s:  Instruction      = writes.data[w].instruction;
+            val sd: *InstructionData = ?e.b.instructions.data[s];
+            w = w + 1;
+            if (sd.opcode == table.LOAD)                                                                                                                      { cnt; }
+            if (sd.opcode != table.STORE || sd.operands.len != 2 || sd.operands.data[0] != element || emitter.block_of(sd) != home || !ahead(e, home, s, at)) { ret opt[Fixed].none{}; }
+            val x: u32 = opt_index.some::u32;
+            if (when[x] == NONE || ahead(e, home, when[x], s)) {
+                when[x]   = s;
+                stored[x] = sd.operands.data[1];
+            }
+        }
+    }
+    var ids:     [64]u32;
+    var special: bool = false;
+    var element: bool = false;
+    k = 0;
+    for (k < n::u32) {
+        if (when[k] != NONE && (from == NONE || ahead(e, home, from, when[k]))) {
+            val opt_lane: opt[Fixed] = fixed(e, stored[k]);
+            if (sel opt_lane.none) { ret opt[Fixed].none{}; }
+            ids[k]  = opt_lane.some.id;
+            special = special || opt_lane.some.special;
+            element = true;
+        }
+        or {
+            val opt_member: opt[Type] = spirv_types.member_of(e.u, ty, k);
+            ids[k] = NONE;
+            if (sel opt_member.some) {
+                if (from != NONE && whole.null) { ids[k] = spirv_types.null(e.u, spirv_types.type_of(e.u, opt_member.some, spirv_types.PLAIN)); }
+            }
+        }
+        k = k + 1;
+    }
+    if (!element) {
+        if (from == NONE) { ret opt[Fixed].none{}; }
+        ret opt[Fixed].some{whole.held};
+    }
+    k = 0;
+    for (k < n::u32) {
+        if (ids[k] == NONE) { ret opt[Fixed].none{}; }
+        k = k + 1;
+    }
+    ret opt[Fixed].some{composed(e, spirv_types.type_of(e.u, ty, spirv_types.PLAIN), ?ids[0], n::usize, special)};
+}
+
+# the constant a whole write gives a slot
+# ---
+# held: the constant
+# null: whether a fill of zero wrote it, whose elements are null constants a
+#       store may replace one of
+rec Whole {
+    held: Fixed;
+    null: bool;
+}
+
+# the constant a write of a whole slot of type `ty` gives it: a fill of zero
+# its null constant, a copy of a module-scope `val` that `val`'s value, and a
+# copy of another slot what that slot holds there
+fun whole_constant(e: *Emitter, ud: *InstructionData, ty: Type, u: Instruction, depth: u32) opt[Whole] {
+    if (ud.opcode == table.MEM_FILL) {
+        val opt_byte: opt[u64] = constant_bits(e, ud.operands.data[1]);
+        if (sel opt_byte.none)  { ret opt[Whole].none{}; }
+        if (opt_byte.some != 0) { ret opt[Whole].none{}; }
+        ret opt[Whole].some{Whole{held: Fixed{id: spirv_types.null(e.u, spirv_types.type_of(e.u, ty, spirv_types.PLAIN)), special: false}, null: true}};
+    }
+    val src: Value = ud.operands.data[1];
+    val sd:  Def   = e.b.values.data[src].def;
+    if (sel sd.result) {
+        val opt_held: opt[Fixed] = slot_constant(e, src, u, depth + 1);
+        if (sel opt_held.none) { ret opt[Whole].none{}; }
+        ret opt[Whole].some{Whole{held: opt_held.some, null: false}};
+    }
+    if (!(sel sd.constant)) { ret opt[Whole].none{}; }
+    val opt_global: opt[Global] = constant_global(e, sd.constant);
+    if (sel opt_global.none) { ret opt[Whole].none{}; }
+    val opt_value: opt[Fixed] = global_constant(e, opt_global.some);
+    if (sel opt_value.none) { ret opt[Whole].none{}; }
+    ret opt[Whole].some{Whole{held: opt_value.some, null: false}};
+}
