@@ -32,6 +32,9 @@
 # instruction line of the listing of every compile, as a constant a case forms once.
 # an `# omits:` line names fragments, separated by `;`, that no line of any listing holds, its
 # directives and labels included, as a symbol a case must not define, such as a pooled constant.
+# a `# converged:` line names fragments of instruction text, separated by `;`, each held by some instruction line of
+# every SPIR-V listing and each line that holds one standing in no loop construct, as a barrier written after a loop,
+# which the invocations that left it on different turns must all reach.
 # a `# bytes:` line names runs of bytes, in hex and separated by `;`, that the object of every
 # compile holds, for a target that writes no listing, as wasm's encoding of a memarg's offset.
 # a `# lacks:` line names runs of bytes the same way that the object of no compile holds, as the
@@ -218,6 +221,48 @@ def instructions(path):
     return out
 
 
+def looped(path):
+    # the text of every instruction of a SPIR-V listing that stands in a loop construct: in a block its header
+    # dominates and its merge block does not. the graph is structured, so dominance over the branches is enough
+    out, block, blocks = [], None, {}
+    for line in instructions(path):
+        word = line.split(' = ')[-1].split()[0]
+        if word == 'OpFunction':
+            out += in_loops(blocks)
+            blocks = {}
+        elif word == 'OpLabel':
+            block = blocks[line.split()[0]] = {'lines': [], 'next': [], 'merge': None}
+        elif blocks:
+            block['lines'].append(line)
+            if word == 'OpLoopMerge':
+                block['merge'] = line.split()[1]
+            if word in ('OpBranch', 'OpBranchConditional', 'OpSwitch'):
+                block['next'] = [w for w in line.split()[1:] if w.startswith('%')][word != 'OpBranch':]
+    return out + in_loops(blocks)
+
+
+def in_loops(blocks):
+    # the lines of the blocks of one function that stand in a loop construct, by the sets of blocks each is
+    # dominated by, narrowed to a fixed point
+    if not blocks:
+        return []
+    entry = next(iter(blocks))
+    over = {b: set(blocks) for b in blocks}
+    over[entry] = {entry}
+    moved = True
+    while moved:
+        moved = False
+        for b in blocks:
+            before = [over[p] for p in blocks if b in blocks[p]['next']]
+            if b == entry or not before:
+                continue
+            now = set.intersection(*before) | {b}
+            moved |= now != over[b]
+            over[b] = now
+    held = lambda b: any(blocks[h]['merge'] and blocks[h]['merge'] not in over[b] for h in over[b])
+    return [l for b in blocks if held(b) for l in blocks[b]['lines']]
+
+
 def mnemonics(path):
     # the mnemonic of every instruction line of a listing
     out = set()
@@ -313,7 +358,7 @@ def one(cfg, version, path):
                 found = [r.strip() for r in h['lacks'].split(';') if r.strip() and bytes.fromhex(r.strip()) in held]
                 if found:
                     fails.append(f'{rel} [{where}, {state}] object holds ' + '; '.join(found))
-            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'once' in h or 'omits' in h:
+            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'once' in h or 'omits' in h or 'converged' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
                 if spirv_target(path, t):
                     if cfg.no_spirv_val:
@@ -342,6 +387,11 @@ def one(cfg, version, path):
                 counted = [f for f in (x.strip() for x in h.get('once', '').split(';')) if f and sum(f in l for l in lines) != 1]
                 if counted:
                     fails.append(f'{rel} [{where}, {state}] listing shows other than once ' + '; '.join(counted))
+                after = [f for f in (x.strip() for x in h.get('converged', '').split(';')) if f]
+                inside = looped(listing) if after else []
+                strayed = [f for f in after if any(f in l for l in inside) or not any(f in l for l in lines)]
+                if strayed:
+                    fails.append(f'{rel} [{where}, {state}] listing holds in a loop, or nowhere, ' + '; '.join(strayed))
                 whole = open(listing, encoding='utf-8').read()
                 kept = [f for f in (x.strip() for x in h.get('omits', '').split(';')) if f and f in whole]
                 if kept:
