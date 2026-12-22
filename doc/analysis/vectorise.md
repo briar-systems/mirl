@@ -181,11 +181,17 @@ operation's identity, which the vector loop forms as `and(v, m)` of the conditio
 c holds and zero where it does not (`accumulated`), so a lane whose condition fails combines the identity and is not
 skipped. or the branch back passes a select of the integer parameter and a value the select's comparison, read by
 nothing else, orders the parameter against, so the select keeps the greater or the lesser of the two, a maximum or
-minimum by the comparison's signedness (`mirl.transform.reduction.extreme_of`). the vector loop forms the comparison's
-mask and the select by it (`picked`), and reduces the lanes after it by `reduce.smax` and the rest (`extremed`). where
-an unsigned comparison is computed packed only as the signed one of its operands with their sign bits flipped, as
-quadwords are on avx2, the vector holds its lanes flipped, so only the trip's value is flipped each trip, and the
-signed reduction of the flipped lanes, flipped back, is the unsigned one. a float minimum or maximum is left alone: a
+minimum by the comparison's signedness (`mirl.transform.reduction.extreme_of`). the vector loop keeps it by one
+lanewise operation, `smax` and the rest, and reduces the lanes after it by `reduce.smax` and the rest (`extremed`).
+where a unit computes only the operation of the other signedness, as sse2 has signed words and unsigned bytes alone,
+the vector holds its lanes with their sign bits flipped, so only the trip's value is flipped each trip, and the other
+reduction of the flipped lanes, flipped back, is the accumulator's own. where no unit packs either, as quadwords below
+avx-512vl, it forms the comparison's mask and the select by it (`compared_extreme`, `picked`), the lanes flipped the
+same way where an unsigned comparison is computed packed only as the signed one. a select of a trip that is no
+accumulator's is one such operation too (`mirl.opt.vectorise.extreme.extreme_code`), where its condition is the
+ordering of the two values it chooses between, or of one of them and what the other holds to a further bound, as
+`v < 0 ? 0 : min(v, 255)` is once the first test's branch is threaded past the second. a comparison only such selects
+read forms no mask. a float minimum or maximum is left alone: a
 select by an ordered comparison keeps the first of two zeros of either sign, and lanes cut the trips apart, so which
 zero the lanes would keep is not the loop's. a loop may then store nothing. each level carries a vector of partial
 values per accumulator, every lane starting at its reduction's identity (a float sum's negative zero, so a sum of
