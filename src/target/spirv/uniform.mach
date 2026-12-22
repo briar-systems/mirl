@@ -1,0 +1,443 @@
+# which values of a module may differ between the invocations that reach them together
+#
+# a value is dynamically uniform where every invocation of the invocation group that reads it reads the same one
+# (spir-v 1.6, 2.2.5). vulkan takes a descriptor chosen by any other index only where each use of it is NonUniform
+# (VUID-RuntimeSpirv-NonUniform-06274), so a value not shown uniform here is taken to differ.
+#
+# a constant is uniform, a specialization constant and an address among them. a load is uniform at a uniform address in
+# memory no invocation writes, and an operation that reads no memory is uniform where its operands are. a parameter
+# is uniform where every value passed to it is and, for one of a block, no branch that differs parts the paths into it.
+#
+# a branch whose condition differs parts the invocations until the merge of a region around it that every path out of
+# it passes. the paths part at each block two of its successors lead to. where the branch leads back to itself they part
+# at every block it leads to, since invocations then leave its loop on different turns.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.ir.cfg.graph.NONE;
+use ir_function: mirl.ir.function;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Edge;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.linkage;
+use mirl.ir.module.Module;
+use opcode_row: mirl.ir.opcode.row;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Def;
+use mirl.pass.analysis;
+use mirl.pass.cache.Cache;
+use mirl.pass.refusal;
+use mirl.structure.region.Region;
+use mirl.structure.region.Structure;
+use mirl.target.spirv.reach;
+use mirl.target.spirv.schema;
+
+# which values of a module differ
+# ---
+# a:       the allocator its lists take
+# m:       the module
+# cache:   the analyses of its functions
+# values:  where each function's values begin among `varied`, empty where nothing of the module asks
+# blocks:  where each function's blocks begin among `parted`
+# varied:  whether each value of each function may differ
+# parted:  whether paths that differ join at each block of each function
+# results: whether what each function returns may differ
+# changed: whether the last pass over the module learnt anything
+pub rec Uniform {
+    a:       *allocator.Allocator;
+    m:       *Module;
+    cache:   *Cache;
+    values:  vector.Vector[usize];
+    blocks:  vector.Vector[usize];
+    varied:  vector.Vector[bool];
+    parted:  vector.Vector[bool];
+    results: vector.Vector[bool];
+    changed: bool;
+}
+
+# whether a type is a handle, or an array that comes down to one
+# ---
+# m:   the module
+# ty:  the type
+# ret: whether a descriptor binds one of it
+pub fun described(m: *Module, ty: Type) bool {
+    var at: Type = ty;
+    for {
+        val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?m.types, at);
+        if (sel res_shape.err) { ret false; }
+        val s: type_table.Shape = res_shape.ok;
+        if (sel s.handle)   { ret true; }
+        if (!(sel s.array)) { ret false; }
+        at = s.array.element;
+    }
+    ret false;
+}
+
+fun is_constant(b: *Body, v: Value) bool {
+    val d: Def = b.values.data[v].def;
+    ret sel d.constant;
+}
+
+# whether function `f` steps into an array of handles by an index that is no constant
+fun chooses(m: *Module, f: Function) bool {
+    val b: *Body = ?m.functions.data[f].body;
+    var k: usize = 0;
+    for (k < b.blocks.len) {
+        var i: Instruction = b.blocks.data[k].first;
+        for (i != NO_INSTRUCTION) {
+            val d: *InstructionData = ?b.instructions.data[i];
+            i = d.next;
+            if (d.opcode != table.PTR_INDEX || d.operands.len < 2 || d.immediates.len == 0) { cnt; }
+            if (is_constant(b, d.operands.data[1]))                                         { cnt; }
+            val of: opcode_row.Immediate = d.immediates.data[0];
+            if (sel of.ty) {
+                if (described(m, of.ty)) { ret true; }
+            }
+        }
+        k = k + 1;
+    }
+    ret false;
+}
+
+fun fill[T](v: *vector.Vector[T], n: usize, x: T) err[allocator.Error] {
+    var i: usize = 0;
+    for (i < n) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[T](v, x);
+        if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+        i = i + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# note that a value differs
+fun differ(u: *Uniform, f: Function, v: Value) {
+    val at: usize = u.values.data[f] + v::usize;
+    if (u.varied.data[at]) { ret; }
+    u.varied.data[at] = true;
+    u.changed         = true;
+}
+
+# whether each value of a function may differ between the invocations that read it together
+# ---
+# u:   the values of the module
+# f:   the function
+# ret: one answer per value, empty where the module chooses no descriptor by a run-time index, which nothing asks of
+pub fun of(u: *Uniform, f: Function) Slice[bool] {
+    if (u.values.len == 0) { ret Slice[bool]{data: nil, size: 0}; }
+    ret Slice[bool]{data: ?u.varied.data[u.values.data[f]], size: u.m.functions.data[f].body.values.len};
+}
+
+fun varies(u: *Uniform, f: Function, v: Value) bool {
+    ret u.varied.data[u.values.data[f] + v::usize];
+}
+
+# whether a pointer reaches memory no invocation writes
+fun unwritten(m: *Module, ty: Type) bool {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?m.types, ty);
+    if (sel res_shape.err) { ret false; }
+    val s: type_table.Shape = res_shape.ok;
+    if (!(sel s.pointer)) { ret false; }
+    val class: u64 = s.pointer.space::u64;
+    ret class == schema.UNIFORM_CONSTANT || class == schema.UNIFORM || class == schema.PUSH_CONSTANT;
+}
+
+fun any_varies(u: *Uniform, f: Function, d: *InstructionData) bool {
+    var k: usize = 0;
+    for (k < d.operands.len) {
+        if (varies(u, f, d.operands.data[k])) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# whether result `r` of an instruction may differ, by what its operands are so far
+fun result_varies(u: *Uniform, f: Function, d: *InstructionData, r: Value) bool {
+    val b: *Body = ?u.m.functions.data[f].body;
+    if (d.opcode == table.LOAD) {
+        val p: Value = d.operands.data[0];
+        ret varies(u, f, p) || d.metadata.flags.volatile || !unwritten(u.m, b.values.data[p].type);
+    }
+    if (d.opcode == table.CALL) {
+        val opt_callee: opt[Function] = reach.function_named(u.m, b, d.operands.data[0]);
+        if (sel opt_callee.none) { ret true; }
+        ret reach.declared(u.m, opt_callee.some) || u.results.data[opt_callee.some];
+    }
+    # an image, a sampler or a pointer to a texel a target op makes is the descriptor's it is made of, and what else
+    # one gives may be the invocation's own
+    if (table.target_op(d.opcode)) {
+        val ty:        Type                                    = b.values.data[r].type;
+        val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?u.m.types, ty);
+        if (sel res_shape.err) { ret true; }
+        val s: type_table.Shape = res_shape.ok;
+        if (!(sel s.handle) && !(sel s.pointer)) { ret true; }
+        ret any_varies(u, f, d);
+    }
+    val opt_row: opt[*opcode_row.Row] = table.at(d.opcode);
+    if (sel opt_row.none)                { ret true; }
+    if (!opt_row.some.effects.mergeable) { ret true; }
+    ret any_varies(u, f, d);
+}
+
+# one pass over function `f`, learning what differs from what is known to so far
+fun pass(u: *Uniform, f: Function) err[allocator.Error] {
+    val b: *Body = ?u.m.functions.data[f].body;
+    var k: usize = 0;
+    for (k < b.blocks.len) {
+        var i: Instruction = b.blocks.data[k].first;
+        for (i != NO_INSTRUCTION) {
+            val d: *InstructionData = ?b.instructions.data[i];
+            i = d.next;
+            var j: usize = 0;
+            for (j < d.results.len) {
+                if (result_varies(u, f, d, d.results.data[j])) { differ(u, f, d.results.data[j]); }
+                j = j + 1;
+            }
+            if (d.opcode == table.CALL) { passed(u, f, d); }
+            if (d.opcode == table.RET) {
+                if (!u.results.data[f] && (any_varies(u, f, d) || u.parted.data[u.blocks.data[f] + k])) {
+                    u.results.data[f] = true;
+                    u.changed         = true;
+                }
+            }
+            if (d.edges.len > 1 && any_varies(u, f, d)) {
+                val err_part: err[allocator.Error] = part(u, f, (k::Block), d);
+                if (sel err_part.err) { ret err_part; }
+            }
+            edges(u, f, d);
+        }
+        k = k + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# a parameter of a callee differs where an argument passed to it does
+fun passed(u: *Uniform, f: Function, d: *InstructionData) {
+    val opt_callee: opt[Function] = reach.function_named(u.m, ?u.m.functions.data[f].body, d.operands.data[0]);
+    if (sel opt_callee.none)                  { ret; }
+    if (reach.declared(u.m, opt_callee.some)) { ret; }
+    val into: *vector.Vector[Value] = ?u.m.functions.data[opt_callee.some].body.blocks.data[0].parameters;
+    var k:    usize                 = 0;
+    for (k < into.len && k + 1 < d.operands.len) {
+        if (varies(u, f, d.operands.data[k + 1])) { differ(u, opt_callee.some, into.data[k]); }
+        k = k + 1;
+    }
+}
+
+# a parameter of a block differs where an argument an edge passes it does, or paths that differ join at the block
+fun edges(u: *Uniform, f: Function, d: *InstructionData) {
+    val b: *Body = ?u.m.functions.data[f].body;
+    var e: usize = 0;
+    for (e < d.edges.len) {
+        val edge:   *Edge                 = ?d.edges.data[e];
+        val into:   *vector.Vector[Value] = ?b.blocks.data[edge.block].parameters;
+        val parted: bool                  = u.parted.data[u.blocks.data[f] + edge.block::usize];
+        var j:      usize                 = 0;
+        for (j < edge.arguments.len && j < into.len) {
+            if (parted || varies(u, f, edge.arguments.data[j])) { differ(u, f, into.data[j]); }
+            j = j + 1;
+        }
+        e = e + 1;
+    }
+}
+
+# count one in `counts` at each block a path from block `from` leads to and none past block `stop`, giving whether one
+# leaves the function
+fun flood(u: *Uniform, b: *Body, from: Block, stop: u32, turn: u32, seen: *vector.Vector[u32], counts: *vector.Vector[u32]) res[bool, allocator.Error] {
+    var work: vector.Vector[Block] = vector.init[Block](u.a);
+    fin { vector.dnit[Block](?work); }
+    var leaves:    bool                        = false;
+    val res_first: res[usize, allocator.Error] = vector.push[Block](?work, from);
+    if (sel res_first.err) { ret res[bool, allocator.Error].err{res_first.err}; }
+    for (work.len > 0) {
+        val at: Block = work.data[work.len - 1];
+        work.len = work.len - 1;
+        if (seen.data[at] == turn) { cnt; }
+        seen.data[at]   = turn;
+        counts.data[at] = counts.data[at] + 1;
+        if (at::u32 == stop) { cnt; }
+        val end: *InstructionData = ?b.instructions.data[b.blocks.data[at].last];
+        if (end.edges.len == 0) { leaves = true; }
+        var e: usize = 0;
+        for (e < end.edges.len) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[Block](?work, end.edges.data[e].block);
+            if (sel res_pushed.err) { ret res[bool, allocator.Error].err{res_pushed.err}; }
+            e = e + 1;
+        }
+    }
+    ret res[bool, allocator.Error].ok{leaves};
+}
+
+# the region block `k` is, or is the header of, NONE for none
+fun region_of(s: *Structure, k: Block) u32 {
+    var r: usize = 0;
+    for (r < s.regions.len) {
+        val x: *Region = ?s.regions.data[r];
+        if (!(sel x.kind.sequence) && x.block == k::u32) { ret r::u32; }
+        r = r + 1;
+    }
+    ret NONE;
+}
+
+# the region region `r` is a child of, NONE for the function's own
+fun parent_of(s: *Structure, r: u32) u32 {
+    var p: usize = 0;
+    for (p < s.regions.len) {
+        var c: u32 = s.regions.data[p].child;
+        for (c != NONE) {
+            if (c == r) { ret p::u32; }
+            c = s.regions.data[c].next;
+        }
+        p = p + 1;
+    }
+    ret NONE;
+}
+
+# mark the blocks at which the paths from block `k` join, whose branch `d` differs: up to the first merge around it that
+# every path passes, and through the rest of the function where one leaves it past them all
+fun part(u: *Uniform, f: Function, k: Block, d: *InstructionData) err[allocator.Error] {
+    val b:       *Body                          = ?u.m.functions.data[f].body;
+    val res_got: res[*Structure, refusal.Error] = analysis.structure_of(u.cache, f);
+    var s:       *Structure                     = nil;
+    var r:       u32                            = NONE;
+    # a function whose tree is refused is refused where its code is made
+    if (sel res_got.ok) {
+        s = res_got.ok;
+        r = region_of(s, k);
+    }
+    var seen:   vector.Vector[u32] = vector.init[u32](u.a);
+    var counts: vector.Vector[u32] = vector.init[u32](u.a);
+    fin {
+        vector.dnit[u32](?seen);
+        vector.dnit[u32](?counts);
+    }
+    var around: bool = true;
+    for (around) {
+        for (r != NONE && s.regions.data[r].merge == NONE) { r = parent_of(s, r); }
+        around = r != NONE;
+        var stop: u32 = NONE;
+        if (around) {
+            stop = s.regions.data[r].merge;
+            r    = parent_of(s, r);
+        }
+        vector.truncate[u32](?seen, 0);
+        vector.truncate[u32](?counts, 0);
+        val err_seen: err[allocator.Error] = fill[u32](?seen, b.blocks.len, NONE);
+        if (sel err_seen.err) { ret err_seen; }
+        val err_counts: err[allocator.Error] = fill[u32](?counts, b.blocks.len, 0);
+        if (sel err_counts.err) { ret err_counts; }
+        var leaves: bool  = false;
+        var e:      usize = 0;
+        for (e < d.edges.len) {
+            val res_left: res[bool, allocator.Error] = flood(u, b, d.edges.data[e].block, stop, e::u32, ?seen, ?counts);
+            if (sel res_left.err) { ret err[allocator.Error].err{res_left.err}; }
+            if (res_left.ok)      { leaves = true; }
+            e = e + 1;
+        }
+        if (!leaves) { around = false; }
+    }
+    var least: u32 = 2;
+    if (counts.data[k] != 0) { least = 1; }
+    var n: usize = 0;
+    for (n < b.blocks.len) {
+        val at: usize = u.blocks.data[f] + n;
+        if (counts.data[n] >= least && !u.parted.data[at]) {
+            u.parted.data[at] = true;
+            u.changed         = true;
+        }
+        n = n + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the values of a module that may differ, looked for where a function of it chooses a descriptor by an index that is no
+# constant
+# ---
+# a:      the allocator its lists take
+# m:      the module, scheduled
+# cache:  the analyses of the module's functions
+# closed: nothing outside the module calls into it, so each value a function takes is one it passes
+# ret:    the values
+pub fun init(a: *allocator.Allocator, m: *Module, cache: *Cache, closed: bool) res[Uniform, allocator.Error] {
+    var u: Uniform = Uniform{
+        a:       a,
+        m:       m,
+        cache:   cache,
+        values:  vector.init[usize](a),
+        blocks:  vector.init[usize](a),
+        varied:  vector.init[bool](a),
+        parted:  vector.init[bool](a),
+        results: vector.init[bool](a),
+        changed: false,
+    };
+    var asked: bool  = false;
+    var f:     usize = 0;
+    for (f < m.functions.len && !asked) {
+        asked = chooses(m, (f::u32));
+        f     = f + 1;
+    }
+    if (!asked) { ret res[Uniform, allocator.Error].ok{u}; }
+    var kept: bool = false;
+    fin {
+        if (!kept) { dnit(?u); }
+    }
+    f = 0;
+    for (f < m.functions.len) {
+        val b:          *Body                       = ?m.functions.data[f].body;
+        val res_values: res[usize, allocator.Error] = vector.push[usize](?u.values, u.varied.len);
+        if (sel res_values.err) { ret res[Uniform, allocator.Error].err{res_values.err}; }
+        val res_blocks: res[usize, allocator.Error] = vector.push[usize](?u.blocks, u.parted.len);
+        if (sel res_blocks.err) { ret res[Uniform, allocator.Error].err{res_blocks.err}; }
+        val err_varied: err[allocator.Error] = fill[bool](?u.varied, b.values.len, false);
+        if (sel err_varied.err) { ret res[Uniform, allocator.Error].err{err_varied.err}; }
+        val err_parted: err[allocator.Error] = fill[bool](?u.parted, b.blocks.len, false);
+        if (sel err_parted.err) { ret res[Uniform, allocator.Error].err{err_parted.err}; }
+        val err_results: err[allocator.Error] = fill[bool](?u.results, 1, false);
+        if (sel err_results.err) { ret res[Uniform, allocator.Error].err{err_results.err}; }
+        if (!closed && b.blocks.len != 0 && linkage.external(m.functions.data[f].data.linkage)) {
+            var k: usize = 0;
+            for (k < b.blocks.data[0].parameters.len) {
+                differ(?u, (f::u32), b.blocks.data[0].parameters.data[k]);
+                k = k + 1;
+            }
+        }
+        f = f + 1;
+    }
+    u.changed = true;
+    for (u.changed) {
+        u.changed = false;
+        f         = 0;
+        for (f < m.functions.len) {
+            val err_pass: err[allocator.Error] = pass(?u, (f::u32));
+            if (sel err_pass.err) { ret res[Uniform, allocator.Error].err{err_pass.err}; }
+            f = f + 1;
+        }
+    }
+    kept = true;
+    ret res[Uniform, allocator.Error].ok{u};
+}
+
+# give back the lists
+pub fun dnit(u: *Uniform) {
+    vector.dnit[usize](?u.values);
+    vector.dnit[usize](?u.blocks);
+    vector.dnit[bool](?u.varied);
+    vector.dnit[bool](?u.parted);
+    vector.dnit[bool](?u.results);
+}
