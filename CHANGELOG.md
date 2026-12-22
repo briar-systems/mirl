@@ -9,6 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.9] - 2026-12-22
+
+mirl takes masc 0.9.8.
+
+### Added
+
+- SPIR-V: a handle kind states whether its handles are bound by a descriptor or are values (`mirl.target.capability.Binding.value`, `valued`). A cooperative matrix is a value: a stack slot, a block parameter, a parameter and a result hold one, and a slot with no initial value is all zero (#1465).
+- A refusal of a capability that an extension brings names that extension, in `Bounded.by` and `Unmet.by` and through `mirl.target.spirv.unit.beside_of` (#1465).
+
+### Fixed
+
+- SPIR-V: loop unswitching copied a loop holding a barrier for each way of a branch the loop does not change. Where the invocations of a workgroup took different ways, they waited at different barriers. A loop holding an instruction that invocations run together is now left whole (#1465).
+- SPIR-V: a module declaring `CooperativeMatrixKHR` with `Shader` was written without `VulkanMemoryModel`, which the extension requires. It now declares it, or is refused naming it (#1465).
+
 ## [0.34.8] - 2026-12-22
 
 ### Changed
