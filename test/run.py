@@ -34,6 +34,8 @@
 # directives and labels included, as a symbol a case must not define, such as a pooled constant.
 # a `# bytes:` line names runs of bytes, in hex and separated by `;`, that the object of every
 # compile holds, for a target that writes no listing, as wasm's encoding of a memarg's offset.
+# a `# lacks:` line names runs of bytes the same way that the object of no compile holds, as the
+# encoding of an instruction a case must not take.
 # a `# remarks:` line names fragments, separated by `;`, each held by exactly one remark an optimised compile of the
 # file with `--remarks` gives, its block's lines joined by spaces, and no other remark given, as the loads a store of
 # their loop keeps there. an unoptimised compile gives none, and either writes the object it writes without them.
@@ -306,6 +308,11 @@ def one(cfg, version, path):
                 lost = [r.strip() for r in h['bytes'].split(';') if r.strip() and bytes.fromhex(r.strip()) not in held]
                 if lost:
                     fails.append(f'{rel} [{where}, {state}] object holds no ' + '; '.join(lost))
+            if 'lacks' in h:
+                held = open(obj, 'rb').read()
+                found = [r.strip() for r in h['lacks'].split(';') if r.strip() and bytes.fromhex(r.strip()) in held]
+                if found:
+                    fails.append(f'{rel} [{where}, {state}] object holds ' + '; '.join(found))
             if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'once' in h or 'omits' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
                 if spirv_target(path, t):
