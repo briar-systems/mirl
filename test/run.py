@@ -11,7 +11,7 @@
 # two runs must not share it at once.
 # --digests writes the digest of every file the compiles wrote, a line each in one order, which is
 # the same on every host.
-# --no-spirv-val leaves the SPIR-V modules unvalidated, for a host whose modules are held to the
+# --no-spirv-val leaves the SPIR-V modules unvalidated and unlisted, for a host whose modules are held to the
 # digests of one that validates them.
 # a `# targets:` line in a file's header names the targets it compiles for instead of its
 # own, as `-t` spells them, `own` naming its own, as a case the walk of constant-time code
@@ -41,7 +41,9 @@
 # consumer takes, so it is held to the universal rules of the version it declares, and a finished
 # module to its target's environment with the facts that environment holds and the file's
 # `--fact` flags state. an object that states an entry point is also built as the finished
-# module, with the same flags, which must compile and pass. a refused compile writes no module. spirv-val comes from spirv-tools,
+# module, with the same flags, which must compile and pass. a refused compile writes no module. the listing of a
+# SPIR-V module is spirv-dis's, whose lines start with a result, so a file asks for its fragments and no mnemonics.
+# spirv-val and spirv-dis come from spirv-tools,
 # which a run that compiles a file for SPIR-V needs.
 # exit 0: nothing failed.
 import argparse, concurrent.futures, hashlib, os, re, shutil, subprocess, sys
@@ -306,7 +308,13 @@ def one(cfg, version, path):
                     fails.append(f'{rel} [{where}, {state}] object holds no ' + '; '.join(lost))
             if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'once' in h or 'omits' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
-                q = subprocess.run(base + ['--emit', 'asm', '-o', listing], cwd=out, capture_output=True, text=True)
+                if spirv_target(path, t):
+                    if cfg.no_spirv_val:
+                        continue
+                    listing = os.path.join(HERE, 'out', 'dis', os.path.basename(listing))
+                    q = subprocess.run([cfg.spirv_dis, '--no-color', '-o', listing, obj], capture_output=True, text=True)
+                else:
+                    q = subprocess.run(base + ['--emit', 'asm', '-o', listing], cwd=out, capture_output=True, text=True)
                 if q.returncode != 0:
                     fails.append(f'{rel} [{where}, {state}] listing exit {q.returncode}: ' + ' '.join(said_of(q.stderr)[:3]))
                     continue
@@ -347,13 +355,15 @@ def main():
         sys.exit(f'{cfg.mirl} is not built: mach build . -a mirl')
     version = subprocess.run([cfg.mirl, '--version'], capture_output=True, text=True).stdout.strip()
     out = os.path.join(HERE, 'out', 'ir')
-    shutil.rmtree(out, ignore_errors=True)
-    os.makedirs(out)
+    # what spirv-dis writes stays apart from what the compiles wrote, which is all the digests cover
+    for d in (out, os.path.join(HERE, 'out', 'dis')):
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
     files = [p for p in corpus() if not cfg.filter or any(f in p for f in cfg.filter)]
-    cfg.spirv_val = shutil.which('spirv-val')
+    cfg.spirv_val, cfg.spirv_dis = shutil.which('spirv-val'), shutil.which('spirv-dis')
     spirv = [p for p in files if 'refuse' not in header(p) and any(spirv_target(p, t) for t in targets_of(p))]
-    if spirv and not cfg.spirv_val and not cfg.no_spirv_val:
-        sys.exit(f'spirv-val is not installed: {len(spirv)} files write SPIR-V, which spirv-val from spirv-tools validates')
+    if spirv and not (cfg.spirv_val and cfg.spirv_dis) and not cfg.no_spirv_val:
+        sys.exit(f'spirv-val or spirv-dis is not installed: {len(spirv)} files write SPIR-V, which spirv-tools validates and lists')
     fails, done = [], 0
     with concurrent.futures.ThreadPoolExecutor(cfg.jobs) as pool:
         for n, f in pool.map(lambda p: one(cfg, version, p), files):

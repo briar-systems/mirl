@@ -61,7 +61,8 @@ compiles every file unoptimised and optimised with `--verify`, for its own targe
 each target a `# targets:` line under its target statement names, and fails on any
 refusal. Every SPIR-V module it writes must pass `spirv-val`, so a run that compiles a
 file for SPIR-V needs spirv-tools installed and refuses to start without it, unless
-`--no-spirv-val` leaves the modules unvalidated.
+`--no-spirv-val` leaves the modules unvalidated. A header line that reads a listing
+reads `spirv-dis`'s of such a module.
 
 CI builds every target once, on linux, then runs the unit tests and the harness on each
 host it tests, with the program built for that host, and all hosts must write the same
