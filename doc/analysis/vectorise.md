@@ -4,14 +4,14 @@ Vectorisation: a counted innermost loop over arrays becomes, where a runtime tes
 the bytes it moves, or a loop over vectors of the lanes the build's units hold followed by the loop for the rest
 
 A loop is taken when it is counted (`mirl.pass.analysis.induction`) by a compare of its stepping parameter itself,
-stepping by one, against a bound it does not define, staying while `iv < bound`, `iv <= bound` or `iv != bound` (signed
-or unsigned), its header holding only that compare and its branch, and its other blocks a chain the trip runs straight
-through, the last the latch, holding only exits, the step and accesses through element addresses `ptr.index(base,
-index)` of a base the loop does not define, each element of the access's own size, and the integer operations that
-compute their indices. the step is read by the branch back and otherwise only to compute indices (`a[i + 1]` sharing
-the step `i + 1`), so no lane of it is needed. nothing volatile or kept takes part. a function that states `vectorise(never)` is
-left alone. a secret takes part as any other value, its secrecy kept on every vector made of it and every access made
-in a scalar one's place stating what that one stated.
+stepping by one, against a bound it does not define, staying while `iv < bound`, `iv <= bound` or `iv != bound`
+(signed or unsigned), its header holding only that compare and its branch, and its other blocks a chain the trip runs
+straight through, the last the latch, holding only exits, the step and accesses through element addresses
+`ptr.index(base, index)` of a base the loop does not define, each element of the access's own size, and the integer
+operations that compute their indices. the step is read by the branch back and otherwise only to compute indices (`a[i
++ 1]` sharing the step `i + 1`), so no lane of it is needed. nothing volatile or kept takes part. a function that
+states `vectorise(never)` is left alone. a secret takes part as any other value, its secrecy kept on every vector made
+of it and every access made in a scalar one's place stating what that one stated.
 
 A test of a sum, `iv + 1 < n` of a stencil or `iv + 4 <= 1024` of a window, is a test of the stepping parameter itself
 by the time the pass reads it: `mirl.opt.recount` moves the constant to the bound ahead of the loop, and makes a closed
@@ -30,19 +30,19 @@ stride of any other number reads lanes that lie apart, which needs a strided or 
 none, so no unit serves one, and a loop holding such a stream is left alone by that rule. an index of the stepping
 parameter alone keeps its base as its origin and makes nothing.
 
-The trip is the chain of blocks from the header to the latch, each entered by the one edge of the block before it.
-a block a `br` runs straight into, a block per statement or one taking an expanded callee's result, is joined into
-the block before it first (`straighten`). each block of the chain but the latch may end in an exit: a `cbr` on a
-comparison the loop carries, or on an `and`, `or` or `xor` of two such conditions or a `not` of one, whose
-comparisons compare lanes of one width (`condition_bits`), whose one edge leaves the loop with no argument
-(`exit_of`), so the loop runs at most the trips its count gives (`Counted.early`). the vector loop computes each
-exit's condition lanewise after its loads and steps and before its stores, a comparison as its mask and a
-combination as the same operation of its operands' masks, which are as wide, and where any lane takes an exit
-(`any_exit`: the masks or'd and tested once, a target's `ptest`, `pmovmskb`, `umaxp` or `vredor`) it stores nothing
-of that vector and continues the scalar loop from the vector's first trip with the accumulators combined so far,
-which runs the exiting trip and leaves the loop as the scalar loop would. so the lanes past the exit are loaded and never used: every load of such a loop must read
-bytes a global holds whole for every trip the count gives (`memory.spans`), the stride one and the origin a constant
-offset from it, since a load past the exit the program never made may otherwise fault.
+The trip is the chain of blocks from the header to the latch, each entered by the one edge of the block before it. a
+block a `br` runs straight into, a block per statement or one taking an expanded callee's result, is joined into the
+block before it first (`straighten`). each block of the chain but the latch may end in an exit: a `cbr` on a
+comparison the loop carries, or on an `and`, `or` or `xor` of two such conditions or a `not` of one, whose comparisons
+compare lanes of one width (`condition_bits`), whose one edge leaves the loop with no argument (`exit_of`), so the
+loop runs at most the trips its count gives (`Counted.early`). the vector loop computes each exit's condition lanewise
+after its loads and steps and before its stores, a comparison as its mask and a combination as the same operation of
+its operands' masks, which are as wide, and where any lane takes an exit (`any_exit`: the masks or'd and tested once,
+a target's `ptest`, `pmovmskb`, `umaxp` or `vredor`) it stores nothing of that vector and continues the scalar loop
+from the vector's first trip with the accumulators combined so far, which runs the exiting trip and leaves the loop as
+the scalar loop would. so the lanes past the exit are loaded and never used: every load of such a loop must read bytes
+a global holds whole for every trip the count gives (`memory.spans`), the stride one and the origin a constant offset
+from it, since a load past the exit the program never made may otherwise fault.
 
 A variable the loop binds has no one value while a vector of trips runs, and its records stand in the scalar loop.
 so the code that enters the vectors, the copy or the fill binds each such variable `unavailable`, the scalar loop's
@@ -100,65 +100,65 @@ define, and stores one element to each of any number of streams. each operation 
 its operands, never traps and reads no memory: a lanewise one (`lanewise`), a conversion keeping each lane's value (a
 zero or sign extension, an integer's conversion to a float), a narrowing that need not (a truncation, the rounding of
 a float to a narrower one, a float's saturating conversion to an integer), a comparison or a combination of two, whose
-condition only a select, an extension or an exit reads (`reads_mask`), or a select. a condition stands as its mask, all
-ones in each lane where it holds and zero where it does not, taken to the lanes of its reader by a sign extension or a
-truncation (`fitted`), which either keeps. a select is formed as `e ^ ((e ^ t) & m)` of the two it chooses between and
-the mask, or as an `and` of the one with the mask or its complement where the other is zero (`picked`), over the
-integers of their encodings where they are floats, and a target states its own blends as patterns of it. an extension
-of a condition is its mask, or the mask's low bit for a zero extension (`spread`), and a sum of zero extended conditions
-subtracts the mask itself (`tallied`). a loop that loads nothing and stores a value it does not define that no fill writes is one too: each
-vector stores the splat of that value, every lane the bytes a trip stored.
+condition only a select, an extension or an exit reads (`reads_mask`), or a select. a condition stands as its mask,
+all ones in each lane where it holds and zero where it does not, taken to the lanes of its reader by a sign extension
+or a truncation (`fitted`), which either keeps. a select is formed as `e ^ ((e ^ t) & m)` of the two it chooses
+between and the mask, or as an `and` of the one with the mask or its complement where the other is zero (`picked`),
+over the integers of their encodings where they are floats, and a target states its own blends as patterns of it. an
+extension of a condition is its mask, or the mask's low bit for a zero extension (`spread`), and a sum of zero
+extended conditions subtracts the mask itself (`tallied`). a loop that loads nothing and stores a value it does not
+define that no fill writes is one too: each vector stores the splat of that value, every lane the bytes a trip stored.
 
 Every vector of the loop holds the trip's lanes, one lane per trip: the most lanes of the loop's narrowest lane type
 the function's code holds on its widest unit (`mirl.target.vector.split_for`), a power of two of at least two, halved
 until every step the vector loop forms is computed packed. so a widening makes the vector holding sixteen bytes the
 pieces holding sixteen lanes of the wider type, a narrowing makes such pieces one vector again, or the loop takes
-fewer lanes a trip, except that a loop storing
-nothing whose steps only convert, select and reduce is taken only at a count that fills some unit's register, the
-widest unit's or a narrower one's, or not at all (`reduces_only`). each step is asked as the vector legalisation takes it for the same function on the same basis, after the served check's
+fewer lanes a trip, except that a loop storing nothing whose steps only convert, select and reduce is taken only at a
+count that fills some unit's register, the widest unit's or a narrower one's, or not at all (`reduces_only`). each
+step is asked as the vector legalisation takes it for the same function on the same basis, after the served check's
 verdict, so nothing the pass forms is split back into scalar operations (`served_step`): over the runs of its widest
 lane type, each a whole piece of its result, or for a narrowing a part of one that a build of lanes as wide as the
-part puts together packed (`mirl.legal.vector.lanes.joined`), each operand's run cut by a packed shuffle from a wider piece holding
-it, and a unit computing the operation at its lane types holding the run of each (`mirl.target.vector.packed`,
-`holds_for`), by a row the unit does not mark expanded (`mirl.target.vector.direct`): an operation served by a
-sequence of three or more instructions packs, and a program writing it keeps it packed, but without a cost model a
-loop formed on it is no gain. a saturating conversion is admitted expanded, as a unit whose rows expand it converts a
-scalar in as many instructions. each splat of a value the loop does not define, each accumulator's reduction and every
-stream's vector held in pieces are asked the same way, an expanded row admitted, as each is taken once outside the
-trip or is the legalisation's own cut. a conversion no unit computes at its run goes through a wider integer
-(`route`): an extension of an extension of one kind is that extension, and a float conversion of a value-keeping
-extension gives what the conversion gives. a truncation no unit computes at its run goes through half its width at a
-time (`narrow`). an extension wider than twice whose run no unit packs whole is formed in
-stages, each doubling the width by the low and high halves of every piece (`mirl.target.vector.staged_for`), so a
-vector of bytes widens to quadwords with no lane leaving a register. a comparison is formed with its mask sign
-extended to integer lanes as wide as those compared, the language's mask of all ones and zeros, as the latch states
-it: the canonical form puts a compare's constant on its right (`mirl.opt.algebraic`) and runs again over the legal
-ir, so a comparison exchanged to a form a unit computes would be exchanged back, and every target states the converse
-of each comparison it computes instead. an unsigned comparison no unit states is formed as the signed one of its
-operands with their sign bits flipped by an exclusive or (`compared`), which orders them the same way. the target must
-carry out an access below its type's alignment, since a vector access states only what its element's alignment and
-its stream prove: a level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base
-whose alignment is known (`mirl.pass.analysis.memory.aligned`), indexed by the stepping parameter and a constant from
-a constant start, states the alignment its first vector's address holds, at most the vector's size. the overlapping
-tail vector ends at the bound and states its element's.
-that count is the widest level of a chain: after it come the narrower links of the chain of units the target states
-for the narrowest lane type (`mirl.target.vector.narrower_for`), the counts that fill some narrower unit's register,
-each planned the same way and left out where a step at it is not computed packed or a check of its count refuses
-it. so under avx2 a loop of bytes runs at 32 lanes and then at 16, and a target stating a wider or a scaled unit adds
-its count to the chain with no change here. where a trip runs and the trips round down to a whole number of the
-narrowest level's vectors are at least one vector, and no pair of its accesses is out of order at the widest level's
-vector, each level runs a vector loop from where the level before it stopped up to the trips its count rounds down to,
-each lane doing what one trip did, the values the loop does not define splat to every lane once ahead of it. a level
-whose count is half the one before it runs at most one vector, so it has no loop. a static distance that a level's
-vector would read across leaves that level out and keeps the narrower ones. then the header is entered with the index
-the levels reached, so the loop runs the trips left, fewer than the narrowest level's count. where redoing a trip
-changes nothing, a loop with no accumulator whose every loaded stream lies apart from every stored one, known so or
-tested so over the whole loop, the trips left are instead one vector of the narrowest level ending at the bound,
-rewriting what earlier vectors wrote with what they wrote, and the header is entered at the bound. two stores that
-meet are redone in their order within the vector, and a store of a trip it does not redo is one an earlier trip made,
-which the redone ones follow as they did. with the destination at or below a source, a vector reads nothing an earlier
-element wrote that the loop would not have read, and with it a vector or more above, every element a vector reads was
-written, if at all, by an earlier vector.
+part puts together packed (`mirl.legal.vector.lanes.joined`), each operand's run cut by a packed shuffle from a wider
+piece holding it, and a unit computing the operation at its lane types holding the run of each
+(`mirl.target.vector.packed`, `holds_for`), by a row the unit does not mark expanded (`mirl.target.vector.direct`): an
+operation served by a sequence of three or more instructions packs, and a program writing it keeps it packed, but
+without a cost model a loop formed on it is no gain. a saturating conversion is admitted expanded, as a unit whose
+rows expand it converts a scalar in as many instructions. each splat of a value the loop does not define, each
+accumulator's reduction and every stream's vector held in pieces are asked the same way, an expanded row admitted, as
+each is taken once outside the trip or is the legalisation's own cut. a conversion no unit computes at its run goes
+through a wider integer (`route`): an extension of an extension of one kind is that extension, and a float conversion
+of a value-keeping extension gives what the conversion gives. a truncation no unit computes at its run goes through
+half its width at a time (`narrow`). an extension wider than twice whose run no unit packs whole is formed in stages,
+each doubling the width by the low and high halves of every piece (`mirl.target.vector.staged_for`), so a vector of
+bytes widens to quadwords with no lane leaving a register. a comparison is formed with its mask sign extended to
+integer lanes as wide as those compared, the language's mask of all ones and zeros, as the latch states it: the
+canonical form puts a compare's constant on its right (`mirl.opt.algebraic`) and runs again over the legal ir, so a
+comparison exchanged to a form a unit computes would be exchanged back, and every target states the converse of each
+comparison it computes instead. an unsigned comparison no unit states is formed as the signed one of its operands with
+their sign bits flipped by an exclusive or (`compared`), which orders them the same way. the target must carry out an
+access below its type's alignment, since a vector access states only what its element's alignment and its stream
+prove: a level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base whose
+alignment is known (`mirl.pass.analysis.memory.aligned`), indexed by the stepping parameter and a constant from a
+constant start, states the alignment its first vector's address holds, at most the vector's size. the overlapping tail
+vector ends at the bound and states its element's. that count is the widest level of a chain: after it come the
+narrower links of the chain of units the target states for the narrowest lane type
+(`mirl.target.vector.narrower_for`), the counts that fill some narrower unit's register, each planned the same way and
+left out where a step at it is not computed packed or a check of its count refuses it. so under avx2 a loop of bytes
+runs at 32 lanes and then at 16, and a target stating a wider or a scaled unit adds its count to the chain with no
+change here. where a trip runs and the trips round down to a whole number of the narrowest level's vectors are at
+least one vector, and no pair of its accesses is out of order at the widest level's vector, each level runs a vector
+loop from where the level before it stopped up to the trips its count rounds down to, each lane doing what one trip
+did, the values the loop does not define splat to every lane once ahead of it. a level whose count is half the one
+before it runs at most one vector, so it has no loop. a static distance that a level's vector would read across leaves
+that level out and keeps the narrower ones. then the header is entered with the index the levels reached, so the loop
+runs the trips left, fewer than the narrowest level's count. where redoing a trip changes nothing, a loop with no
+accumulator whose every loaded stream lies apart from every stored one, known so or tested so over the whole loop, the
+trips left are instead one vector of the narrowest level ending at the bound, rewriting what earlier vectors wrote
+with what they wrote, and the header is entered at the bound. two stores that meet are redone in their order within
+the vector, and a store of a trip it does not redo is one an earlier trip made, which the redone ones follow as they
+did. with the destination at or below a source, a vector reads nothing an earlier element wrote that the loop would
+not have read, and with it a vector or more above, every element a vector reads was written, if at all, by an earlier
+vector.
 
 Streams a level loads that walk one array alike (`access.alike`: one base address, stride one, the same terms) lie a
 constant number of lanes apart, and those fewer than the level's count apart share most of their elements with the
@@ -173,46 +173,46 @@ a level with no loop carries nothing. carrying edits only the body the level emi
 Every other header parameter of a lanewise loop must be an accumulator: the latch reads it once, in a lanewise
 operation combining it with one other value, whose result only the branch back reads, and the operation regroups
 exactly (integer sum, product, and, or, exclusive or) or is a float sum or product in a build that permits float
-reassociation (`mirl.ir.relaxation`). without that permission a float sum keeps its order and the loop is left
-alone. or the branch back passes a select, by a condition of the latch, between the parameter and its integer sum,
-or or exclusive or with one other value, read by nothing else: the trip combines `select(c, v, 0)`, zero being the
-operation's identity, which the vector loop forms as `and(v, m)` of the condition's mask at v's lanes,
-all ones where c holds and zero where it does not (`accumulated`), so a lane whose condition fails combines the
-identity and is not skipped. or the branch back passes a select of the integer parameter and a value the select's
-comparison, read by nothing else, orders the parameter against, so the select keeps the greater or the lesser of the
-two, a maximum or minimum by the comparison's signedness (`mirl.transform.reduction.extreme_of`). the vector loop
-forms the comparison's mask and the select by it (`picked`), and reduces the lanes after it by `reduce.smax`
-and the rest (`extremed`). where an unsigned comparison is computed packed only as the signed one of its operands
-with their sign bits flipped, as quadwords are on avx2, the vector holds its lanes flipped, so only the trip's value
-is flipped each trip, and the signed reduction of the flipped lanes, flipped back, is the unsigned one. a float
-minimum or maximum is left alone: a select by an ordered comparison keeps the first of two zeros of either sign, and
-lanes cut the trips apart, so which zero the lanes would keep is not the loop's. a loop may then store nothing. each
-level carries a vector of partial values per
-accumulator, every lane starting at its reduction's identity (a float sum's negative zero, so a sum of negative zeros
-stays negative, and a maximum's least value), and after it the lanes are reduced (`reduce.add` and the rest, `reduce.fadd.any` for a float sum)
-and combined with what the accumulator held before the level, which the next level and at last the header take. an integer sum of a narrower lane
-extended to the accumulator's width, its extension read by nothing else, is formed as the unit's widening sums
-(`ext.sum.u`, `ext.sum.s`) where a unit states them, directly or through intermediate widths (`sum_route`), so the
-accumulator holds fewer, wider partial sums, each the sum of a run of adjacent trips: the lanes are only summed at
-the end, so how they are grouped changes nothing. a sum of one under a condition, or of a condition zero extended, a count, is the condition's mask
-anded to a one at the compared width and summed the same way (`counted`). an integer sum of products of two lanes
-extended alike from one narrower type (`factors_of`), the product read by nothing else, is formed as the unit's
-widening product sums (`mul.sum.u`, `mul.sum.s`, `dot_of`) where a unit states them at the accumulator's own lane,
-never through a narrower one, whose sum of a run would wrap where the wide sum does not. a run shorter than the
-narrowest level's vector never enters a level, so it gives exactly what the loop gave.
+reassociation (`mirl.ir.relaxation`). without that permission a float sum keeps its order and the loop is left alone.
+or the branch back passes a select, by a condition of the latch, between the parameter and its integer sum, or or
+exclusive or with one other value, read by nothing else: the trip combines `select(c, v, 0)`, zero being the
+operation's identity, which the vector loop forms as `and(v, m)` of the condition's mask at v's lanes, all ones where
+c holds and zero where it does not (`accumulated`), so a lane whose condition fails combines the identity and is not
+skipped. or the branch back passes a select of the integer parameter and a value the select's comparison, read by
+nothing else, orders the parameter against, so the select keeps the greater or the lesser of the two, a maximum or
+minimum by the comparison's signedness (`mirl.transform.reduction.extreme_of`). the vector loop forms the comparison's
+mask and the select by it (`picked`), and reduces the lanes after it by `reduce.smax` and the rest (`extremed`). where
+an unsigned comparison is computed packed only as the signed one of its operands with their sign bits flipped, as
+quadwords are on avx2, the vector holds its lanes flipped, so only the trip's value is flipped each trip, and the
+signed reduction of the flipped lanes, flipped back, is the unsigned one. a float minimum or maximum is left alone: a
+select by an ordered comparison keeps the first of two zeros of either sign, and lanes cut the trips apart, so which
+zero the lanes would keep is not the loop's. a loop may then store nothing. each level carries a vector of partial
+values per accumulator, every lane starting at its reduction's identity (a float sum's negative zero, so a sum of
+negative zeros stays negative, and a maximum's least value), and after it the lanes are reduced (`reduce.add` and the
+rest, `reduce.fadd.any` for a float sum) and combined with what the accumulator held before the level, which the next
+level and at last the header take. an integer sum of a narrower lane extended to the accumulator's width, its
+extension read by nothing else, is formed as the unit's widening sums (`ext.sum.u`, `ext.sum.s`) where a unit states
+them, directly or through intermediate widths (`sum_route`), so the accumulator holds fewer, wider partial sums, each
+the sum of a run of adjacent trips: the lanes are only summed at the end, so how they are grouped changes nothing. a
+sum of one under a condition, or of a condition zero extended, a count, is the condition's mask anded to a one at the
+compared width and summed the same way (`counted`). an integer sum of products of two lanes extended alike from one
+narrower type (`factors_of`), the product read by nothing else, is formed as the unit's widening product sums
+(`mul.sum.u`, `mul.sum.s`, `dot_of`) where a unit states them at the accumulator's own lane, never through a narrower
+one, whose sum of a run would wrap where the wide sum does not. a run shorter than the narrowest level's vector never
+enters a level, so it gives exactly what the loop gave.
 
-A loop no form takes, an outer loop of a nest among them, may still spend most trips doing nothing but test and
-step: a search such as a naive substring search, whose trip compares the first byte and steps on where it differs.
-the pass extracts a search from such a loop (`search.extract`) and takes the search as any loop. the loop must step a parameter
-by one from a constant start while its header tests that parameter plus a constant against a constant bound,
-below it, at most it or other than it (`reach_of`), the values it takes on its trips the span, below 2^63 and
-never wrapping the sum the test reads. a walk of one trip (`trace`) follows the edges it decides from the header,
-binding each block's parameters to what its edge passes (an inner loop's counter to its start) and folding what
-it knows, through instructions that write nothing and read memory only by a plain load, to the first test it cannot
-decide whose condition differs from trip to trip, a comparison: the search's test. on one of its edges the walk
-must come back to the header passing the step and every other parameter itself, deciding every test on the way: a
-trip taking that edge does nothing but step. a test whose condition is the same on every trip that the walk cannot
-decide (an inner loop's bound against its start) is tried on either edge, and the edge taken is a guard.
+A loop no form takes, an outer loop of a nest among them, may still spend most trips doing nothing but test and step:
+a search such as a naive substring search, whose trip compares the first byte and steps on where it differs. the pass
+extracts a search from such a loop (`search.extract`) and takes the search as any loop. the loop must step a parameter
+by one from a constant start while its header tests that parameter plus a constant against a constant bound, below it,
+at most it or other than it (`reach_of`), the values it takes on its trips the span, below 2^63 and never wrapping the
+sum the test reads. a walk of one trip (`trace`) follows the edges it decides from the header, binding each block's
+parameters to what its edge passes (an inner loop's counter to its start) and folding what it knows, through
+instructions that write nothing and read memory only by a plain load, to the first test it cannot decide whose
+condition differs from trip to trip, a comparison: the search's test. on one of its edges the walk must come back to
+the header passing the step and every other parameter itself, deciding every test on the way: a trip taking that edge
+does nothing but step. a test whose condition is the same on every trip that the walk cannot decide (an inner loop's
+bound against its start) is tried on either edge, and the edge taken is a guard.
 
 From the search's test's other edge the walk goes on, entering a block again where it runs an inner loop's next
 trip: each parameter bound to a number it knows keeps it as that number, and every note of the block's values is
