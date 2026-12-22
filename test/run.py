@@ -236,10 +236,11 @@ def remarks_of(stderr):
 
 
 def instructions(path):
-    # the text of every instruction line of a listing, its spaces collapsed
+    # the text of every instruction line of a listing, its spaces collapsed. spirv-dis starts a line at its first
+    # column where the result's name fills the margin
     out = []
     for line in open(path, encoding='utf-8'):
-        if line[:1].isspace() and line.strip() and not line.strip().startswith('.'):
+        if (line[:1].isspace() or line.startswith('%')) and line.strip() and not line.strip().startswith('.'):
             out.append(' '.join(line.split()))
     return out
 
