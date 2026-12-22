@@ -9,6 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.11] - 2026-12-22
+
+### Added
+
+- `bf16`, bfloat16, is a float format beside `f16`: a sign, 8 exponent bits and 7 stored significand bits. Every target computes it in `f32` and rounds once to nearest with ties to even, subnormals kept, and calls a helper for its `fma`. Conventions pass it as `f16` (#1481).
+- SPIR-V: `bf16` is held as a 16-bit integer, and is `OpTypeFloat 16 BFloat16KHR` as the component of a cooperative matrix, under `BFloat16CooperativeMatrixKHR` (#1481).
+- AArch64: under `bf16`, `f32` narrows to `bf16` by `bfcvt`, and four lanes by `bfcvtn` (#1481).
+- RISC-V: under `zfbfmin`, `f32` and `bf16` convert by `fcvt.bf16.s` and `fcvt.s.bf16` (#1481).
+- A target's `mirl.target.capability.Conversion` row states the ways its instruction converts, `both` or `narrowing` (#1481).
+
+### Fixed
+
+- SPIR-V: in a build without `Float16`, a target operation such as `Sqrt` on an `f16` wrote an invalid module. It is refused (#1481).
+
 ## [0.34.10] - 2026-12-22
 
 A shader that gains from a driver fusing a product and a sum must now state `float-contract`, or it may run slower.
