@@ -16,6 +16,13 @@
 # addressing is physical, and a target whose addressing is logical keeps the
 # typed forms, which reach memory through access chains.
 #
+# the constant of an offset index joins the sum too (`folded`), which leaves an
+# address the program never forms, and one that may lie outside the address
+# space: `a + i` where only `a + i + k` is an element. where an access adds a
+# displacement without wrapping (`Displacement.exact`), as wasm's memarg, the
+# access would fault there, so the constant is taken out only where the range of
+# the index (`mirl.pass.analysis.range`) puts that address in the space.
+#
 # an address read or formed as a number, by `ptrtoint` or `inttoptr`, is put at the width of its pointer: an integer
 # of another width is zero-extended or truncated to it, as the ir states, so a target selects each at the pointer's
 # width alone.
@@ -36,6 +43,8 @@ use std.types.string.str;
 use std.allocator;
 use std.allocator.arena;
 
+use mirl.fold.word;
+use mirl.fold.word.Wide;
 use mirl.ir.body;
 use mirl.ir.body.Records;
 use mirl.ir.function.Body;
@@ -43,6 +52,7 @@ use mirl.ir.id.Instruction;
 use mirl.ir.id.NO_INSTRUCTION;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
 use mirl.ir.module;
 use opcode_row: mirl.ir.opcode.row;
 use mirl.ir.opcode.row.Immediate;
@@ -56,6 +66,11 @@ use mirl.ir.type.table;
 use mirl.ir.type.table.Type;
 use mirl.ir.value.Def;
 use mirl.pass.analysis;
+use mirl.pass.analysis.range;
+use mirl.pass.analysis.range.Range;
+use mirl.pass.analysis.range.Ranges;
+use mirl.pass.cache;
+use mirl.pass.cache.Cache;
 use mirl.pass.record.Context;
 use mirl.pass.record.Ground;
 use mirl.pass.record.Kind;
@@ -75,7 +90,7 @@ use mirl.transform.emit.Site;
 
 # the pass: it adds instructions in front of the typed addresses it folds and
 # never touches an edge or a block
-pub val ADDRESS: Pass = Pass{name: "address", kind: Kind.legalise{}, scope: Scope.function{visit}, time: Time.keeps{}, applies: physical};
+pub val ADDRESS: Pass = Pass{name: "address", kind: Kind.legalise{}, scope: Scope.function{visit}, needs: analysis.OF_RANGES, time: Time.keeps{}, applies: physical};
 
 # whether a target's addresses are numbers a byte offset is added to
 fun physical(g: *Ground) bool {
@@ -86,10 +101,18 @@ fun physical(g: *Ground) bool {
 # ---
 # site:    the function being rewritten
 # layout:  the target's data layout of the module's types
+# cache:   the analyses the ranges are read from
+# wraps:   whether an access takes the sum of its base and its displacement modulo the address's width
+# pinned:  the function's ranges were pinned (`ranges`), and are unpinned when the visit ends
+# was:     the analyses pinned before them, which the unpin restores
 # changed: the function was changed
 rec Work {
     site:    Site;
     layout:  Layout;
+    cache:   *Cache;
+    wraps:   bool;
+    pinned:  bool;
+    was:     cache.Set;
     changed: bool;
 }
 
@@ -150,9 +173,17 @@ fun member_offset(w: *Work, d: *InstructionData, mb: Member, space: u32) res[u64
 
 # the address a constant offset `bytes` from `address` is one add from, summed with the offset of an outer constant
 # add (`emit.past`) and wrapped to a word of `bits`. an address that adds an offset index `i + k` of a constant `k`,
-# as a pair of unrolled trips reads its second element at, is the address plus `i`, made ahead of `i`'s typed address,
-# with `k` joining the sum, so the constant reaches the displacement
-fun folded(w: *Work, i: Instruction, address: Value, bytes: u64, bits: u32) Past {
+# as a pair of unrolled trips reads its second element at, is the address plus that `i`, made ahead of the typed
+# address, with `k` joining the sum, so the constant reaches the displacement, where the address plus `i` is one an
+# access may name with a displacement (`split`)
+# ---
+# w:       the visit
+# i:       the typed address
+# address: the address it is formed from
+# bytes:   its own constant offset
+# bits:    the address's width
+# ret:     the address it is one add from and how far past that it lies, or why a range was refused
+fun folded(w: *Work, i: Instruction, address: Value, bytes: u64, bits: u32) res[Past, refusal.Error] {
     var at:        Past      = Past{base: address, bytes: bytes};
     val opt_outer: opt[Past] = emit.past(?w.site, address);
     if (sel opt_outer.some) {
@@ -160,15 +191,52 @@ fun folded(w: *Work, i: Instruction, address: Value, bytes: u64, bits: u32) Past
         at.bytes = bytes + opt_outer.some.bytes;
     }
     or {
-        val opt_index: opt[Offset] = offset_index(w, address);
-        if (sel opt_index.some) {
+        val res_split: res[opt[Offset], refusal.Error] = split(w, i, address, bits);
+        if (sel res_split.err) { ret res[Past, refusal.Error].err{res_split.err}; }
+        if (sel res_split.ok.some) {
+            val o: Offset = res_split.ok.some;
             emit.begin(?w.site, i);
-            at.base  = emit.binary(?w.site, opcode_table.PTR_ADD, opt_index.some.from, opt_index.some.index);
-            at.bytes = bytes + opt_index.some.bytes;
+            at.base  = emit.binary(?w.site, opcode_table.PTR_ADD, o.from, o.index);
+            at.bytes = bytes + o.bytes;
         }
     }
     at.bytes = steps.wrap(at.bytes, bits);
-    ret at;
+    ret res[Past, refusal.Error].ok{at};
+}
+
+# the parts of an address of an offset index (`offset_index`) where an access may name `from + index` with a
+# displacement: always where it wraps their sum, and elsewhere where the index is not negative and its sum with the
+# constant does not pass the greatest signed value. `from + index` then lies at or past `from`, and at or below
+# whatever address a displacement from zero up reaches from it, so inside the address space as those two are
+fun split(w: *Work, i: Instruction, address: Value, bits: u32) res[opt[Offset], refusal.Error] {
+    val opt_parts: opt[Offset] = offset_index(w, address);
+    if (w.wraps || sel opt_parts.none) { ret res[opt[Offset], refusal.Error].ok{opt_parts}; }
+    val spot: Place = w.site.b.instructions.data[i].place;
+    if (!(sel spot.placed)) { ret res[opt[Offset], refusal.Error].ok{opt[Offset].none{}}; }
+    val res_ranges: res[*Ranges, refusal.Error] = ranges(w);
+    if (sel res_ranges.err) { ret res[opt[Offset], refusal.Error].err{res_ranges.err}; }
+    if (sel opt_parts.some) {
+        val res_index: res[Range, refusal.Error] = range.range_at(res_ranges.ok, opt_parts.some.index, spot.placed);
+        if (sel res_index.err) { ret res[opt[Offset], refusal.Error].err{res_index.err}; }
+
+        # the least index that is negative, or whose sum with a constant from zero up passes the greatest signed value
+        var past: Wide = word.least(bits);
+        if (word.compare(word.small(opt_parts.some.bytes), past) < 0) { past = word.sub_at(past, word.small(opt_parts.some.bytes), bits); }
+        if (word.compare(res_index.ok.hi, past) < 0)                  { ret res[opt[Offset], refusal.Error].ok{opt_parts}; }
+    }
+    ret res[opt[Offset], refusal.Error].ok{opt[Offset].none{}};
+}
+
+# the function's ranges, pinned the first time they are asked, as folding a typed address changes no value and so
+# leaves them standing through the visit
+fun ranges(w: *Work) res[*Ranges, refusal.Error] {
+    if (!w.pinned) {
+        val res_was: res[cache.Set, refusal.Error] = cache.pin(w.cache, w.site.f, analysis.OF_RANGES);
+        if (sel res_was.err) { ret res[*Ranges, refusal.Error].err{res_was.err}; }
+        w.was    = res_was.ok;
+        w.pinned = true;
+    }
+    ret analysis.ranges_of(w.cache, w.site.f);
 }
 
 # an address `ptr.add(a, i + k)` of an offset index
@@ -316,8 +384,9 @@ fun fold(w: *Work, i: Instruction) err[refusal.Error] {
         if (sel res_member_offset.err) { ret err[refusal.Error].err{res_member_offset.err}; }
         # a member of a member is one add from the address the outer one starts at, the sum
         # of their offsets, so no register holds the address between them
-        val past: Past = folded(w, i, address, res_member_offset.ok, res_bits.ok);
-        ret placed(w, i, past.base, past.bytes, res_word_type.ok);
+        val res_past: res[Past, refusal.Error] = folded(w, i, address, res_member_offset.ok, res_bits.ok);
+        if (sel res_past.err) { ret err[refusal.Error].err{res_past.err}; }
+        ret placed(w, i, res_past.ok.base, res_past.ok.bytes, res_word_type.ok);
     }
     or (sel r.forms.index) {
         val ix: Indexed = r.forms.index;
@@ -330,8 +399,9 @@ fun fold(w: *Work, i: Instruction) err[refusal.Error] {
             # an element at a constant index is a constant offset, as a member is, summed with an outer one
             val res_width: res[u32, table.Error] = table.width(?s.m.types, s.b.values.data[index].type);
             if (sel res_width.err) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.types{res_width.err}}}; }
-            val past: Past = folded(w, i, address, steps.element_offset(opt_known.some, res_width.ok, res_stride.ok, res_bits.ok), res_bits.ok);
-            ret placed(w, i, past.base, past.bytes, res_word_type.ok);
+            val res_past: res[Past, refusal.Error] = folded(w, i, address, steps.element_offset(opt_known.some, res_width.ok, res_stride.ok, res_bits.ok), res_bits.ok);
+            if (sel res_past.err) { ret err[refusal.Error].err{res_past.err}; }
+            ret placed(w, i, res_past.ok.base, res_past.ok.bytes, res_word_type.ok);
         }
         or {
             val res_step: res[Value, refusal.Error] = emit.word_constant(s, res_word_type.ok, res_stride.ok);
@@ -363,8 +433,11 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     var scratch: allocator.Allocator;
     arena.allocator(?scratch, ?ar);
 
-    var w: Work = Work{site: emit.init(c.m, u.f, res_body.ok, ?scratch), layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), changed: false};
-    fin { emit.dnit(?w.site); }
+    var w: Work = Work{site: emit.init(c.m, u.f, res_body.ok, ?scratch), layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), cache: c.cache, wraps: sel c.t.caps.displacement.wraps, pinned: false, was: cache.NONE, changed: false};
+    fin {
+        if (w.pinned) { cache.unpin(w.cache, w.was); }
+        emit.dnit(?w.site);
+    }
     var k: usize = 0;
     for (k < res_body.ok.blocks.len) {
         if (!res_body.ok.blocks.data[k].erased) {
