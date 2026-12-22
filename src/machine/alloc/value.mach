@@ -74,6 +74,13 @@
 # meet leaves it as it was, so a change is a new root. a block costs its
 # writes and what changes, not the pairs it carries, and a block is walked
 # once per change of its map at its start.
+#
+# the map also states where each value binding record of the input finds its
+# value: the record binds the value its virtual register holds where it stands,
+# and a virtual register's location holds other values once its own is dead, so
+# only a place the map says holds the value there gives it. a record stands
+# before the first instruction the result keeps from its own on, so its place
+# must hold the value there as well.
 
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -113,6 +120,9 @@ use mirl.machine.instruction.Opcode;
 use mirl.machine.operand;
 use mirl.machine.operand.Instruction;
 use mirl.machine.operand.Operand;
+use mirl.machine.operand.Register;
+use mirl.machine.point.Point;
+use mirl.machine.point.Reading;
 use mirl.machine.pseudo;
 use mirl.machine.storage;
 use mirl.machine.storage.Storage;
@@ -141,6 +151,8 @@ pub val NONE: u32 = 0xffffffff;
 # regs:      the registers of the selection, which fix each place's storage
 # sizes:     the storage each class needs through that selection, by class key
 # frames:    the input's frame reading (`stored.frames`)
+# homes:     by virtual register of the input, the slot of the form it is spilled to, NONE for none
+# drops:     whether copies whose places hold one value are looked for
 pub rec Given {
     f:         *Function;
     input:     *Function;
@@ -155,6 +167,8 @@ pub rec Given {
     regs:      *rf.Available;
     sizes:     *Sizes;
     frames:    *stored.Frames;
+    homes:     Slice[u32];
+    drops:     bool;
 }
 
 # why the map refused a form
@@ -663,7 +677,7 @@ fun copy_step(m: *Map, i: Instruction, d: *InstructionData, dst: Holder, src: Ho
     var value: u32  = NONE;
     if (own) { value = origin(m, dst.virtual); }
     vector.clear[Pair](?m.temp);
-    if (droppable(m, i, d, dst, src) && same_value(m, i, dst, src)) { m.found.data[i] = true; }
+    if (m.g.drops && droppable(m, i, d, dst, src) && same_value(m, i, dst, src)) { m.found.data[i] = true; }
     if (moves(m, i, dst, src)) {
         val err_held: err[Error] = collect(m, src.place, dst.place);
         if (sel err_held.err) { ret err_held; }
@@ -1436,16 +1450,207 @@ fun run(m: *Map) err[Error] {
     }
 }
 
-# the copies of a form that may be dropped, each one whose places hold one
-# value where it stands, found with no copy dropped. leaving a copy out only
-# adds to what its destination holds, so all of them may be dropped at once
+# a record of the input not yet at an instruction the result keeps
 # ---
-# a:     the allocator the search takes
-# g:     the form, its input, its assignment and its liveness
-# found: by instruction of the form, its owner's, one false per instruction, set where a copy may be dropped
-# ret:   ok, or why the map refused the form
-pub fun removable(a: *allocator.Allocator, g: *Given, found: Slice[bool]) err[Error] {
+# record: the record
+# value:  the virtual register of the input it reads
+# place:  the place that held its value where it stands
+rec Waiting {
+    record: u32;
+    value:  u32;
+    place:  u32;
+}
+
+# whether the places from `at` on hold every part of value `v`, as a virtual register of it given `at` would
+fun holds(m: *Map, at: u32, v: u32) bool {
+    var g: u32 = 0;
+    for (g < span(m, v)) {
+        var part: u32 = at;
+        if (g != 0) {
+            if (at >= rows(m)) { ret false; }
+            part = location.past(m.g.at, at, g);
+            if (part == location.NONE) { ret false; }
+        }
+        if (!has(m, part, v, g)) { ret false; }
+        g = g + 1;
+    }
+    ret true;
+}
+
+# a place that holds value `v` of the input here: its own location, else the slot it is spilled to, else the first
+# other register of its class, NONE where none does or some path here leaves it unwritten
+fun found_at(m: *Map, v: u32) u32 {
+    if (!bit_of(m.sure.data, v)) { ret NONE; }
+    val own: u32 = place_of(m, v, 0);
+    if (own != NONE && holds(m, own, v)) { ret own; }
+    if (v::usize < m.g.homes.size && m.g.homes.data[v] != NONE) {
+        val slot: u32 = rows(m) + m.g.homes.data[v];
+        if (holds(m, slot, v)) { ret slot; }
+    }
+    var first: u32 = NONE;
+    var k:     u32 = m.head_val.data[v];
+    for (k != NONE) {
+        val p: Pair = m.cur.data[k];
+        if (p.sub == 0 && p.at < rows(m) && p.at < first && of_class(m, p.at, v) && holds(m, p.at, v)) { first = p.at; }
+        k = m.next_val.data[k];
+    }
+    ret first;
+}
+
+# what a record whose value place `at` holds reads
+fun reading(m: *Map, at: u32) Reading {
+    if (at >= rows(m)) { ret Reading.slot{at - rows(m)}; }
+    ret Reading.register{Register.physical{location.physical(m.g.at, at)}};
+}
+
+# block `b` walked once its map is final, each record before one of its instructions given the place that holds its
+# value both there and at the first instruction the result keeps from there on
+fun bind(m: *Map, b: u32, points: Slice[Point], standing: *graph.Lists[u32], waiting: *vector.Vector[Waiting], out: *vector.Vector[Reading]) err[Error] {
+    val from:       Slice[Instruction] = function.instructions(m.g.input, b);
+    val list:       Slice[Instruction] = function.instructions(m.g.f, b);
+    val first:      u32                = m.g.l.starts.data[b] / 2;
+    val err_loaded: err[Error]         = load(m, b);
+    if (sel err_loaded.err) { ret err_loaded; }
+    vector.clear[Waiting](waiting);
+    var last:  u32   = NONE;
+    var taken: usize = 0;
+    var j:     usize = 0;
+    for (j < list.size) {
+        val i:      Instruction = list.data[j];
+        val source: u32         = m.g.sources.data[i];
+        if (source != NONE && source != last) {
+            last = source;
+            # the form keeps the input's order, and may leave some of its instructions out
+            var here: bool = false;
+            for (taken < from.size && !here) {
+                val at: Slice[u32] = graph.list[u32](standing, from.data[taken]);
+                var k:  usize      = 0;
+                for (k < at.size) {
+                    val err_waits: err[Error] = waits(m, at.data[k], points, waiting);
+                    if (sel err_waits.err) { ret err_waits; }
+                    k = k + 1;
+                }
+                here  = from.data[taken] == source;
+                taken = taken + 1;
+            }
+        }
+        if (source != NONE && !m.found.data[i]) {
+            var k: usize = 0;
+            for (k < waiting.len) {
+                val w: Waiting = waiting.data[k];
+                if (holds(m, w.place, w.value)) { out.data[w.record] = reading(m, w.place); }
+                k = k + 1;
+            }
+            vector.clear[Waiting](waiting);
+        }
+        val err_stepped: err[Error] = step(m, i, first + j::u32);
+        if (sel err_stepped.err) { ret err_stepped; }
+        j = j + 1;
+    }
+    ret settle(m);
+}
+
+# record `r`, which stands here, made to wait where a place holds the value of the virtual register it reads
+fun waits(m: *Map, r: u32, points: Slice[Point], waiting: *vector.Vector[Waiting]) err[Error] {
+    val reads: Reading = points.data[r].reads;
+    if (!(sel reads.register)) { ret err[Error].ok{}; }
+    val from: Register = reads.register;
+    if (!(sel from.virtual)) { ret err[Error].ok{}; }
+    val at: u32 = found_at(m, from.virtual);
+    if (at == NONE) { ret err[Error].ok{}; }
+    ret pushed(vector.push[Waiting](waiting, Waiting{record: r, value: from.virtual, place: at}));
+}
+
+# what each of the input's records `points` reads in the allocated function, by record
+fun bindings(m: *Map, points: Slice[Point], out: *vector.Vector[Reading]) err[Error] {
+    var keys:     vector.Vector[u32]     = vector.init[u32](m.a);
+    var items:    vector.Vector[u32]     = vector.init[u32](m.a);
+    var standing: graph.Lists[u32]       = graph.lists_init[u32](m.a);
+    var waiting:  vector.Vector[Waiting] = vector.init[Waiting](m.a);
+    fin {
+        vector.dnit[u32](?keys);
+        vector.dnit[u32](?items);
+        graph.lists_dnit[u32](?standing);
+        vector.dnit[Waiting](?waiting);
+    }
+    val err_filled: err[allocator.Error] = slice.reset[Reading](out, points.size, Reading.unavailable{});
+    if (sel err_filled.err) { ret alloc_err(err_filled.err); }
+
+    # a register the selection named and a constant are read as they were
+    var i: usize = 0;
+    for (i < points.size) {
+        if (!on_virtual(points.data[i].reads)) {
+            out.data[i] = points.data[i].reads;
+            i           = i + 1;
+            cnt;
+        }
+        var err_kept: err[allocator.Error] = pushed_all(vector.push[u32](?keys, points.data[i].at));
+        keep(?err_kept, pushed_all(vector.push[u32](?items, i::u32)));
+        if (sel err_kept.err) { ret alloc_err(err_kept.err); }
+        i = i + 1;
+    }
+    if (keys.len == 0) { ret err[Error].ok{}; }
+
+    val err_grouped: err[allocator.Error] = graph.group[u32](?standing, m.g.input.instructions.len::u32, Slice[u32]{data: keys.data, size: keys.len}, Slice[u32]{data: items.data, size: items.len});
+    if (sel err_grouped.err) { ret alloc_err(err_grouped.err); }
+    var b: u32 = 0;
+    for (b::usize < m.g.f.blocks.len) {
+        if (m.known.data[b] && stands(m, b, ?standing)) {
+            val err_bound: err[Error] = bind(m, b, points, ?standing, ?waiting, out);
+            if (sel err_bound.err) { ret err_bound; }
+        }
+        b = b + 1;
+    }
+    ret err[Error].ok{};
+}
+
+# whether a record reads a virtual register, whose place the map gives
+fun on_virtual(reads: Reading) bool {
+    if (!(sel reads.register)) { ret false; }
+    val from: Register = reads.register;
+    ret sel from.virtual;
+}
+
+# whether a record stands before an instruction of block `b` of the input
+fun stands(m: *Map, b: u32, standing: *graph.Lists[u32]) bool {
+    val list: Slice[Instruction] = function.instructions(m.g.input, b);
+    var j:    usize              = 0;
+    for (j < list.size) {
+        if (graph.list[u32](standing, list.data[j]).size != 0) { ret true; }
+        j = j + 1;
+    }
+    ret false;
+}
+
+# whether some of the records `points` reads a virtual register, so `located` has a place to find
+# ---
+# points: the records
+# ret:    whether one does
+pub fun bound(points: Slice[Point]) bool {
+    var i: usize = 0;
+    for (i < points.size) {
+        if (on_virtual(points.data[i].reads)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# the copies of a form that may be dropped, each one whose places hold one
+# value where it stands, found with no copy dropped, and where the input's
+# records find their values once those are. leaving a copy out only adds to
+# what its destination holds, so all of them may be dropped at once
+# ---
+# a:        the allocator the search takes
+# g:        the form, its input, its assignment and its liveness
+# found:    by instruction of the form, its owner's, one false per instruction, set where a copy may be dropped, which
+#           none is unless `g.drops`
+# readings: by record of the input, what it reads in the allocated function: a place that holds its value there, or
+#           nothing where none does
+# ret:      ok, or why the map refused the form
+pub fun located(a: *allocator.Allocator, g: *Given, found: Slice[bool], readings: *vector.Vector[Reading]) err[Error] {
     var m: Map = map_init(a, g, found);
     fin { map_dnit(?m); }
-    ret run(?m);
+    val err_ran: err[Error] = run(?m);
+    if (sel err_ran.err) { ret err_ran; }
+    ret bindings(?m, Slice[Point]{data: g.input.points.data, size: g.input.points.len}, readings);
 }
