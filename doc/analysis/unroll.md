@@ -134,12 +134,13 @@ and it takes no full form, a value of it is read after it while it has no exit, 
 entry. a loop the pair form would take is left alone too where every edge into it enters it fewer trips from its bound
 than a pass runs (`few`), since no pass would ever run: the start the edge passes is where the trips were rounded down
 to a multiple of a power of two, or the edge is taken where they round down to none or where the loop's own test
-leaves. so the loop for the rest that a loop over vectors of four lanes leaves stays the one trip at a time it is. where
-the loop over vectors tests its arrays for an overlap first, the same loop runs every trip where they do overlap, so
-that edge enters it with any number of trips and it is copied as any other. a loop whose exits all
-leave to one block that code outside it enters too, as each version of a loop a guard chose between does, is first
-given a block of its own for them to enter (`mirl.ir.cfg.edge.gather`), which goes on to that block. a loop with no exit is copied as any other. a counted loop whose start or bound is
-secret is copied once, as the pair form would branch on them.
+leaves. so the loop for the rest that a loop over vectors of four lanes leaves stays the one trip at a time it is.
+where the loop over vectors tests its arrays for an overlap first, the same loop runs every trip where they do
+overlap, so that edge enters it with any number of trips and it is copied as any other. a loop whose exits all leave
+to one block that code outside it enters too, as each version of a loop a guard chose between does, is first given a
+block of its own for them to enter (`mirl.ir.cfg.edge.gather`), which goes on to that block. a loop with no exit is
+copied as any other. a counted loop whose start or bound is secret is copied once, as the pair form would branch on
+them.
 
 a loop that holds an instruction the invocations of a shader run together (`mirl.ir.together`), as a barrier or a group
 operation, takes neither the pair form nor the lane form's ring. both pick the copy a trip runs in by the trips left, so

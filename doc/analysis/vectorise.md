@@ -88,12 +88,12 @@ states no copy instruction. on one that does, a copy's length stays the product 
 loop until mirl#751 settles how a large copy moves. how the bytes move is the
 bulk legalisation's.
 
-A lanewise loop loads elements of its streams, computes operations of the latch over them and values the loop does
-not define, and stores one element to each of any number of streams. each operation gives each lane from the same lane of its operands, never traps
-and reads no memory: a lanewise one (`lanewise`), a conversion keeping each lane's value (a zero or sign extension,
-an integer's conversion to a float), or a comparison, whose condition only an accumulator's select reads. a loop
-that loads nothing and stores a value it does not define that no fill writes is one too: each vector stores the
-splat of that value, every lane the bytes a trip stored.
+A lanewise loop loads elements of its streams, computes operations of the latch over them and values the loop does not
+define, and stores one element to each of any number of streams. each operation gives each lane from the same lane of
+its operands, never traps and reads no memory: a lanewise one (`lanewise`), a conversion keeping each lane's value (a
+zero or sign extension, an integer's conversion to a float), or a comparison, whose condition only an accumulator's
+select reads. a loop that loads nothing and stores a value it does not define that no fill writes is one too: each
+vector stores the splat of that value, every lane the bytes a trip stored.
 
 Every vector of the loop holds the trip's lanes, one lane per trip: the most lanes of the loop's narrowest lane type
 the function's code holds on its widest unit (`mirl.target.vector.split_for`), a power of two of at least two, halved
@@ -128,20 +128,19 @@ for the narrowest lane type (`mirl.target.vector.narrower_for`), the counts that
 each planned the same way and left out where a step at it is not computed packed or a check of its count refuses
 it. so under avx2 a loop of bytes runs at 32 lanes and then at 16, and a target stating a wider or a scaled unit adds
 its count to the chain with no change here. where a trip runs and the trips round down to a whole number of the
-narrowest level's vectors are at least one vector, and no pair of its accesses is out of order at the widest
-level's vector, each level runs a vector loop from where the level before it stopped up to the trips its count rounds down
-to, each lane doing what one trip did, the values the loop does not define splat to every lane once ahead of it. a
-level whose count is half the one before it runs at most one vector, so it has no loop. a static distance that a
-level's vector would read across leaves that level out and keeps the narrower ones. then the header is entered with
-the index the levels reached, so the loop runs the trips left, fewer than the narrowest level's count. where
-redoing a trip changes nothing, a loop with no accumulator whose every loaded stream lies apart from every stored one,
-known so or tested so over the whole loop,
-the trips left are instead one vector of the narrowest level ending at the bound, rewriting what earlier vectors
-wrote with what they wrote, and the header is entered at the bound. two stores that meet are redone in their order
-within the vector, and a store of a trip it does not redo is one an earlier trip made, which the redone ones follow
-as they did. with the destination at or below a source, a vector reads nothing an earlier element wrote that the
-loop would not have read, and with it a vector or more above, every element a vector reads was written, if at all,
-by an earlier vector.
+narrowest level's vectors are at least one vector, and no pair of its accesses is out of order at the widest level's
+vector, each level runs a vector loop from where the level before it stopped up to the trips its count rounds down to,
+each lane doing what one trip did, the values the loop does not define splat to every lane once ahead of it. a level
+whose count is half the one before it runs at most one vector, so it has no loop. a static distance that a level's
+vector would read across leaves that level out and keeps the narrower ones. then the header is entered with the index
+the levels reached, so the loop runs the trips left, fewer than the narrowest level's count. where redoing a trip
+changes nothing, a loop with no accumulator whose every loaded stream lies apart from every stored one, known so or
+tested so over the whole loop, the trips left are instead one vector of the narrowest level ending at the bound,
+rewriting what earlier vectors wrote with what they wrote, and the header is entered at the bound. two stores that
+meet are redone in their order within the vector, and a store of a trip it does not redo is one an earlier trip made,
+which the redone ones follow as they did. with the destination at or below a source, a vector reads nothing an earlier
+element wrote that the loop would not have read, and with it a vector or more above, every element a vector reads was
+written, if at all, by an earlier vector.
 
 Streams a level loads that walk one array alike (`access.alike`: one base address, stride one, the same terms) lie a
 constant number of lanes apart, and those fewer than the level's count apart share most of their elements with the
