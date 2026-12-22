@@ -11,14 +11,10 @@ use mirl.machine.operand.Instruction;
 use mirl.machine.select.engine.api.Error;
 use mirl.machine.select.engine.assemble.assemble;
 use mirl.machine.select.engine.assemble.copied;
-use mirl.machine.select.engine.assemble.copies;
 use mirl.machine.select.engine.assemble.marked;
-use mirl.machine.select.engine.assemble.offset_in_slot;
-use mirl.machine.select.engine.assemble.slot_access;
 use mirl.machine.select.engine.assemble.slot_move;
 use mirl.machine.select.engine.assemble.slot_offset;
 use mirl.machine.select.engine.assemble.switched;
-use mirl.machine.select.engine.assemble.timing;
 use mirl.machine.select.engine.base.alloc_err;
 use mirl.machine.select.engine.base.instruction;
 use mirl.machine.select.engine.calling.enter;
@@ -30,14 +26,15 @@ use mirl.machine.select.engine.expansion.expand;
 use mirl.machine.select.engine.expansion.guard;
 use mirl.machine.select.engine.inputs.constants_of;
 use mirl.machine.select.engine.model.Choice;
-use mirl.machine.select.engine.model.Inside;
 use mirl.machine.select.engine.model.NONE;
+use mirl.machine.select.engine.model.Planned;
 use mirl.machine.select.engine.model.State;
 use mirl.machine.select.engine.pattern.access_node;
 use mirl.machine.select.engine.pattern.covers_declassify;
 use mirl.machine.select.engine.pattern.covers_fixed;
 use mirl.machine.select.engine.pattern.framed_slot;
 use mirl.machine.select.engine.pattern.matches;
+use mirl.machine.select.engine.pattern.unmatched_match;
 use mirl.machine.select.rule;
 use mirl.machine.select.rule.Match;
 use mirl.machine.select.rule.Rule;
@@ -122,87 +119,127 @@ fun tie_made(st: *State, b: u32, held: usize, t: u32) err[*Error] {
     ret err[*Error].ok{};
 }
 
-# emit the chosen expansions of an ir block in order
+# what the machine form of a planned instruction states of it: the marks its guard read, the count-bounded and the
+# checked, are not carried over, it states its access as the node making it does, and none where no one node does, and
+# it is volatile where any node is, or is atomic
+# ---
+# st:   the selection
+# root: the instruction
+# mt:   what its choice matched, or the instruction alone where no rule makes it
+# ret:  the metadata, or why the slot the access is in could not be made
+fun stated(st: *State, root: id.Instruction, mt: *Match) res[Metadata, *Error] {
+    var md: Metadata = instruction(st, root).metadata;
+    md.flags.bounded  = false;
+    md.flags.checked  = false;
+    md.flags.volatile = covers_fixed(st, mt);
+    md.extent         = NO_EXTENT;
+
+    val opt_access: opt[u32] = access_node(st, mt);
+    if (sel opt_access.none) {
+        md.flags.public = false;
+        ret res[Metadata, *Error].ok{md};
+    }
+    val access: id.Instruction = mt.nodes[opt_access.some];
+    val made:   Metadata       = instruction(st, access).metadata;
+    md.flags.public = made.flags.public;
+    md.secret       = md.secret || made.secret;
+    val res_framed: res[Extent, *Error] = framed_slot(st, access);
+    if (sel res_framed.err) { ret res[Metadata, *Error].err{res_framed.err}; }
+    md.extent = res_framed.ok;
+    ret res[Metadata, *Error].ok{md};
+}
+
+# emit the expansion of a choice into block `b`, the parallel copies of its edges before it
+# ---
+# st:     the selection
+# b:      the block
+# c:      the choice, whose match becomes the tail rule's where it is a call made as a jump
+# md:     what its expansion states
+# jumped: set where it is such a call, whose jump leaves the function
+# ret:    ok, or why the expansion was refused
+fun emit_choice(st: *State, b: u32, c: *Choice, md: Metadata, jumped: *bool) err[*Error] {
+    val d:    *InstructionData = instruction(st, c.found.nodes[0]);
+    val r:    *Rule            = ?st.s.index.instances.rules.data[c.rule];
+    val decl: bool             = covers_declassify(st, ?c.found);
+
+    val held:       usize       = st.out.blocks.data[b].instructions.len;
+    val err_routed: err[*Error] = edges(st, b, c, md);
+    if (sel err_routed.err) { ret err_routed; }
+
+    var opt_pieces: opt[Slice[Placed]] = places_of(d);
+    if (d.opcode == opcode_table.ARG_INCOMING || d.opcode == opcode_table.ARG_OUTGOING) { opt_pieces = opt[Slice[Placed]].none{}; }
+    if (sel opt_pieces.some) {
+        val res_tail: res[*Rule, *Error] = tail_rule(st, c);
+        if (sel res_tail.err) { ret err[*Error].err{res_tail.err}; }
+        var made: *Rule = r;
+        if (res_tail.ok != nil) {
+            made    = res_tail.ok;
+            @jumped = true;
+        }
+        ret lower_placed(st, b, c, made, opt_pieces.some, md, decl, res_tail.ok != nil);
+    }
+
+    val err_done: err[*Error] = expand(st, b, r, ?c.found, NONE, md, decl);
+    if (sel err_done.err || c.tie == 0) { ret err_done; }
+    ret tie_made(st, b, held, c.tie);
+}
+
+# emit a planned instruction into block `b`, as its plan says
+# ---
+# st:     the selection
+# b:      the block
+# p:      the instruction and how it is made
+# jumped: set where it is a call made as a jump, which leaves the function
+# ret:    ok, or why it was refused
+fun emit_planned(st: *State, b: u32, p: *Planned, jumped: *bool) err[*Error] {
+    var alone: Match;
+    var mt:    *Match = ?alone;
+    if (sel p.making.rule) { mt = ?p.making.rule.found; }
+    or {
+        alone          = unmatched_match(st);
+        alone.nodes[0] = p.root;
+        alone.count    = 1;
+    }
+    val res_stated: res[Metadata, *Error] = stated(st, p.root, mt);
+    if (sel res_stated.err) { ret err[*Error].err{res_stated.err}; }
+    val md: Metadata = res_stated.ok;
+
+    if (sel p.making.rule)     { ret emit_choice(st, b, ?p.making.rule, md, jumped); }
+    or (sel p.making.slot)     { ret slot_move(st, b, p.root, p.making.slot, md); }
+    or (sel p.making.marker)   { ret marked(st, b, p.root, md); }
+    or (sel p.making.timing)   { ret switched(st, b, p.root, md); }
+    or (sel p.making.copy)     { ret copied(st, b, p.root, md); }
+    or (sel p.making.address)  { ret slot_offset(st, b, p.root, p.making.address, md); }
+    or (sel p.making.assembly) { ret assemble(st, b, p.root, md); }
+}
+
+# emit the instructions of an ir block in order, each as its plan says
 # ---
 # st:  the selection
 # k:   the block
-# ret: ok, or why an expansion was refused
+# ret: ok, or why an instruction was refused
 pub fun emit_block(st: *State, k: id.Block) err[*Error] {
     val b: u32 = st.blocks.data[k];
     if (k == 0) {
         val err_entered: err[*Error] = enter(st, b);
         if (sel err_entered.err) { ret err_entered; }
     }
-    var i:      usize = st.choices.len;
+
+    var i:      usize = st.plan.len;
     var jumped: bool  = false;
     for (i > 0) {
         i = i - 1;
-        val c:    *Choice          = ?st.choices.data[i];
-        val d:    *InstructionData = instruction(st, c.found.nodes[0]);
-        val decl: bool             = covers_declassify(st, ?c.found);
+        val p: *Planned = ?st.plan.data[i];
         # a tail call's jump leaves the function, so the return after it makes nothing
-        if (jumped && d.opcode == opcode_table.RET_PLACED) { cnt; }
-        # the count-bounded and checked marks are read by the guards and are not carried to the machine form. the
-        # expansion states its access as the node making it does, and states none where no one node does, and is volatile
-        # where any node is, or is atomic
-        var md:         Metadata = d.metadata;
-        val opt_access: opt[u32] = access_node(st, ?c.found);
-        md.flags.bounded  = false;
-        md.flags.checked  = false;
-        md.flags.volatile = covers_fixed(st, ?c.found);
-        md.extent         = NO_EXTENT;
-        if (sel opt_access.none) { md.flags.public = false; }
-        if (sel opt_access.some) {
-            val made: Metadata = instruction(st, c.found.nodes[opt_access.some]).metadata;
-            md.flags.public = made.flags.public;
-            md.secret       = md.secret || made.secret;
-            val res_framed: res[Extent, *Error] = framed_slot(st, c.found.nodes[opt_access.some]);
-            if (sel res_framed.err) { ret err[*Error].err{res_framed.err}; }
-            md.extent = res_framed.ok;
-        }
-        val before: u32 = st.out.instructions.len::u32;
-        val root:   u32 = c.found.nodes[0];
-        if (c.rule == NONE) {
-            var err_done: err[*Error] = err[*Error].ok{};
-            val opt_slot: opt[Inside] = slot_access(st, c.found.nodes[0]);
-            if (sel opt_slot.some)                                                     { err_done = slot_move(st, b, c.found.nodes[0], opt_slot.some, md); }
-            or (opcode_table.marks(d.opcode))                                          { err_done = marked(st, b, c.found.nodes[0], md); }
-            or (timing(d.opcode))                                                      { err_done = switched(st, b, c.found.nodes[0], md); }
-            or (copies(st, c.found.nodes[0]))                                          { err_done = copied(st, b, c.found.nodes[0], md); }
-            or (offset_in_slot(st, c.found.nodes[0]))                                  { err_done = slot_offset(st, b, c.found.nodes[0], md); }
-            or                                                                         { err_done = assemble(st, b, c.found.nodes[0], md); }
-            if (sel err_done.err)                                                      { ret err_done; }
-            if (st.out.instructions.len::u32 > before && st.firsts.data[root] == NONE) { st.firsts.data[root] = before; }
-            cnt;
-        }
+        if (jumped && instruction(st, p.root).opcode == opcode_table.RET_PLACED) { cnt; }
+
+        val held:     usize       = st.out.blocks.data[b].instructions.len;
+        val err_made: err[*Error] = emit_planned(st, b, p, ?jumped);
+        if (sel err_made.err) { ret err_made; }
+
         # an edge's copies may go in blocks of their own, so the first instruction is the first made in b
-        val held:       usize       = st.out.blocks.data[b].instructions.len;
-        val r:          *Rule       = ?st.s.index.instances.rules.data[c.rule];
-        val err_routed: err[*Error] = edges(st, b, c, md);
-        if (sel err_routed.err) { ret err_routed; }
-        var opt_pieces: opt[Slice[Placed]] = places_of(d);
-        if (d.opcode == opcode_table.ARG_INCOMING || d.opcode == opcode_table.ARG_OUTGOING) { opt_pieces = opt[Slice[Placed]].none{}; }
-        if (sel opt_pieces.some) {
-            val res_tail: res[*Rule, *Error] = tail_rule(st, c);
-            if (sel res_tail.err) { ret err[*Error].err{res_tail.err}; }
-            var made: *Rule = r;
-            if (res_tail.ok != nil) {
-                made   = res_tail.ok;
-                jumped = true;
-            }
-            val err_done: err[*Error] = lower_placed(st, b, c, made, opt_pieces.some, md, decl, res_tail.ok != nil);
-            if (sel err_done.err) { ret err_done; }
-        }
-        or {
-            val err_done: err[*Error] = expand(st, b, r, ?c.found, NONE, md, decl);
-            if (sel err_done.err) { ret err_done; }
-            if (c.tie != 0) {
-                val err_tied: err[*Error] = tie_made(st, b, held, c.tie);
-                if (sel err_tied.err) { ret err_tied; }
-            }
-        }
         val own: *vector.Vector[Instruction] = ?st.out.blocks.data[b].instructions;
-        if (own.len > held && st.firsts.data[root] == NONE) { st.firsts.data[root] = own.data[held]; }
+        if (own.len > held && st.firsts.data[p.root] == NONE) { st.firsts.data[p.root] = own.data[held]; }
     }
     ret err[*Error].ok{};
 }
