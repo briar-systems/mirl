@@ -65,7 +65,8 @@ a counted loop that carries a reduction (`Chain`): a parameter combined each tri
 exactly, or a float sum or product where the build permits float reassociation (`mirl.transform.reduction`), runs
 passes of WAYS trips the same way, WAYS copies in a ring, every test but one going: the gate reads the trips left
 modulo a pass, and the loop itself runs trips ahead, its back edge entering the gate, until they are a whole number
-of passes. each copy combines into a chain of its own, a parameter of every copy's header that starts at the operation's
+of passes. a stepping parameter that comes round to where it was in fewer than WAYS steps, as an `i8` stepping by 128
+does in two, cannot tell the trips apart modulo WAYS, and its loop runs in pairs. each copy combines into a chain of its own, a parameter of every copy's header that starts at the operation's
 identity, so the partial results of trips one after another are computed side by side, and an edge leaving the
 pass loop passes the chains combined where it passed the one. the chains keep exactly the result of the one where
 the operation regroups exactly, which is what the relaxation grants a float sum.
