@@ -60,8 +60,13 @@ What is known of two streams before the loop runs decides their overlap without 
 objects (`mirl.pass.analysis.memory.independent`: two slots, or two globals that nothing elsewhere may stand for) never
 share an element, and two of one base whose indices differ by a constant lie that many elements
 apart on every trip, a stream against itself at the same index none, where a lane reads its element before the
-same lane writes it, as the trip did. only a pair neither settles gets a test on its addresses. a test reads what
-tells the two addresses apart, each base at its constant and the terms the other index does not share, which lie
+same lane writes it, as the trip did. only a pair neither settles gets a test on its addresses, and the loop is
+left alone where more than a fixed number do (`TESTS`). two streams of elements of one size are tested for their
+distance, at the bytes of the widest level's vector, which settles every narrower one. two of different sizes walk
+apart at paces of their own, so no one distance tells: the test reads whether the bytes each touches over the whole
+loop share one (`mirl.transform.overlap.paced`), ahead of the outermost loop that defines none of their bases and
+terms, the start and the bound, and where it passes the two lie apart on every two trips. a test of a distance reads
+what tells the two addresses apart, each base at its constant and the terms the other index does not share, which lie
 as far apart as the streams do, and for a copy the trips, and is made ahead of the outermost loop around the loop
 taken that defines none of them, so a nest tests once where its operands are fixed and not on every entry of the
 inner loop.
@@ -112,8 +117,7 @@ extended to integer lanes as wide as those compared, the language's mask of all 
 it: the canonical form puts a compare's constant on its right (`mirl.opt.algebraic`) and runs again over the legal
 ir, so a comparison exchanged to a form a unit computes would be exchanged back, and every target states the converse
 of each comparison it computes instead. an unsigned comparison no unit states is formed as the signed one of its
-operands with their sign bits flipped by an exclusive or (`compared`), which orders them the same way. streams of
-elements of two sizes walk apart at different paces, so they are taken only where they are apart. the target must
+operands with their sign bits flipped by an exclusive or (`compared`), which orders them the same way. the target must
 carry out an access below its type's alignment, since a vector access states only what its element's alignment and
 its stream prove: a level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base
 whose alignment is known (`mirl.pass.analysis.memory.aligned`), indexed by the stepping parameter and a constant from
@@ -124,18 +128,20 @@ for the narrowest lane type (`mirl.target.vector.narrower_for`), the counts that
 each planned the same way and left out where a step at it is not computed packed or a check of its count refuses
 it. so under avx2 a loop of bytes runs at 32 lanes and then at 16, and a target stating a wider or a scaled unit adds
 its count to the chain with no change here. where a trip runs and the trips round down to a whole number of the
-narrowest level's vectors are at least one vector, and no stream it loads lies below the one it stores by one byte
-up to the widest level's vector bytes less one (where a lane would read what an earlier lane of its own vector
-wrote), each level runs a vector loop from where the level before it stopped up to the trips its count rounds down
+narrowest level's vectors are at least one vector, and no pair of its accesses is out of order at the widest
+level's vector, each level runs a vector loop from where the level before it stopped up to the trips its count rounds down
 to, each lane doing what one trip did, the values the loop does not define splat to every lane once ahead of it. a
 level whose count is half the one before it runs at most one vector, so it has no loop. a static distance that a
 level's vector would read across leaves that level out and keeps the narrower ones. then the header is entered with
 the index the levels reached, so the loop runs the trips left, fewer than the narrowest level's count. where
-redoing a trip changes nothing, a loop with no accumulator whose every loaded stream lies apart from the stored one,
+redoing a trip changes nothing, a loop with no accumulator whose every loaded stream lies apart from every stored one,
+known so or tested so over the whole loop,
 the trips left are instead one vector of the narrowest level ending at the bound, rewriting what earlier vectors
-wrote with what they wrote, and the header is entered at the bound. with the destination at or below a source, a
-vector reads nothing an earlier element wrote that the loop would not have read, and with it a vector or more
-above, every element a vector reads was written, if at all, by an earlier vector.
+wrote with what they wrote, and the header is entered at the bound. two stores that meet are redone in their order
+within the vector, and a store of a trip it does not redo is one an earlier trip made, which the redone ones follow
+as they did. with the destination at or below a source, a vector reads nothing an earlier element wrote that the
+loop would not have read, and with it a vector or more above, every element a vector reads was written, if at all,
+by an earlier vector.
 
 Streams a level loads that walk one array alike (`access.alike`: one base address, stride one, the same terms) lie a
 constant number of lanes apart, and those fewer than the level's count apart share most of their elements with the
@@ -144,7 +150,7 @@ parameter of the vector loop, entered with the vector at the lane before the fir
 below the lead takes its vector from the carried and the new one by a slide of `count - d` lanes (form slide). a
 stream is slid only where the target computes the slide direct (no expansion) and its own load is not proven aligned
 to the vector's size, since an aligned load costs less than a slide, and only where every stream of the group is
-apart from every stored one (`Relation.apart`), since a store a trip makes may change what the carried vector holds.
+apart from every stored one (`pairs.unstored`), since a store a trip makes may change what the carried vector holds.
 a level with no loop carries nothing. carrying edits only the body the level emits, so it adds no analysis to keep.
 
 Every other header parameter of a lanewise loop must be an accumulator: the latch reads it once, in a lanewise
