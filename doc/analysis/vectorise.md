@@ -54,7 +54,7 @@ the second in the order the vector trip makes them, the vectors give what the tr
 the first by one byte up to the vector's bytes less one, where a lane of the first would run before the store of an
 earlier trip it must follow. where the trip itself makes the store before the load, as `d[i] = a[i]; s = s + b[i]`
 does, a load of the very element its trip stored is out of order too, so the second must not lie below the first by
-less than an element either (`Pair.back`).
+less than an element either (`Pair.back`). a loop of several stores is one of more pairs and nothing else.
 
 What is known of two streams before the loop runs decides their overlap without a test: two streams in distinct
 objects (`mirl.pass.analysis.memory.independent`: two slots, or two globals that nothing elsewhere may stand for) never
@@ -84,7 +84,7 @@ loop until mirl#751 settles how a large copy moves. how the bytes move is the
 bulk legalisation's.
 
 A lanewise loop loads elements of its streams, computes operations of the latch over them and values the loop does
-not define, and stores one element. each operation gives each lane from the same lane of its operands, never traps
+not define, and stores one element to each of any number of streams. each operation gives each lane from the same lane of its operands, never traps
 and reads no memory: a lanewise one (`lanewise`), a conversion keeping each lane's value (a zero or sign extension,
 an integer's conversion to a float), or a comparison, whose condition only an accumulator's select reads. a loop
 that loads nothing and stores a value it does not define that no fill writes is one too: each vector stores the
