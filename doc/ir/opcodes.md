@@ -1818,6 +1818,7 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
   - the type in `signature` is a function type
   - the tail operands are the parameters of the type in `signature`
   - `places` holds one place per parameter and result of the type in `signature`
+  - `named` is stated, naming no more arguments than the parameters of the type in `signature`
 - results:
   - the results of the type in `signature`
 - effects: reads memory, writes memory
