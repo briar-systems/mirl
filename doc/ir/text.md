@@ -181,7 +181,7 @@ types
   type        = integer | float | pointer | vector | array | named
               | signature | handle ;
   integer     = ident ;                ; `i` and a legal width: i1 i8 ... i512
-  float       = ident ;                ; a number format row's word: f16 f32 f64
+  float       = ident ;                ; a number format row's word: f16 f32 f64 bf16
   pointer     = "ptr" [ "[" uint "]" ] ;               ; its address space, 0 when left out
   vector      = "vec" "[" uint "," type "]" ;          ; lanes, lane type
   array       = "[" uint [ "," "stride" uint ] "]" type ;  ; count, stated stride, element type
@@ -195,8 +195,8 @@ types
   typedef     = ( "rec" | "uni" ) ident [ "packed" ] [ "align" uint ] "{" { member } "}" ;
   member      = ident ":" type [ "at" uint ] ";" ;
 
-  f16, f32 and f64 are the binary16, binary32 and binary64 number formats,
-  and any other format is spelled by its row's word. a structure and a
+  f16, f32, f64 and bf16 are the binary16, binary32, binary64 and bfloat16
+  number formats, and any other format is spelled by its row's word. a structure and a
   union are declared once by a typedef and named by it everywhere else. a
   structure states every member's byte offset with `at`, or none and leaves
   them to the data layout, and a union states none. `packed` places a

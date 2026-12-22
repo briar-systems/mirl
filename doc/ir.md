@@ -48,7 +48,7 @@ An integer is signless. Its width is 1, 8, 16, 32, 64, 128, 256 or 512 bits, and
 
 ### 2.2 Floats
 
-A float names one row of the number format table and nothing else. A row states a name, the word the text form spells its type with, a width, an encoding (sign, exponent and significand fields with a bias), a default rounding rule and a not-a-number rule. The rows are `binary16`, `binary32` and `binary64`. A later format such as `bfloat16` or `binary128` is a new row. It needs no new case in the type table or in any pass that reads it, because everything reads the row.
+A float names one row of the number format table and nothing else. A row states a name, the word the text form spells its type with, a width, an encoding (sign, exponent and significand fields with a bias), a default rounding rule and a not-a-number rule. The rows are `binary16`, `binary32`, `binary64` and `bfloat16`, which is binary32 with 7 stored significand bits. A later format such as `binary128` is a new row. It needs no new case in the type table or in any pass that reads it, because everything reads the row.
 
 ### 2.3 Pointers
 
@@ -306,7 +306,7 @@ A half extension is the form `ext.low.u`, `ext.high.u`, `ext.low.s` or `ext.high
 
 Float arithmetic is done in the operands' number format with that format's default rounding, which is to nearest with ties to even. It never traps. An invalid operation, an overflow or a division by zero gives the result the format gives, such as a not-a-number or an infinity.
 
-The results this section states for float operations are exact on the CPU targets, every register target and WebAssembly. On SPIR-V each float operation carries the precision the environment gives the instruction it becomes, which Vulkan states per instruction in its precision and operation of SPIR-V instructions and which is not correct rounding for every one, so a square root, a division or a fused multiply-add there is held only to the environment's bound. One the environment states as correctly rounded, a sum, a product or a conversion, rounds in the direction the driver chooses, since a module states no rounding mode. The exception is `fdemote` to binary16, which rounds to nearest even on every device ([target](ir/target.md), half precision).
+The results this section states for float operations are exact on the CPU targets, every register target and WebAssembly. On SPIR-V each float operation carries the precision the environment gives the instruction it becomes, which Vulkan states per instruction in its precision and operation of SPIR-V instructions and which is not correct rounding for every one, so a square root, a division or a fused multiply-add there is held only to the environment's bound. One the environment states as correctly rounded, a sum, a product or a conversion, rounds in the direction the driver chooses, since a module states no rounding mode. The exception is a conversion to binary16 from another float format, and every conversion to bfloat16, which round to nearest even on every device ([target](ir/target.md), half precision). An environment that states nothing of subnormals may take one a binary32 or binary64 operation reads or gives as zero, and an operation of bfloat16, whose subnormals are binary32's, is one of binary32.
 
 A not-a-number that float arithmetic gives has an unspecified sign and payload, and only its being a not-a-number is defined. Operations that act on bits keep every bit exactly. These are `fneg`, `fabs`, `fcopysign`, `bitcast`, and loads and stores of floats.
 
@@ -558,7 +558,7 @@ SPIR-V also holds `core`, its core instructions, each the instruction its row of
 
 Limits:
 
-- Legalisation does not rewrite a target op's operands or results, so one of a format or width the target computes through lowering, as a binary16 value without `Float16`, is refused after it.
+- Legalisation does not rewrite a target op's operands or results, so one of a format or width the target computes through lowering, as a binary16 value without `Float16` or a bfloat16 one on SPIR-V, is refused after it where the op computes in floats. An op that only moves it takes the integer of its bits.
 
 
 ## 11. Where the rest is
