@@ -331,7 +331,7 @@ A target declares the conventions its calls are made under in `convention`: its 
 | `defined` | how the row passes what its specification states nothing for: a vector of 1, 2 or 4 bytes, a vector of another unstated size, an integer wider than any it states, and a 16-bit float |
 | `narrow` | how an integer narrower than 32 bits fills its register or slot: extended as the signature declares, by the caller where the signature states it, or not at all |
 | `pairs` | whether a two-word value the classifier pairs starts at an even register or at any |
-| `packing` | whether stack arguments take word slots or pack at their own size and alignment |
+| `packing` | whether stack arguments take word slots or pack at their own size and alignment, as darwin arm64 packs scalars and homogeneous aggregates, any other composite there still taking whole words |
 | `tail` | the rule that says whether a call of an assignment may be a tail call |
 
 A row is resolved once per build (`mirl.target.abi.convention.resolve`), and its `Resolved` keeps the build's selection (`context`) for a classifier whose passing depends on what the build holds. A row with a register file is resolved against a masc selection of it, which looks its names up, groups the argument and result registers by class and computes the registers a call clobbers, and its `Resolved` holds those `registers`. A preserved register the row keeps only in part where the selection's register is wider is preserved for a callee, which saves the part it keeps, and clobbered for a caller, and a row that keeps more bits than the register has is refused. A row with no register file resolves with no selection and holds no registers. A build resolves every row of its target, the default first.
