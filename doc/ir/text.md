@@ -117,9 +117,9 @@ names
   printed as one: each byte that is not a letter, digit or `_` becomes `_`,
   and a name that starts with a digit takes a leading `_`. debug entries
   print by kind and position: `f` files, `l` locations, `s` scopes, `t` debug
-  types and `v` variables, as `f0`, `l3`. a structure or union type prints
-  by its own name, or `T` and a number when it has none, and a member by its
-  own name, or `_` and its position.
+  types, `u` function descriptions and `v` variables, as `f0`, `l3`. a
+  structure or union type prints by its own name, or `T` and a number when it
+  has none, and a member by its own name, or `_` and its position.
 
 module
 
@@ -280,8 +280,9 @@ decorators
   #[tls(model)]             a global is thread-local under the model:
                             general_dynamic, local_dynamic, initial_exec,
                             local_exec
-  #[debug(name)]            the debug variable a global is, by its name in
-                            the debug table, a variable with no parameter
+  #[debug(name)]            the debug variable a global is, or how a
+                            function's source declares it, by its name in the
+                            debug table, a variable with no parameter
   #[literal]                a global holds the bytes of a value its source
                             writes in place, as a string, which emission
                             places at exactly its alignment, and which may
@@ -530,7 +531,8 @@ debug table
   entry_of    = "file" ident "=" string ";"
               | "loc" ident "=" ident ":" uint ":" uint ";"
               | "block" ident "=" "at" ident [ "in" ident ] [ "from" ident ] ";"
-              | "site" ident "=" string [ "at" ident ] [ "in" ident ] ";"
+              | "fun" ident "=" string [ ":" ident ] "at" ident [ "external" ] ";"
+              | "site" ident "=" string [ "of" ident ] [ "at" ident ] [ "in" ident ] ";"
               | "type" ident "=" string string [ "own" ] shape ";"
               | "type" ident "=" string string "outside" ( "structure" | "union" | "tagged" ) "(" type ")" ";"
               | "var" ident "=" string ":" ident "at" ident [ "parameter" uint ]
@@ -552,11 +554,14 @@ debug table
 
   the directory is the one a relative file path resolves against, the
   producer's compilation directory, and a block that states it opens with it.
-  a location is a file, a line and a column. a scope is a block, which is
-  the location it opens at, or a site, which is the inlined function's
-  symbol name and the location of the call when it states one. each is
-  followed by the scope around it, left out for the function's own body, and
-  a block by the block it is the copy of. a type is its key, its source name
+  a location is a file, a line and a column. a function is its source name,
+  the debug type of its result, left out where it returns nothing, the
+  location that declares it, and `external` where code of another module may
+  name it. a scope is a block, which is the location it opens at, or a site,
+  which is the inlined function's symbol name, how that function's source
+  declares it when one does and the location of the call when it states one.
+  each is followed by the scope around it, left out for the function's own
+  body, and a block by the block it is the copy of. a type is its key, its source name
   ("" when anonymous) and its shape: a structure or union is the ir type it
   is laid out as and its members, each a source name, a debug type and the
   field of the layout it is laid out as, a tagged union its layout,
@@ -571,5 +576,5 @@ debug table
   position among the parameters when it is one, the scope it is declared in,
   left out for the function's own body, and the variable it is the copy of.
   the directory is printed first where the table states one, then every
-  file, location, scope, type and variable, each in order.
+  file, location, type, function, scope and variable, each in order.
 ```
