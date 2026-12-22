@@ -50,6 +50,8 @@
 # a `# remarks:` line names fragments, separated by `;`, each held by exactly one remark an optimised compile of the
 # file with `--remarks` gives, its block's lines joined by spaces, and no other remark given, as the loads a store of
 # their loop keeps there. an unoptimised compile gives none, and either writes the object it writes without them.
+# a `# leaves:` line names fragments, separated by `;`, each held by some line of the ir an optimised compile of the
+# file is left with, its spaces collapsed, as a debug entry an inliner must make.
 # every SPIR-V module a compile writes passes spirv-val. an object declares Linkage, which no
 # consumer takes, so it is held to the universal rules of the version it declares, and a finished
 # module to its target's environment with the facts that environment holds and the file's
@@ -80,7 +82,7 @@ FACT_FLAGS = {
 
 # the keys a file's header may state, each told above
 KEYS = frozenset(('targets', 'flags', 'reformats', 'refuse', 'emits', 'never', 'shows', 'hides', 'once', 'omits', 'converged',
-                  'states', 'bytes', 'lacks', 'remarks'))
+                  'states', 'bytes', 'lacks', 'remarks', 'leaves'))
 
 # the facts each vulkan environment holds, as mink's catalog states them. the host with no
 # environment holds vulkan 1.3's
@@ -380,6 +382,16 @@ def one(cfg, version, path):
                         fails.append(f'{rel} [{where}, {state}] no one remark holds ' + '; '.join(unmet))
                     if len(given) != len(asked):
                         fails.append(f'{rel} [{where}, {state}] gave {len(given)} remarks, not {len(asked)}: ' + '; '.join(given))
+            if 'leaves' in h and state == 'on':
+                left = os.path.join(out, f'{name}.{where}.{state}.ir')
+                q = subprocess.run(base + ['--emit', 'ir', '-o', left], cwd=out, capture_output=True, text=True)
+                if q.returncode != 0:
+                    fails.append(f'{rel} [{where}, {state}] ir exit {q.returncode}: ' + ' '.join(said_of(q.stderr)[:3]))
+                    continue
+                lines = [' '.join(line.split()) for line in open(left, encoding='utf-8')]
+                absent = [f for f in (' '.join(x.split()) for x in h['leaves'].split(';')) if f and not any(f in l for l in lines)]
+                if absent:
+                    fails.append(f'{rel} [{where}, {state}] ir leaves no ' + '; '.join(absent))
             if 'bytes' in h:
                 held = open(obj, 'rb').read()
                 lost = [r.strip() for r in h['bytes'].split(';') if r.strip() and bytes.fromhex(r.strip()) not in held]

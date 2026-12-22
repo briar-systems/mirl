@@ -31,7 +31,7 @@ Equality is **insensitive** to
 - the order and repetition of the target's extensions, compared as a set,
 - the names of values and blocks,
 - value, instruction and block ids, the order in which blocks were made, and the order of a block's predecessors and of a value's uses,
-- debug table ids and order, since a file, location, site or variable is compared by what it holds wherever it is named and the debug types are compared as a set keyed by their keys,
+- debug table ids and order, since a file, location, scope or variable is compared by what it holds wherever it is named and the debug types are compared as a set keyed by their keys,
 - the ids of the declarations calls state their callees keep, since each is compared by what it holds wherever a call names it.
 
 Equality is **sensitive** to
@@ -140,7 +140,7 @@ names
   written bare is never a value and a symbol. a name that is no ident is
   printed as one: each byte that is not a letter, digit or `_` becomes `_`,
   and a name that starts with a digit takes a leading `_`. debug entries
-  print by kind and position: `f` files, `l` locations, `s` sites, `t` debug
+  print by kind and position: `f` files, `l` locations, `s` scopes, `t` debug
   types and `v` variables, as `f0`, `l3`. a structure or union type prints
   by its own name, or `T` and a number when it has none, and a member by its
   own name, or `_` and its position.
@@ -486,8 +486,8 @@ functions
   targets. then come the targets in order, each with its arguments, and a
   target after the first of an operation with a case list leads with its
   case value. results are typed, and a reader refuses a type other than the
-  one the row derives. after the operation come its location, its inlining
-  site and the debug bindings whose storage its result addresses, each left
+  one the row derives. after the operation come its location, its debug
+  scope and the debug bindings whose storage its result addresses, each left
   out when empty. a bracketed pair after the bindings is the piece of each
   variable the storage holds, as a binding record's is, the whole variable
   when left out: `alloca[i64]() holds [v0][64, 64]` is the second word of `v0`.
@@ -546,10 +546,12 @@ debug table
   directory   = "directory" "=" string ";" ;
   entry_of    = "file" ident "=" string ";"
               | "loc" ident "=" ident ":" uint ":" uint ";"
-              | "site" ident "=" string "at" ident [ "in" ident ] ";"
+              | "block" ident "=" "at" ident [ "in" ident ] [ "from" ident ] ";"
+              | "site" ident "=" string [ "at" ident ] [ "in" ident ] ";"
               | "type" ident "=" string string [ "own" ] shape ";"
               | "type" ident "=" string string "outside" ( "structure" | "union" | "tagged" ) "(" type ")" ";"
-              | "var" ident "=" string ":" ident "at" ident [ "parameter" uint ] ";" ;
+              | "var" ident "=" string ":" ident "at" ident [ "parameter" uint ]
+                [ "in" ident ] [ "from" ident ] ";" ;
   shape       = "base" "(" encoding "," uint ")"
               | ( "structure" | "union" ) "(" type ")" members
               | "tagged" "(" type ")" ( "open" | "discriminant" dmember
@@ -567,9 +569,11 @@ debug table
 
   the directory is the one a relative file path resolves against, the
   producer's compilation directory, and a block that states it opens with it.
-  a location is a file, a line and a column. a site is the inlined
-  function's symbol name, the location of the call and the site the call
-  was itself inlined at. a type is its key, its source name ("" when
+  a location is a file, a line and a column. a scope is a
+  block, which is the location it opens at, or a site, which is the
+  inlined function's symbol name and the location of the call when it
+  states one. each is followed by the scope around it, left out for the
+  function's own body, and a block by the block it is the copy of. a type is its key, its source name ("" when
   anonymous) and its shape: a structure or union is the ir type it is laid
   out as and its members, each a source name, a debug type and the field of
   the layout it is laid out as, a tagged union its layout, discriminant
@@ -581,7 +585,8 @@ debug table
   `own` marks a type this module describes for every other, and `outside`
   one another module describes, which is its kind and layout alone. a
   variable is its source name, debug type, declaring
-  location and its position among the parameters when it is one. the
-  directory is printed first where the table states one, then every file,
-  location, site, type and variable, each in order.
+  location, its position among the parameters when it is one, the scope it
+  is declared in, left out for the function's own body, and the variable
+  it is the copy of. the directory is printed first where the table states
+  one, then every file, location, scope, type and variable, each in order.
 ```
