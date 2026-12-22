@@ -170,6 +170,8 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `logic` | `first`, `second`, `third` | `truth` a truth table of three bits | lanewise | propagates |
 | `load.masked` | `address`, `mask`, `passthrough` | `align` an alignment | none | declared |
 | `store.masked` | `address`, `mask`, `value` | `align` an alignment | none | no results |
+| `add.words` | `low`, `high`, `other_low`, `other_high` | none | none | propagates |
+| `sub.words` | `low`, `high`, `other_low`, `other_high` | none | none | propagates |
 
 ### `add`
 
@@ -2530,4 +2532,40 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
   - traps when the address in `address` cannot be accessed
 - secrecy: no results
 - vector: none
+
+### `add.words`
+
+- operands: `low`, `high`, `other_low`, `other_high`
+- immediates: none
+- targets: 0
+- typing:
+  - `low` is an integer
+  - `low` and `high` are the same type
+  - `low` and `other_low` are the same type
+  - `low` and `other_high` are the same type
+- results:
+  - one result of the type of `low`
+  - one result of the type of `low`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `sub.words`
+
+- operands: `low`, `high`, `other_low`, `other_high`
+- immediates: none
+- targets: 0
+- typing:
+  - `low` is an integer
+  - `low` and `high` are the same type
+  - `low` and `other_low` are the same type
+  - `low` and `other_high` are the same type
+- results:
+  - one result of the type of `low`
+  - one result of the type of `low`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
 

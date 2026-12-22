@@ -60,8 +60,8 @@ store's value, are sooner read than the vector. The other way round, a word read
 forwards. A store of another block is not looked for. The pass declares `Time.breaks`, so a function that requires
 constant time keeps its word moves, and a volatile move is of no group.
 
-Rules: the pass over the groups that compute changes how long the code takes, so it declares `Time.guards` and decides in a function that requires
-constant time what the function's proof accepts:
+Rules: the pass over the groups that compute changes how long the code takes, so it declares `Time.guards` and decides
+in a function that requires constant time what the function's proof accepts:
 - every question it asks of the target is asked through the function's requirement, which takes a vector the target
   times relative to its lanes lane by lane, and a group of such a vector is left (`piece_of`).
 - every row serving an operation it forms must besides depend on no value (`packs.asked`, `untimed`).
