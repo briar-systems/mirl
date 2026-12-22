@@ -13,8 +13,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 A shader that gains from a driver fusing a product and a sum must now state `float-contract`, or it may run slower.
 
+### Added
+
+- x86-64: under `f16c`, a conversion between `f16` and `f32` is `vcvtph2ps` or `vcvtps2ph`, for scalars and 2, 4 and 8 lanes, and 16 with AVX-512F, from and to memory where the value is loaded or stored. `x86-64-v3` and up include it. A target states the formats it converts by instruction in `mirl.target.capability.Conversions` (#1478).
+
 ### Changed
 
+- x86-64: a vector cast to narrower integer lanes is packed for every pair of widths, where it was split into scalar code with a warning. `i64` to `i8` lanes below AVX2 stays scalar (#1470).
+- `fneg`, `fabs` and `fcopysign` of an `f16` the target computes in a wider format are integer operations on its bits (#1478).
 - AArch64: a multiply of 32-bit or 64-bit float lanes by a splat is `fmul`, `fmla` or `fmls` by element, with no `dup` where only such multiplies of the block read the splat. A vector `fma` of a negated factor is `fmls`. A splat of a loaded scalar whose address stands in a register is `ld1r` (#1464).
 - Any node of a selection rule may name a form, where only the root could (#1464).
 - SPIR-V: a conversion to `f16` is computed in integers, about 25 to 45 instructions where it was one `OpFConvert` (#1475).
@@ -25,6 +31,7 @@ A shader that gains from a driver fusing a product and a sum must now state `flo
 - SPIR-V: a cooperative matrix load or store of workgroup memory or of a coherent buffer had no memory operands, so a barrier did not order it with the accesses of other invocations. It now carries the ones a plain access does. One that leaves out its stride there is refused, where an invalid module was written (#1476).
 - SPIR-V: a conversion to `f16` rounded in the direction the driver chose, toward zero on some. It rounds to nearest with ties to even on every device (#1475).
 - SPIR-V: code that follows a loop could be taken into it, a barrier or a call holding one included. Invocations that left the loop after different numbers of rounds then met at the barrier before they converged, which gave wrong results on a real driver. A loop left to one block now merges there, and one left to several takes in no block that holds a barrier, a group operation, a derivative or a call. It showed in unoptimized shaders, and optimized ones could have it too (#1483).
+- x86-64: under `avx512_fp16`, a conversion between a scalar `f16` and a 32-bit integer was never selected, so `ffloor` and `fnearest` of an `f16` were refused (#1478).
 - SPIR-V: a bit cast between `i16` and `f16` was refused in a build with `Float16` and without `Int16` (#1475).
 
 ## [0.34.9] - 2026-12-22
