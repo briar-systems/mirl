@@ -545,24 +545,24 @@ debug table
 
   the directory is the one a relative file path resolves against, the
   producer's compilation directory, and a block that states it opens with it.
-  a location is a file, a line and a column. a scope is a
-  block, which is the location it opens at, or a site, which is the
-  inlined function's symbol name and the location of the call when it
-  states one. each is followed by the scope around it, left out for the
-  function's own body, and a block by the block it is the copy of. a type is its key, its source name ("" when
-  anonymous) and its shape: a structure or union is the ir type it is laid
-  out as and its members, each a source name, a debug type and the field of
-  the layout it is laid out as, a tagged union its layout, discriminant
-  and cases, each case's payload the field of the layout that is its union
-  and its member of that union, an enumeration its base type and values, an
-  array its element and count, a pointer the key of its pointee and a
-  function its parameters and results, and a type may name any type of the
-  table, before or after it. `open` is an entry declared and not yet defined.
-  `own` marks a type this module describes for every other, and `outside`
-  one another module describes, which is its kind and layout alone. a
-  variable is its source name, debug type, declaring
-  location, its position among the parameters when it is one, the scope it
-  is declared in, left out for the function's own body, and the variable
-  it is the copy of. the directory is printed first where the table states
-  one, then every file, location, scope, type and variable, each in order.
+  a location is a file, a line and a column. a scope is a block, which is
+  the location it opens at, or a site, which is the inlined function's
+  symbol name and the location of the call when it states one. each is
+  followed by the scope around it, left out for the function's own body, and
+  a block by the block it is the copy of. a type is its key, its source name
+  ("" when anonymous) and its shape: a structure or union is the ir type it
+  is laid out as and its members, each a source name, a debug type and the
+  field of the layout it is laid out as, a tagged union its layout,
+  discriminant and cases, each case's payload the field of the layout that
+  is its union and its member of that union, an enumeration its base type
+  and values, an array its element and count, a pointer the key of its
+  pointee and a function its parameters and results, and a type may name any
+  type of the table, before or after it. `open` is an entry declared and not
+  yet defined. `own` marks a type this module describes for every other, and
+  `outside` one another module describes, which is its kind and layout
+  alone. a variable is its source name, debug type, declaring location, its
+  position among the parameters when it is one, the scope it is declared in,
+  left out for the function's own body, and the variable it is the copy of.
+  the directory is printed first where the table states one, then every
+  file, location, scope, type and variable, each in order.
 ```
