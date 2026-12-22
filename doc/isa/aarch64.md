@@ -19,6 +19,7 @@ A float of either width and a vector live in a v register. With FPCR.DN clear, a
 - A float comparison is `fcmp` and one condition, with `mi`, `ls`, `lt`, `le`, `hi` and `pl` reading the ordered and unordered outcomes as the Arm ARM's table of `fcmp` flags gives them. An equal or unordered and an ordered not equal take two conditions.
 - Constants: `orr` of a bitmask immediate from the zero register, `movz` or `movn` of one sixteen-bit chunk, and `movz` with up to three `movk` for any value, costing 2, 2, 2 and 8. A float constant is built in a general register and moved by `fmov`, and zero is `fmov` from the zero register.
 - A float to integer conversion is `fcvtzs` or `fcvtzu`, which round toward zero, saturate at 32 and 64 bits and give 0 for a NaN, as the IR does. A narrow destination clamps the saturated word against its least and greatest values with `cmp` and `csel`, with no branch, so it keeps constant time. A conversion to a condition is true for a signed value of minus one or less and an unsigned one of one or more.
+- Under BF16 binary32 narrows to bfloat16 by `bfcvt`, and four lanes by `bfcvtn`, which round, keep subnormals and quiet a NaN as `fcvt` does. No instruction widens it, so that stays a shift of the encoding.
 - `fminnum` and `fmaxnum` take the other operand where one is a NaN by two `fcmp` of an operand with itself and two `fcsel`, then `fmin` or `fmax`, since `fminnm` gives the default NaN for a signalling operand. `fcopysign` goes through the general registers.
 
 ## Calls, returns and addresses
