@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.34.6] - 2026-12-21
+
+### Fixed
+
+- A store of an address to that same address, as in `n.self = ?n.self`, could store whatever an unset register held. Selection folded the address into the store and lost count of the store also reading it as its value, so the code computing it was dropped. It gave no diagnostic, and `--verify` reported nothing. This affects every register target (briar-systems/mach#5492).
+- A vector comparison read only by a mask extension that nothing reads was refused at `select` with "no rule matches", as when one lane is read of a comparison wider than the target's vectors. No code is now made for a value that only unread values read (briar-systems/mach#5488).
+
 ## [0.34.5] - 2026-12-20
 
 ### Fixed
