@@ -129,16 +129,16 @@ each is taken once outside the trip or is the legalisation's own cut. a conversi
 through a wider integer (`route`): an extension of an extension of one kind is that extension, and a float conversion
 of a value-keeping extension gives what the conversion gives. a truncation no unit computes at its run goes through
 half its width at a time (`narrow`), but not over registers of two lanes, where the steps take each lane more work
-than the scalar store that narrows it for nothing. an extension wider than twice whose run no unit packs whole is formed in stages,
-each doubling the width by the low and high halves of every piece (`mirl.target.vector.staged_for`), so a vector of
-bytes widens to quadwords with no lane leaving a register. a comparison is formed with its mask sign extended to
-integer lanes as wide as those compared, the language's mask of all ones and zeros, as the latch states it: the
-canonical form puts a compare's constant on its right (`mirl.opt.algebraic`) and runs again over the legal ir, so a
-comparison exchanged to a form a unit computes would be exchanged back, and every target states the converse of each
-comparison it computes instead. an unsigned comparison no unit states is formed as the signed one of its operands with
-their sign bits flipped by an exclusive or (`compared`), which orders them the same way. the target must carry out an
-access below its type's alignment, since a vector access states only what its element's alignment and its stream
-prove: a level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base whose
+than the scalar store that narrows it for nothing. an extension wider than twice whose run no unit packs whole is
+formed in stages, each doubling the width by the low and high halves of every piece (`mirl.target.vector.staged_for`),
+so a vector of bytes widens to quadwords with no lane leaving a register. a comparison is formed with its mask sign
+extended to integer lanes as wide as those compared, the language's mask of all ones and zeros, as the latch states
+it: the canonical form puts a compare's constant on its right (`mirl.opt.algebraic`) and runs again over the legal ir,
+so a comparison exchanged to a form a unit computes would be exchanged back, and every target states the converse of
+each comparison it computes instead. an unsigned comparison no unit states is formed as the signed one of its operands
+with their sign bits flipped by an exclusive or (`compared`), which orders them the same way. the target must carry
+out an access below its type's alignment, since a vector access states only what its element's alignment and its
+stream prove: a level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base whose
 alignment is known (`mirl.pass.analysis.memory.aligned`), indexed by the stepping parameter and a constant from a
 constant start, states the alignment its first vector's address holds, at most the vector's size. the overlapping tail
 vector ends at the bound and states its element's. that count is the widest level of a chain: after it come the
