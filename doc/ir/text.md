@@ -512,7 +512,8 @@ functions
   the storage it reaches, `public` or `secret`, and `reads`
   and `writes` where it declares it touches memory beyond its memory
   operands, and `under` with the selection it states, in the set's own
-  spelling, where it states one. a class is masc's handle of a class of the
+  spelling, where it states one. an `imm` states the bits and not the value,
+  which is the constant its operand binds. a class is masc's handle of a class of the
   set's register file. the item's operands are the values the block binds:
   `val d: i64 = asm["addi {d}, {a}, {k}" {d: out reg(0) i64, a: in reg(0) i64, k: in imm(12, signed) i64}](x, 7::i64);`
   and `val d: i64 = asm["andn {d}, {a}, {b}" {d: out reg(0) i64, a: in reg(0) i64, b: in reg(0) i64} under "rv64i_zbb"](x, y);`.
