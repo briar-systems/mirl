@@ -328,6 +328,8 @@ A target declares the conventions its calls are made under in `convention`: its 
 | `indirect` | what carries the address of a result passed by reference, and where a callee hands it back |
 | `variadic` | where a caller places unnamed arguments, the count it sets, and the convention's va_list, whose size and alignment a front end hands one on by |
 | `half` | whether a 16-bit float travels as a float or as an integer |
+| `defined` | how the row passes what its specification states nothing for: a vector of 1, 2 or 4 bytes, a vector of another unstated size, an integer wider than any it states, and a 16-bit float |
+| `narrow` | how an integer narrower than 32 bits fills its register or slot: extended as the signature declares, by the caller where the signature states it, or not at all |
 | `pairs` | whether a two-word value the classifier pairs starts at an even register or at any |
 | `packing` | whether stack arguments take word slots or pack at their own size and alignment |
 | `tail` | the rule that says whether a call of an assignment may be a tail call |
@@ -376,7 +378,7 @@ A vector by value in two or more pieces of one size, a power of two of at most 8
 
 The abi legalisation builds a result returned by reference in place wherever nothing can tell. In the callee, a stack slot every return hands back whole, read just before the return with nothing touching memory in between, and whose address is only ever a load's or a store's, is the memory the carrier addresses, so no return copies into it, and a variable bound to it is bound to that memory. In the caller, a result whose one use stores it whole, right after the call, to memory aligned as the copy is, is passed that destination as its address when the destination is in a stack slot of the function's whose address goes nowhere but its own loads and stores, so the callee cannot reach it through an argument, a global or a pointer it holds. Otherwise the call keeps its own slot and the copy, since the callee may read the destination while it writes the result. A large `err[Fail]` a sink call returns is built straight into the variable it is stored to.
 
-The integers are signless, so a convention that extends a narrow integer by the source type's signedness leaves the piece **declared**, and `classify` fills it from the extension the signature states for that parameter or result: sign or zero extended. A declared piece whose parameter or result states none is refused, naming it, and is never guessed.
+The integers are signless, so a convention that extends a narrow integer by the source type's signedness leaves the piece **declared**, and `classify` fills it from the extension the signature states for that parameter or result: sign or zero extended. A declared piece whose parameter or result states none is refused, naming it, and is never guessed. A row that only offers the extension, as System V x86-64 does (`narrow`), has the caller make the one an argument's signature states and none where it states none, and nothing that receives the argument relies on it.
 
 The call's **statement** says how its language passes aggregates (by the platform's C rules, or each by reference to a copy the caller makes) and how many of its arguments are named. Both have an unstated zero case, which is refused.
 
