@@ -37,6 +37,11 @@ which runs the exiting trip and leaves the loop as the scalar loop would. so the
 bytes a global holds whole for every trip the count gives (`memory.spans`), the stride one and the origin a constant
 offset from it, since a load past the exit the program never made may otherwise fault.
 
+A variable the loop binds has no one value while a vector of trips runs, and its records stand in the scalar loop.
+so the code that enters the vectors, the copy or the fill binds each such variable `unavailable`, the scalar loop's
+own records bind it again where that loop runs, and code that passes the scalar loop by binds what the header's
+records would have at its last test (`mirl.opt.vectorise.bound`).
+
 The proofs below hold with an origin: the trips are the stepping parameter's alone; the stream's element at trip
 `t` is at `origin + t * size`, the address the latch's access at that trip reads, so every vector access covers
 exactly the addresses of its trips' accesses, at the alignment each of them stated; and two streams of one size lie
