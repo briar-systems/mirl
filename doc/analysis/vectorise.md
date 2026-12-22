@@ -128,7 +128,8 @@ accumulator's reduction and every stream's vector held in pieces are asked the s
 each is taken once outside the trip or is the legalisation's own cut. a conversion no unit computes at its run goes
 through a wider integer (`route`): an extension of an extension of one kind is that extension, and a float conversion
 of a value-keeping extension gives what the conversion gives. a truncation no unit computes at its run goes through
-half its width at a time (`narrow`). an extension wider than twice whose run no unit packs whole is formed in stages,
+half its width at a time (`narrow`), but not over registers of two lanes, where the steps take each lane more work
+than the scalar store that narrows it for nothing. an extension wider than twice whose run no unit packs whole is formed in stages,
 each doubling the width by the low and high halves of every piece (`mirl.target.vector.staged_for`), so a vector of
 bytes widens to quadwords with no lane leaving a register. a comparison is formed with its mask sign extended to
 integer lanes as wide as those compared, the language's mask of all ones and zeros, as the latch states it: the
