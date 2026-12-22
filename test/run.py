@@ -13,6 +13,9 @@
 # the same on every host.
 # --no-spirv-val leaves the SPIR-V modules unvalidated and unlisted, for a host whose modules are held to the
 # digests of one that validates them.
+# a file's header is the unbroken run of `# key: value` lines under its target statement, each a key below stated
+# once. a key the run does not know, a key stated twice or without a value, and a known key anywhere after the header
+# all fail the run before anything compiles.
 # a `# targets:` line in a file's header names the targets it compiles for instead of its
 # own, as `-t` spells them, `own` naming its own, as a case the walk of constant-time code
 # must accept on each architecture that runs it at emission.
@@ -74,6 +77,10 @@ FACT_FLAGS = {
     'scalarBlockLayout': '--scalar-block-layout',
     'maintenance8': '--allow-offset-texture-operand',
 }
+
+# the keys a file's header may state, each told above
+KEYS = frozenset(('targets', 'flags', 'reformats', 'refuse', 'emits', 'never', 'shows', 'hides', 'once', 'omits', 'converged',
+                  'states', 'bytes', 'lacks', 'remarks'))
 
 # the facts each vulkan environment holds, as mink's catalog states them. the host with no
 # environment holds vulkan 1.3's
@@ -171,19 +178,28 @@ def spirv_target(path, t):
 
 def targets_of(path):
     # the targets a file compiles for, None naming its own
-    return [None if t == 'own' else t for t in header(path).get('targets', '').replace(',', ' ').split()] or [None]
+    return [None if t == 'own' else t for t in header(path)[0].get('targets', '').replace(',', ' ').split()] or [None]
 
 
 def header(path):
-    # the leading `# key: value` comment lines after a file's target statement
-    out = {}
+    # the values of a file's header by key, and a line for each comment that states a key wrongly
+    out, wrong, inside = {}, [], True
     lines = open(path, encoding='utf-8').read().splitlines()
-    for line in lines[1:]:
-        m = re.match(r'#\s*([a-z]+):\s*(.*\S)\s*$', line)
-        if not m:
-            break
-        out[m.group(1)] = m.group(2)
-    return out
+    for n, line in enumerate(lines[1:], 2):
+        m = re.match(r'#\s*([a-z]+):(.*)$', line)
+        key, value = (m.group(1), m.group(2).strip()) if m else (None, '')
+        inside = inside and value != ''
+        at = f'{os.path.relpath(path, HERE)}:{n}'
+        if not inside:
+            if key in KEYS:
+                wrong.append(f'{at} `# {key}:` states nothing here: a key takes a value, in the header')
+        elif key not in KEYS:
+            wrong.append(f'{at} `# {key}:` is no header key')
+        elif key in out:
+            wrong.append(f'{at} `# {key}:` is stated twice')
+        else:
+            out[key] = value
+    return out, wrong
 
 
 def said_of(stderr):
@@ -295,7 +311,7 @@ def one(cfg, version, path):
     text = os.path.join(out, name + '.mirl')
     with open(text, 'w', encoding='utf-8', newline='\n') as f:
         f.write(f'mirl "{version}";\n' + open(path, encoding='utf-8').read())
-    h = header(path)
+    h = header(path)[0]
     targets = targets_of(path)
     fails, done = [], 0
     if 'reformats' in h:
@@ -437,8 +453,13 @@ def main():
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
     files = [p for p in corpus() if not cfg.filter or any(f in p for f in cfg.filter)]
+    misheaded = [line for p in files for line in header(p)[1]]
+    if misheaded:
+        for line in misheaded:
+            print('FAIL ' + line)
+        sys.exit(f'{len(misheaded)} failed')
     cfg.spirv_val, cfg.spirv_dis = shutil.which('spirv-val'), shutil.which('spirv-dis')
-    spirv = [p for p in files if 'refuse' not in header(p) and any(spirv_target(p, t) for t in targets_of(p))]
+    spirv = [p for p in files if 'refuse' not in header(p)[0] and any(spirv_target(p, t) for t in targets_of(p))]
     if spirv and not (cfg.spirv_val and cfg.spirv_dis) and not cfg.no_spirv_val:
         sys.exit(f'spirv-val or spirv-dis is not installed: {len(spirv)} files write SPIR-V, which spirv-tools validates and lists')
     fails, done = [], 0
