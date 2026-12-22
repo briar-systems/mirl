@@ -1,0 +1,378 @@
+# the accesses a pass holds as it walks, indexed by the base and offset of the place of each, so an access asks only
+# those it may alias
+#
+# a set holds places, each with what the pass keeps about it. `same` answers the accesses of one base, which alone may
+# be exactly a place or lie in it (`memory.alias`'s must, `memory.lies_in`), and `near` those any base may alias a
+# place through. both answer every access the memory analysis does not prove apart, and may answer more, so the pass
+# asks the analysis of each one it is given.
+#
+# the accesses of one base stand in chains. one at a constant offset (`memory.at_offset`) of at most `GRAIN` bytes is
+# chained by the run of `GRAIN` offsets its first byte lies in, so a question at a constant offset reads the runs a
+# byte of it can share and no others. every other one is in the base's loose chain, which every question of the base
+# reads.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.map;
+use std.collections.sort;
+use std.collections.vector;
+
+use mirl.base.fail.keep;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Class;
+use mirl.pass.analysis.memory.Place;
+
+# the bytes a chain of offsets spans, and the widest access chained by its offset
+val GRAIN: u64 = 64;
+
+# no entry, and no bucket position
+val NONE: u32 = 0xffffffff;
+
+# one held access
+# ---
+# place:  where it accesses
+# item:   what the pass keeps of it
+# live:   it is held
+# bucket: its base's bucket
+# at:     its position among the bucket's entries
+# chain:  the key of the offset chain it is in, meaning nothing where `loose`
+# loose:  it is in the bucket's loose chain
+# prev:   the entry before it in its chain, NONE for the first
+# next:   the entry after it, NONE for the last
+pub rec Entry[T] {
+    place:  Place;
+    item:   T;
+    live:   bool;
+    bucket: u32;
+    at:     u32;
+    chain:  u64;
+    loose:  bool;
+    prev:   u32;
+    next:   u32;
+}
+
+# the held accesses of one base
+# ---
+# kind:    what the base is
+# entries: the entries, in no order
+# loose:   the first entry of the loose chain
+# at:      its position among the buckets of its kind that hold an entry, NONE while it holds none
+rec Bucket {
+    kind:    u32;
+    entries: vector.Vector[u32];
+    loose:   u32;
+    at:      u32;
+}
+
+# the held accesses. an entry's id is never taken again before `clear`, so ids order the entries as they were added
+# ---
+# entries: every entry added since the last `clear`, the dead among them
+# buckets: a bucket per base ever held
+# based:   a base's bucket by its key
+# chains:  the first entry of an offset chain by its key
+# used:    by kind, the buckets that hold an entry
+pub rec Set[T] {
+    entries: vector.Vector[Entry[T]];
+    buckets: vector.Vector[Bucket];
+    based:   map.Map[u64, u32];
+    chains:  map.Map[u64, u32];
+    used:    [memory.CLASSES]vector.Vector[u32];
+}
+
+# an empty set
+pub fun init[T](a: *allocator.Allocator) Set[T] {
+    var s: Set[T] = Set[T]{
+        entries: vector.init[Entry[T]](a),
+        buckets: vector.init[Bucket](a),
+        based:   map.init[u64, u32](a),
+        chains:  map.init[u64, u32](a),
+    };
+    var k: u32 = 0;
+    for (k < memory.CLASSES) {
+        s.used[k] = vector.init[u32](a);
+        k         = k + 1;
+    }
+    ret s;
+}
+
+# give back a set's storage
+pub fun dnit[T](s: *Set[T]) err[allocator.Error] {
+    var err_failed: err[allocator.Error] = vector.dnit[Entry[T]](?s.entries);
+    var b:          usize                = 0;
+    for (b < s.buckets.len) {
+        keep(?err_failed, vector.dnit[u32](?s.buckets.data[b].entries));
+        b = b + 1;
+    }
+    keep(?err_failed, vector.dnit[Bucket](?s.buckets));
+    keep(?err_failed, map.dnit[u64, u32](?s.based));
+    keep(?err_failed, map.dnit[u64, u32](?s.chains));
+    var k: u32 = 0;
+    for (k < memory.CLASSES) {
+        keep(?err_failed, vector.dnit[u32](?s.used[k]));
+        k = k + 1;
+    }
+    ret err_failed;
+}
+
+# hold nothing, in time proportional to what was held
+pub fun clear[T](s: *Set[T]) {
+    var i: usize = 0;
+    for (i < s.entries.len) {
+        if (s.entries.data[i].live) { remove[T](s, i::u32); }
+        i = i + 1;
+    }
+    vector.truncate[Entry[T]](?s.entries, 0);
+}
+
+# whether entry `id` is held
+pub fun live[T](s: *Set[T], id: u32) bool {
+    ret s.entries.data[id].live;
+}
+
+# entry `id`, until the next `add` or `clear`
+pub fun entry[T](s: *Set[T], id: u32) *Entry[T] {
+    ret ?s.entries.data[id];
+}
+
+# whether a place is chained by its offset
+fun chained(place: Place) bool {
+    ret memory.at_offset(place) && place.size <= GRAIN;
+}
+
+# an offset as an unsigned number that orders as the offset does
+fun biased(offset: i64) u64 {
+    ret offset:~u64 ^ (1::u64 << 63);
+}
+
+# the key of bucket `b`'s chain of the run `run`. two chains may share a key, which only answers more
+fun chain_of(b: u32, run: u64) u64 {
+    ret (b::u64 << 40) ^ run;
+}
+
+# the bucket of a place's base, made where it is new
+fun bucket_of[T](s: *Set[T], place: Place) res[u32, allocator.Error] {
+    val class: Class     = memory.class_of(place);
+    var key:   u64       = class.key;
+    val got:   opt[*u32] = map.get[u64, u32](?s.based, ?key);
+    if (sel got.some) { ret res[u32, allocator.Error].ok{@got.some}; }
+    val made:       u32                         = s.buckets.len::u32;
+    val res_pushed: res[usize, allocator.Error] = vector.push[Bucket](?s.buckets, Bucket{kind: class.kind, entries: vector.init[u32](s.entries.a), loose: NONE, at: NONE});
+    if (sel res_pushed.err) { ret res[u32, allocator.Error].err{res_pushed.err}; }
+    val res_set: res[bool, allocator.Error] = map.insert[u64, u32](?s.based, key, made);
+    if (sel res_set.err) { ret res[u32, allocator.Error].err{res_set.err}; }
+    ret res[u32, allocator.Error].ok{made};
+}
+
+# hold an access, answering its entry
+# ---
+# s:     the set
+# place: where it accesses
+# item:  what the pass keeps of it
+# ret:   the entry, or the allocator's refusal, after which the set is good only for `dnit`
+pub fun add[T](s: *Set[T], place: Place, item: T) res[u32, allocator.Error] {
+    val res_bucket: res[u32, allocator.Error] = bucket_of[T](s, place);
+    if (sel res_bucket.err) { ret res[u32, allocator.Error].err{res_bucket.err}; }
+    val b: u32 = res_bucket.ok;
+
+    val id:        u32                         = s.entries.len::u32;
+    var blank:     Entry[T];
+    val res_grown: res[usize, allocator.Error] = vector.push[Entry[T]](?s.entries, blank);
+    if (sel res_grown.err) { ret res[u32, allocator.Error].err{res_grown.err}; }
+
+    val own: *Bucket   = ?s.buckets.data[b];
+    val e:   *Entry[T] = ?s.entries.data[id];
+    e.place  = place;
+    e.item   = item;
+    e.live   = true;
+    e.bucket = b;
+    e.at     = own.entries.len::u32;
+    e.loose  = !chained(place);
+    e.chain  = 0;
+    e.prev   = NONE;
+    e.next   = NONE;
+    val res_listed: res[usize, allocator.Error] = vector.push[u32](?own.entries, id);
+    if (sel res_listed.err) { ret res[u32, allocator.Error].err{res_listed.err}; }
+    if (own.at == NONE) {
+        own.at = s.used[own.kind].len::u32;
+        val res_used: res[usize, allocator.Error] = vector.push[u32](?s.used[own.kind], b);
+        if (sel res_used.err) { ret res[u32, allocator.Error].err{res_used.err}; }
+    }
+
+    # at the head of its chain
+    if (e.loose) {
+        e.next    = own.loose;
+        own.loose = id;
+    }
+    or {
+        e.chain = chain_of(b, biased(place.offset.constant) / GRAIN);
+        var key:  u64       = e.chain;
+        val head: opt[*u32] = map.get[u64, u32](?s.chains, ?key);
+        if (sel head.some) { e.next = @head.some; }
+        val res_set: res[bool, allocator.Error] = map.insert[u64, u32](?s.chains, key, id);
+        if (sel res_set.err) { ret res[u32, allocator.Error].err{res_set.err}; }
+    }
+    if (e.next != NONE) { s.entries.data[e.next].prev = id; }
+    ret res[u32, allocator.Error].ok{id};
+}
+
+# hold entry `id` no longer
+pub fun remove[T](s: *Set[T], id: u32) {
+    val e:   *Entry[T] = ?s.entries.data[id];
+    val own: *Bucket   = ?s.buckets.data[e.bucket];
+
+    # out of its chain
+    if (e.next != NONE) { s.entries.data[e.next].prev = e.prev; }
+    if (e.prev != NONE) { s.entries.data[e.prev].next = e.next; }
+    or (e.loose)        { own.loose = e.next; }
+    or {
+        var key: u64 = e.chain;
+        if (e.next == NONE) { map.remove[u64, u32](?s.chains, ?key); }
+        or {
+            val head: opt[*u32] = map.get[u64, u32](?s.chains, ?key);
+            if (sel head.some) { @head.some = e.next; }
+        }
+    }
+
+    # out of its bucket, and the bucket out of its kind when it was the last
+    val last: u32 = own.entries.data[own.entries.len - 1];
+    own.entries.data[e.at::usize] = last;
+    s.entries.data[last].at       = e.at;
+    vector.truncate[u32](?own.entries, own.entries.len - 1);
+    if (own.entries.len == 0) {
+        val used:  *vector.Vector[u32] = ?s.used[own.kind];
+        val moved: u32                 = used.data[used.len - 1];
+        used.data[own.at::usize] = moved;
+        s.buckets.data[moved].at = own.at;
+        own.at                   = NONE;
+        vector.truncate[u32](used, used.len - 1);
+    }
+
+    e.live = false;
+}
+
+# the entries of one chain that are of bucket `b`, appended to `out`
+fun chain[T](s: *Set[T], head: u32, b: u32, out: *vector.Vector[u32]) err[allocator.Error] {
+    var id: u32 = head;
+    for (id != NONE) {
+        if (s.entries.data[id].bucket == b) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[u32](out, id);
+            if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+        }
+        id = s.entries.data[id].next;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# every entry of a bucket, appended to `out`
+fun whole[T](s: *Set[T], b: u32, out: *vector.Vector[u32]) err[allocator.Error] {
+    val own: *Bucket = ?s.buckets.data[b];
+    var i:   usize   = 0;
+    for (i < own.entries.len) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[u32](out, own.entries.data[i]);
+        if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+        i = i + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the entries of a place's own base that may share a byte with it, appended to `out`
+fun own_base[T](s: *Set[T], b: u32, place: Place, out: *vector.Vector[u32]) err[allocator.Error] {
+    val own: *Bucket = ?s.buckets.data[b];
+    if (own.entries.len == 0)                                        { ret err[allocator.Error].ok{}; }
+    if (own.kind == memory.UNKNOWN_BASE || !memory.at_offset(place)) { ret whole[T](s, b, out); }
+
+    # the runs an entry sharing a byte with the place, or touching it, may start in
+    val first: u64 = biased(place.offset.constant) - (GRAIN - 1);
+    val last:  u64 = biased(place.offset.constant) + place.size;
+    var run:   u64 = first / GRAIN;
+    if (last / GRAIN - run >= own.entries.len::u64) { ret whole[T](s, b, out); }
+    val err_loose: err[allocator.Error] = chain[T](s, own.loose, b, out);
+    if (sel err_loose.err) { ret err_loose; }
+    for (run <= last / GRAIN) {
+        var key:  u64       = chain_of(b, run);
+        val head: opt[*u32] = map.get[u64, u32](?s.chains, ?key);
+        if (sel head.some) {
+            val err_run: err[allocator.Error] = chain[T](s, @head.some, b, out);
+            if (sel err_run.err) { ret err_run; }
+        }
+        run = run + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the entries of the place's own base that may share a byte with it, into `out`, emptied first, in the order they
+# were added
+pub fun same[T](s: *Set[T], place: Place, out: *vector.Vector[u32]) err[allocator.Error] {
+    vector.truncate[u32](out, 0);
+    var key: u64       = memory.class_of(place).key;
+    val got: opt[*u32] = map.get[u64, u32](?s.based, ?key);
+    if (sel got.none) { ret err[allocator.Error].ok{}; }
+    val err_own: err[allocator.Error] = own_base[T](s, @got.some, place, out);
+    if (sel err_own.err) { ret err_own; }
+    sort.sort[u32](out.data, out.len);
+    ret err[allocator.Error].ok{};
+}
+
+# the entries that may alias a place, into `out`, emptied first: those of its own base that may share a byte with
+# it, and every entry of each other base it may alias
+pub fun near[T](s: *Set[T], place: Place, out: *vector.Vector[u32]) err[allocator.Error] {
+    val err_same: err[allocator.Error] = same[T](s, place, out);
+    if (sel err_same.err) { ret err_same; }
+    val class: Class     = memory.class_of(place);
+    var key:   u64       = class.key;
+    val got:   opt[*u32] = map.get[u64, u32](?s.based, ?key);
+    var own:   u32       = NONE;
+    if (sel got.some) { own = @got.some; }
+    var k: u32 = 0;
+    for (k < memory.CLASSES) {
+        var i: usize = 0;
+        for (memory.classes_alias(class.kind, k) && i < s.used[k].len) {
+            val b: u32 = s.used[k].data[i];
+            if (b != own) {
+                val err_whole: err[allocator.Error] = whole[T](s, b, out);
+                if (sel err_whole.err) { ret err_whole; }
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the entries of every base but a private slot, which an access through no address may reach, into `out`, emptied
+# first
+pub fun shared[T](s: *Set[T], out: *vector.Vector[u32]) err[allocator.Error] {
+    vector.truncate[u32](out, 0);
+    var k: u32 = 0;
+    for (k < memory.CLASSES) {
+        var i: usize = 0;
+        for (k != memory.PRIVATE_SLOT && i < s.used[k].len) {
+            val err_whole: err[allocator.Error] = whole[T](s, s.used[k].data[i], out);
+            if (sel err_whole.err) { ret err_whole; }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# every entry, into `out`, emptied first
+pub fun all[T](s: *Set[T], out: *vector.Vector[u32]) err[allocator.Error] {
+    vector.truncate[u32](out, 0);
+    var i: usize = 0;
+    for (i < s.entries.len) {
+        if (s.entries.data[i].live) {
+            val res_pushed: res[usize, allocator.Error] = vector.push[u32](out, i::u32);
+            if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+        }
+        i = i + 1;
+    }
+    ret err[allocator.Error].ok{};
+}

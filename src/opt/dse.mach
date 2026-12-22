@@ -29,7 +29,7 @@
 # bytes comes first, or its block ends in anything but a return while the store is listed, since a later block may
 # read it. a write that is no plain store or fill, as a call, ends nothing.
 #
-# it costs, per block, its instructions times the stores still listed, and across blocks one walk of the body to
+# it costs, per block, its instructions times the listed stores each may alias (`mirl.opt.held`), and across blocks one walk of the body to
 # gather what each block gens and kills, one solve of the problem, and one walk back of each block. it reads the memory analysis (and through it
 # ranges, loops, slots and inductions). it removes stores, which changes when a function's memory traffic happens,
 # so it breaks constant time and every function that requires it is skipped.
@@ -60,6 +60,7 @@ use mirl.ir.instruction.InstructionData;
 use mirl.ir.module;
 use mirl.ir.opcode.table;
 use mirl.ir.value.Def;
+use mirl.opt.held;
 use mirl.pass.analysis;
 use mirl.pass.analysis.memory;
 use mirl.pass.analysis.memory.Alias;
@@ -83,38 +84,45 @@ pub val DSE: Pass = Pass{name: "dse", kind: Kind.optimise{}, scope: Scope.functi
 # the most bytes of a listed write whose overwriting is tracked byte by byte
 val TRACKED: u64 = 64;
 
-# a store or fill nothing has read since
+# a store or fill nothing has read since, held at where it wrote
 # ---
 # store:   the store or fill
-# place:   where it wrote
 # covered: the bytes of it later writes have written again, one bit each from its first, where it is no wider than
 #          `TRACKED`
 rec Pending {
     store:   Instruction;
-    place:   Place;
     covered: u64;
 }
 
-fun take_off(list: *vector.Vector[Pending], k: usize) {
-    list.data[k] = list.data[list.len - 1];
-    vector.truncate[Pending](list, list.len - 1);
-}
-
-# take each listed store a read of effect `e` may reach off the list
-fun read_by(list: *vector.Vector[Pending], e: *Effect) {
-    if (!e.reads && !e.ordered) { ret; }
-    var k: usize = 0;
-    for (k < list.len) {
-        var reached: bool  = e.ordered || (e.anywhere && !list.data[k].place.private);
-        var j:       usize = 0;
-        for (j < e.places.len && !reached) {
-            val al: Alias = memory.alias(e.places.data[j], list.data[k].place);
-            if (!(sel al.no)) { reached = true; }
-            j = j + 1;
-        }
-        if (reached) { take_off(list, k); }
-        or           { k = k + 1; }
+# take each listed store a read of effect `e` may reach off the list, `ids` the scratch the questions fill
+fun read_by(list: *held.Set[Pending], e: *Effect, ids: *vector.Vector[u32]) err[allocator.Error] {
+    if (!e.reads && !e.ordered) { ret err[allocator.Error].ok{}; }
+    if (e.ordered) {
+        held.clear[Pending](list);
+        ret err[allocator.Error].ok{};
     }
+    if (e.anywhere) {
+        val err_shared: err[allocator.Error] = held.shared[Pending](list, ids);
+        if (sel err_shared.err) { ret err_shared; }
+        var k: usize = 0;
+        for (k < ids.len) {
+            held.remove[Pending](list, ids.data[k]);
+            k = k + 1;
+        }
+    }
+    var j: usize = 0;
+    for (j < e.places.len) {
+        val err_near: err[allocator.Error] = held.near[Pending](list, e.places.data[j], ids);
+        if (sel err_near.err) { ret err_near; }
+        var k: usize = 0;
+        for (k < ids.len) {
+            val al: Alias = memory.alias(e.places.data[j], held.entry[Pending](list, ids.data[k]).place);
+            if (!(sel al.no)) { held.remove[Pending](list, ids.data[k]); }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    ret err[allocator.Error].ok{};
 }
 
 # the bits of the bytes from `from` to `from + n` of a write, clipped to `TRACKED`
@@ -123,39 +131,43 @@ fun bytes_mask(from: u64, n: u64) u64 {
     ret ((1::u64 << n) - 1) << from;
 }
 
-# whether a later write of `place` leaves listed write `p` with no byte left to be read, marking the bytes it writes
-fun covers(p: *Pending, place: Place) bool {
-    val al: Alias = memory.alias(p.place, place);
+# whether a later write of `place` leaves the listed write `p`, of `over`, with no byte left to be read, marking the
+# bytes it writes
+fun covers(p: *Pending, over: Place, place: Place) bool {
+    val al: Alias = memory.alias(over, place);
     if (sel al.must) { ret true; }
-    val opt_whole: opt[u64] = memory.lies_in(place, p.place);
-    if (sel opt_whole.some)                       { ret true; }
-    if (!p.place.sized || p.place.size > TRACKED) { ret false; }
-    val opt_at: opt[u64] = memory.lies_in(p.place, place);
+    val opt_whole: opt[u64] = memory.lies_in(place, over);
+    if (sel opt_whole.some)                 { ret true; }
+    if (!over.sized || over.size > TRACKED) { ret false; }
+    val opt_at: opt[u64] = memory.lies_in(over, place);
     if (sel opt_at.none) { ret false; }
     p.covered = p.covered | bytes_mask(opt_at.some, place.size);
-    ret p.covered == bytes_mask(0, p.place.size);
+    ret p.covered == bytes_mask(0, over.size);
 }
 
 # remove the listed writes a write of `place` leaves with no byte left to be read, answering whether one went
-fun overwritten(c: *Context, mem: *Memory, list: *vector.Vector[Pending], place: Place) res[bool, refusal.Error] {
+fun overwritten(c: *Context, mem: *Memory, list: *held.Set[Pending], place: Place, ids: *vector.Vector[u32]) res[bool, refusal.Error] {
+    val err_same: err[allocator.Error] = held.same[Pending](list, place, ids);
+    if (sel err_same.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_same.err}}; }
     var gone: bool  = false;
     var k:    usize = 0;
-    for (k < list.len) {
-        if (covers(?list.data[k], place)) {
-            val err_erased: err[refusal.Error] = edit(body.erase(c.m, mem.f, list.data[k].store));
+    for (k < ids.len) {
+        val e: *held.Entry[Pending] = held.entry[Pending](list, ids.data[k]);
+        if (covers(?e.item, e.place, place)) {
+            val err_erased: err[refusal.Error] = edit(body.erase(c.m, mem.f, e.item.store));
             if (sel err_erased.err) { ret res[bool, refusal.Error].err{err_erased.err}; }
             did(c, mem.f, 1);
-            take_off(list, k);
+            held.remove[Pending](list, ids.data[k]);
             gone = true;
         }
-        or { k = k + 1; }
+        k = k + 1;
     }
     ret res[bool, refusal.Error].ok{gone};
 }
 
 # remove the dead stores of one block, answering whether one went
-fun block(c: *Context, mem: *Memory, b: *Body, list: *vector.Vector[Pending], first: Instruction) res[bool, refusal.Error] {
-    vector.truncate[Pending](list, 0);
+fun block(c: *Context, mem: *Memory, b: *Body, list: *held.Set[Pending], ids: *vector.Vector[u32], first: Instruction) res[bool, refusal.Error] {
+    held.clear[Pending](list);
     var changed: bool        = false;
     var i:       Instruction = first;
     for (i != NO_INSTRUCTION) {
@@ -163,37 +175,47 @@ fun block(c: *Context, mem: *Memory, b: *Body, list: *vector.Vector[Pending], fi
         val d:          *InstructionData           = ?b.instructions.data[i];
         val res_effect: res[Effect, refusal.Error] = memory.effect_of(mem, i);
         if (sel res_effect.err) { ret res[bool, refusal.Error].err{res_effect.err}; }
-        var e: Effect = res_effect.ok;
-        read_by(list, ?e);
+        var e:        Effect               = res_effect.ok;
+        val err_read: err[allocator.Error] = read_by(list, ?e, ids);
+        if (sel err_read.err) {
+            memory.dnit(?e);
+            ret res[bool, refusal.Error].err{refusal.Error.alloc{err_read.err}};
+        }
         val plain: bool = !d.metadata.flags.volatile && !d.metadata.flags.kept && !e.ordered;
         val write: bool = d.opcode == table.STORE || d.opcode == table.MEM_FILL;
         if (write && e.places.len == 1 && e.places.data[0].sized && plain) {
-            val res_gone: res[bool, refusal.Error] = overwritten(c, mem, list, e.places.data[0]);
+            val res_gone: res[bool, refusal.Error] = overwritten(c, mem, list, e.places.data[0], ids);
             if (sel res_gone.err) {
                 memory.dnit(?e);
                 ret res_gone;
             }
             if (res_gone.ok) { changed = true; }
-            val res_pushed: res[usize, allocator.Error] = vector.push[Pending](list, Pending{store: i, place: e.places.data[0], covered: 0});
+            val res_pushed: res[u32, allocator.Error] = held.add[Pending](list, e.places.data[0], Pending{store: i, covered: 0});
             if (sel res_pushed.err) {
                 memory.dnit(?e);
                 ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}};
             }
         }
         if (d.opcode == table.RET) {
+            val err_all: err[allocator.Error] = held.all[Pending](list, ids);
+            if (sel err_all.err) {
+                memory.dnit(?e);
+                ret res[bool, refusal.Error].err{refusal.Error.alloc{err_all.err}};
+            }
             var k: usize = 0;
-            for (k < list.len) {
-                if (list.data[k].place.private && sel list.data[k].place.base.slot) {
-                    val err_erased: err[refusal.Error] = edit(body.erase(c.m, mem.f, list.data[k].store));
+            for (k < ids.len) {
+                val kept: *held.Entry[Pending] = held.entry[Pending](list, ids.data[k]);
+                if (kept.place.private && sel kept.place.base.slot) {
+                    val err_erased: err[refusal.Error] = edit(body.erase(c.m, mem.f, kept.item.store));
                     if (sel err_erased.err) {
                         memory.dnit(?e);
                         ret res[bool, refusal.Error].err{err_erased.err};
                     }
                     did(c, mem.f, 1);
-                    take_off(list, k);
+                    held.remove[Pending](list, ids.data[k]);
                     changed = true;
                 }
-                or { k = k + 1; }
+                k = k + 1;
             }
         }
         memory.dnit(?e);
@@ -434,13 +456,17 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     val res_was: res[cache.Set, refusal.Error] = cache.pin(c.cache, u.f, analysis.OF_MEMORY | analysis.OF_GRAPH);
     if (sel res_was.err) { ret res[bool, refusal.Error].err{res_was.err}; }
     fin { cache.unpin(c.cache, res_was.ok); }
-    var list: vector.Vector[Pending] = vector.init[Pending](c.m.a);
-    fin { vector.dnit[Pending](?list); }
+    var list: held.Set[Pending]  = held.init[Pending](c.m.a);
+    var ids:  vector.Vector[u32] = vector.init[u32](c.m.a);
+    fin {
+        held.dnit[Pending](?list);
+        vector.dnit[u32](?ids);
+    }
     var changed: bool  = false;
     var k:       usize = 0;
     for (k < b.blocks.len) {
         if (!b.blocks.data[k].erased) {
-            val res_block: res[bool, refusal.Error] = block(c, res_memory_of.ok, b, ?list, b.blocks.data[k].first);
+            val res_block: res[bool, refusal.Error] = block(c, res_memory_of.ok, b, ?list, ?ids, b.blocks.data[k].first);
             if (sel res_block.err) { ret res_block; }
             if (res_block.ok)      { changed = true; }
         }
