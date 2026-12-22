@@ -14,23 +14,19 @@
 # multiply did, and address folding reads an index as wide as the address as it stands, so each trip reads the value
 # or the address it read.
 #
-# an extension of the parameter, or of the parameter plus a constant `j`, to a wider integer is a product by one into
-# that type: the new parameter is of the wider type, each edge from outside passes its start zero extended, each edge
-# from inside the new parameter plus the step sign extended, and the extension becomes the new parameter plus `j`
-# sign extended. it is taken only where the ranges (`mirl.pass.analysis.range`) put every value the parameter takes at
-# the header, and the parameter plus `j` where it is read, at most 2^(n-1) - 1, so no step or offset wraps at the
-# narrow width and the sign and zero extensions agree: an `i32` index of an array is extended once, not every trip.
-#
 # the products this finds are the element addresses of records whose size is no power of two, as `a[i].f` of a
 # 24-byte record, and the offsets of rows of a matrix walked by an inner index, which no target's addressing scales:
 # an element of a power of two in size is addressed by a scale where the target has one, and a product by a power of
 # two is a shift by the time the pass runs (`mirl.opt.algebraic`). a stepping parameter that is secret, or whose start
 # is, is left alone, as is a loop whose header is the function's entry, which no edge enters from outside.
 #
+# an index narrower than an address is read through its extension, which counter widening (`mirl.opt.widen`) has made a
+# stepping parameter of the address's width where it may.
+#
 # it runs after vectorisation, which reads the products as the strides of its streams, and before unrolling, which
-# steps the new parameter twice once per pair as any other. it costs each loop the uses of its stepping parameters, and a range query for each extension. it
-# reads the function's loops, inductions and ranges. it adds a parameter the loop carries and changes which registers a loop
-# holds, so it breaks constant time and every function that requires it is skipped.
+# steps the new parameter twice once per pair as any other. it costs each loop one walk of its body per stepping
+# parameter and constant. it reads the function's loops and inductions. it adds a parameter the loop carries and
+# changes which registers a loop holds, so it breaks constant time and every function that requires it is skipped.
 
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -46,21 +42,16 @@ use std.collections.slice.Slice;
 use std.collections.vector;
 
 use constants: mirl.ct.global;
-use mirl.fold.word;
-use mirl.ir.block.Predecessor;
 use mirl.ir.body;
 use mirl.ir.body.Records;
 use mirl.ir.cfg.loops;
 use mirl.ir.cfg.loops.Loops;
 use mirl.ir.function.Body;
-use mirl.ir.id.Block;
 use mirl.ir.id.Function;
 use mirl.ir.id.Instruction;
 use mirl.ir.id.NO_INSTRUCTION;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.InstructionData;
-use mirl.ir.instruction.Place;
-use mirl.ir.module;
 use opcode_row: mirl.ir.opcode.row;
 use mirl.ir.opcode.row.Immediate;
 use mirl.ir.opcode.row.Indexed;
@@ -69,17 +60,10 @@ use mirl.ir.opcode.table;
 use type_table: mirl.ir.type.table;
 use mirl.ir.type.table.Type;
 use mirl.ir.type.table.integer_bits;
-use mirl.ir.value.Declaration;
-use mirl.ir.value.Def;
-use mirl.ir.value.OPERAND;
-use mirl.ir.value.Use;
 use mirl.pass.analysis;
+use mirl.pass.analysis.dependence.wrapped;
 use mirl.pass.analysis.induction;
 use mirl.pass.analysis.induction.Inductions;
-use mirl.pass.analysis.range;
-use mirl.pass.analysis.range.Range;
-use mirl.pass.analysis.range.Ranges;
-use mirl.pass.analysis.read;
 use mirl.pass.cache;
 use mirl.pass.record.Context;
 use mirl.pass.record.Kind;
@@ -96,23 +80,22 @@ use mirl.target.layout.Layout;
 use target_record: mirl.target.record;
 use mirl.transform.emit;
 use mirl.transform.emit.Site;
+use mirl.transform.stepping;
 
 # the pass: it adds header parameters and edge arguments and moves no edge, so the graph and the loops hold
-pub val STRENGTH: Pass = Pass{name: "strength", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_RANGES, time: Time.breaks{}, counts: "products reduced"};
+pub val STRENGTH: Pass = Pass{name: "strength", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS, time: Time.breaks{}, counts: "products reduced"};
 
 # one run over a function
 # ---
 # c:       the run
 # f:       the function
 # l:       its loops
-# ranges:  its value ranges
 # layout:  the target's data layout of the module's types
 # scratch: storage for one loop's lists
 rec Run {
     c:       *Context;
     f:       Function;
     l:       *Loops;
-    ranges:  *Ranges;
     layout:  Layout;
     scratch: *allocator.Allocator;
 }
@@ -133,21 +116,10 @@ rec Product {
 # of:   the value multiplied
 # by:   the constant it is multiplied by
 # base: the address an element address starts at, none for a `mul`
-# to:   the type of the product, wider than the value's for an extension
 rec Factors {
     of:   Value;
     by:   u64;
     base: opt[Value];
-    to:   Type;
-}
-
-# the constant and the type the products of one new parameter share
-# ---
-# by: the constant
-# to: the type
-rec Key {
-    by: u64;
-    to: Type;
 }
 
 # the body of the function being walked
@@ -155,39 +127,12 @@ fun body_of(x: *Run) *Body {
     ret ?x.c.m.functions.data[x.f].body;
 }
 
-# a number at a width of `bits`, the bits above it clear
-fun wrapped(v: u64, bits: u32) u64 {
-    if (bits >= 64) { ret v; }
-    ret v & ((1::u64 << bits::u64) - 1);
-}
-
-# the constant `v` is parameter `p` offset by, none where `v` is not `p`, `p + j` or `p - j` of a constant `j`
+# the constant `v` is parameter `p` offset by, none where `v` is not `p` or `p` plus or minus a constant
 fun offset_of(x: *Run, p: Value, v: Value) opt[u64] {
     if (v == p) { ret opt[u64].some{0}; }
-    val b:        *Body                 = body_of(x);
-    val opt_made: opt[*InstructionData] = read.made(b, v);
-    if (sel opt_made.none) { ret opt[u64].none{}; }
-    val d: *InstructionData = opt_made.some;
-    if (d.operands.len != 2 || d.operands.data[0] != p) { ret opt[u64].none{}; }
-    if (d.opcode != table.ADD && d.opcode != table.SUB) { ret opt[u64].none{}; }
-    val opt_j: opt[i64] = constants.constant_of(x.c.m, b, d.operands.data[1]);
-    if (sel opt_j.none)        { ret opt[u64].none{}; }
-    if (d.opcode == table.SUB) { ret opt[u64].some{0 - opt_j.some::u64}; }
-    ret opt[u64].some{opt_j.some::u64};
-}
-
-# the block instruction `i` stands in, which `in_loop` has found placed
-fun block_of(x: *Run, i: Instruction) Block {
-    val place: Place = body_of(x).instructions.data[i].place;
-    if (sel place.placed) { ret place.placed; }
-    ret 0;
-}
-
-# whether instruction `i` stands in a block of loop `n`
-fun in_loop(x: *Run, n: u32, i: Instruction) bool {
-    val place: Place = body_of(x).instructions.data[i].place;
-    if (!(sel place.placed)) { ret false; }
-    ret loops.contains(x.l, n, place.placed);
+    val opt_by: opt[i64] = induction.stepped(x.c.m, body_of(x), p, v);
+    if (sel opt_by.none) { ret opt[u64].none{}; }
+    ret opt[u64].some{opt_by.some::u64};
 }
 
 # the stride of the array element address `d` steps through and the operands it reads, none where `d` is no element
@@ -221,7 +166,7 @@ fun element_of(x: *Run, d: *InstructionData) opt[Factors] {
     if (integer_bits(?x.c.m.types, b.values.data[index].type)::u64 != res_bytes.ok * 8) { ret opt[Factors].none{}; }
     val k: u64 = res_step.ok;
     if (k == 0 || (k & (k - 1)) == 0) { ret opt[Factors].none{}; }
-    ret opt[Factors].some{Factors{of: index, by: k, base: opt[Value].some{base}, to: b.values.data[index].type}};
+    ret opt[Factors].some{Factors{of: index, by: k, base: opt[Value].some{base}}};
 }
 
 # what instruction `d` multiplies by a constant, none where it is no product the pass takes
@@ -229,147 +174,18 @@ fun factors_of(x: *Run, d: *InstructionData) opt[Factors] {
     if (d.metadata.flags.volatile || d.metadata.flags.kept) { ret opt[Factors].none{}; }
     if (d.opcode == table.MUL && d.operands.len == 2) {
         val opt_k: opt[i64] = constants.constant_of(x.c.m, body_of(x), d.operands.data[1]);
-        if (sel opt_k.some) { ret opt[Factors].some{Factors{of: d.operands.data[0], by: opt_k.some::u64, base: opt[Value].none{}, to: body_of(x).values.data[d.results.data[0]].type}}; }
+        if (sel opt_k.some) { ret opt[Factors].some{Factors{of: d.operands.data[0], by: opt_k.some::u64, base: opt[Value].none{}}}; }
         ret opt[Factors].none{};
-    }
-    if ((d.opcode == table.EXT_U || d.opcode == table.EXT_S) && d.operands.len == 1 && d.results.len == 1) {
-        ret opt[Factors].some{Factors{of: d.operands.data[0], by: 1, base: opt[Value].none{}, to: body_of(x).values.data[d.results.data[0]].type}};
     }
     ret element_of(x, d);
 }
 
-# whether value `v` is at least zero and at most 2^(n-1) - 1 at its own width where block `at` reads it
-fun narrow_positive(x: *Run, v: Value, at: Block) bool {
-    val bits: u32 = integer_bits(?x.c.m.types, body_of(x).values.data[v].type);
-    if (bits == 0) { ret false; }
-    val res_range: res[Range, refusal.Error] = range.range_at(x.ranges, v, at);
-    if (sel res_range.err) { ret false; }
-    ret word.compare(res_range.ok.hi, word.least(bits)) < 0;
-}
-
-# whether the extension of `v`, parameter `p` of the header of loop `n` plus a constant, read in block `at`, is the
-# extension of `p` plus the constant extended: every value `p` takes at the header and `v` where it is read is at most
-# 2^(n-1) - 1, so neither the parameter's steps nor the offset wrap and both extensions agree
-fun exact(x: *Run, n: u32, p: Value, v: Value, at: Block) bool {
-    if (!narrow_positive(x, p, loops.loop(x.l, n).header)) { ret false; }
-    ret v == p || narrow_positive(x, v, at);
-}
-
-# whether value `v` comes from outside loop `n`: a constant, or a result or parameter of a block outside it
-fun outside(x: *Run, n: u32, v: Value) bool {
-    val b: *Body = body_of(x);
-    val d: Def   = b.values.data[v].def;
-    if (sel d.constant)  { ret true; }
-    if (sel d.parameter) { ret !loops.contains(x.l, n, d.parameter.block); }
-    if (sel d.result)    { ret !in_loop(x, n, d.result.instruction); }
-    ret false;
-}
-
-# whether an opcode is an integer compare a wide parameter answers alike
-fun compare(code: u32) bool {
-    ret code == table.EQ || code == table.NE || code == table.LT_S || code == table.LE_S || code == table.LT_U || code == table.LE_U;
-}
-
-# the one instruction outside loop `n` that enters its header, by one edge, none where there are more
-fun entry_of(x: *Run, n: u32) opt[Instruction] {
-    val b:     *Body       = body_of(x);
-    val head:  Block       = loops.loop(x.l, n).header;
-    var count: u32         = 0;
-    var found: Instruction = NO_INSTRUCTION;
-    var q:     usize       = 0;
-    for (q < b.blocks.data[head].predecessors.len) {
-        val t: Instruction = b.blocks.data[head].predecessors.data[q].instruction;
-        if (!in_loop(x, n, t)) {
-            count = count + 1;
-            found = t;
-        }
-        q = q + 1;
-    }
-    if (count != 1) { ret opt[Instruction].none{}; }
-    ret opt[Instruction].some{found};
-}
-
-# whether every read of `v` is an exact extension to type `to` in loop `n` of parameter `p`, or a sum `v` of `p` and
-# a constant
-fun extended(x: *Run, n: u32, p: Value, v: Value, have: *bool, to: *Type) bool {
-    val b: *Body = body_of(x);
-    var k: usize = 0;
-    for (k < b.values.data[v].uses.len) {
-        val u: Use = b.values.data[v].uses.data[k];
-        if (u.edge != OPERAND || !in_loop(x, n, u.instruction)) { ret false; }
-        val d: *InstructionData = ?b.instructions.data[u.instruction];
-        if ((d.opcode != table.EXT_U && d.opcode != table.EXT_S) || d.results.len != 1) { ret false; }
-        val ty: Type = b.values.data[d.results.data[0]].type;
-        if (@have && !type_table.same(@to, ty)) { ret false; }
-        @have = true;
-        @to   = ty;
-        if (!exact(x, n, p, v, block_of(x, u.instruction))) { ret false; }
-        k = k + 1;
-    }
-    ret true;
-}
-
-# whether `v` is parameter `p` plus or less a constant
-fun offset(x: *Run, p: Value, v: Value) bool {
-    val opt_off: opt[u64] = offset_of(x, p, v);
-    ret sel opt_off.some;
-}
-
-# whether a wide parameter takes the place of stepping parameter `sp` whole: the header has one edge from outside,
-# and every read of the parameter is its step, which only the edges back into the header read, an exact extension to
-# one wider type, a sum with a constant only such extensions read, or a compare with a value from outside the loop,
-# so the narrow parameter is left unread and costs no register beside the wide one
-fun widenable(x: *Run, sp: induction.Step) bool {
-    val n:         u32              = sp.loop;
-    val head:      Block            = loops.loop(x.l, n).header;
-    val b:         *Body            = body_of(x);
-    val p:         Value            = sp.value;
-    var have:      bool             = false;
-    var to:        Type             = b.values.data[p].type;
-    val opt_entry: opt[Instruction] = entry_of(x, n);
-    if (sel opt_entry.none) { ret false; }
-    var k: usize = 0;
-    for (k < b.values.data[p].uses.len) {
-        val u: Use = b.values.data[p].uses.data[k];
-        if (u.edge != OPERAND || !in_loop(x, n, u.instruction)) { ret false; }
-        val d: *InstructionData = ?b.instructions.data[u.instruction];
-        if (d.results.len != 1) { ret false; }
-        val v: Value = d.results.data[0];
-        if (v == sp.next) {
-            var j: usize = 0;
-            for (j < b.values.data[v].uses.len) {
-                val w: Use = b.values.data[v].uses.data[j];
-                if (w.edge == OPERAND || !in_loop(x, n, w.instruction))                                         { ret false; }
-                if (b.instructions.data[w.instruction].edges.data[w.edge].block != head || w.index != sp.index) { ret false; }
-                j = j + 1;
-            }
-        }
-        or (d.opcode == table.EXT_U || d.opcode == table.EXT_S) {
-            val ty: Type = b.values.data[v].type;
-            if (have && !type_table.same(to, ty)) { ret false; }
-            have = true;
-            to   = ty;
-            if (!exact(x, n, p, p, block_of(x, u.instruction))) { ret false; }
-        }
-        or (offset(x, p, v)) {
-            if (!extended(x, n, p, v, ?have, ?to)) { ret false; }
-        }
-        or (compare(d.opcode) && d.operands.len == 2) {
-            var other: Value = d.operands.data[0];
-            if (other == p)                          { other = d.operands.data[1]; }
-            if (other == p || !outside(x, n, other)) { ret false; }
-        }
-        or { ret false; }
-        k = k + 1;
-    }
-    ret have;
-}
-
-# the products of stepping parameter `p` by one constant into one type in loop `n`, into `out`, answering the constant
-# and the type, none where there is no product
-fun products(x: *Run, n: u32, p: Value, widen: bool, out: *vector.Vector[Product]) res[opt[Key], refusal.Error] {
+# the products of stepping parameter `p` by one constant in loop `n`, into `out`, answering the constant, none where
+# there is no product
+fun products(x: *Run, n: u32, p: Value, out: *vector.Vector[Product]) res[opt[u64], refusal.Error] {
     val b:      *Body      = body_of(x);
-    var found:  opt[Key]   = opt[Key].none{};
+    var has:    bool       = false;
+    var by:     u64        = 0;
     val blocks: Slice[u32] = loops.body(x.l, n);
     var q:      usize      = 0;
     for (q < blocks.size) {
@@ -381,13 +197,11 @@ fun products(x: *Run, n: u32, p: Value, widen: bool, out: *vector.Vector[Product
                 val fs:      Factors  = opt_factors.some;
                 val opt_off: opt[u64] = offset_of(x, p, fs.of);
                 if (sel opt_off.some) {
-                    var take: bool = true;
-                    if (sel found.some)                                         { take = found.some.by == fs.by && type_table.same(found.some.to, fs.to); }
-                    if (take && !type_table.same(fs.to, b.values.data[p].type)) { take = widen; }
-                    if (take) {
-                        found = opt[Key].some{Key{by: fs.by, to: fs.to}};
+                    if (!has || by == fs.by) {
+                        has = true;
+                        by  = fs.by;
                         val res_pushed: res[usize, allocator.Error] = vector.push[Product](out, Product{at: i, offset: opt_off.some, base: fs.base});
-                        if (sel res_pushed.err) { ret res[opt[Key], refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+                        if (sel res_pushed.err) { ret res[opt[u64], refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
                     }
                 }
             }
@@ -395,215 +209,35 @@ fun products(x: *Run, n: u32, p: Value, widen: bool, out: *vector.Vector[Product
         }
         q = q + 1;
     }
-    ret res[opt[Key], refusal.Error].ok{found};
-}
-
-# replace the argument at position `index` of every edge of instruction `i` into block `to` by `v`
-fun pass_on(x: *Run, i: Instruction, to: Block, index: usize, v: Value) err[refusal.Error] {
-    var e: usize = 0;
-    for (e < body_of(x).instructions.data[i].edges.len) {
-        val b: *Body = body_of(x);
-        if (b.instructions.data[i].edges.data[e].block == to) {
-            val count:    usize                        = b.instructions.data[i].edges.data[e].arguments.len;
-            val res_room: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, count + 1);
-            if (sel res_room.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_room.err}}; }
-            var a: usize = 0;
-            for (a < count) {
-                res_room.ok[a] = b.instructions.data[i].edges.data[e].arguments.data[a];
-                a              = a + 1;
-            }
-            res_room.ok[index] = v;
-            val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, i, e::u32, to, Slice[Value]{data: res_room.ok, size: count}));
-            if (sel err_moved.err) { ret err_moved; }
-        }
-        e = e + 1;
-    }
-    ret err[refusal.Error].ok{};
-}
-
-# what the edge `way` passes for the parameter at position `index` of the block it enters
-fun passed(b: *Body, way: Predecessor, index: u32) Value {
-    ret b.instructions.data[way.instruction].edges.data[way.edge].arguments.data[index];
-}
-
-# the branches in loop `n` with an edge into its header `k`, each once, into `out`
-fun returning(x: *Run, n: u32, k: Block, out: *vector.Vector[Instruction]) err[refusal.Error] {
-    val b: *Body = body_of(x);
-    var q: usize = 0;
-    for (q < b.blocks.data[k].predecessors.len) {
-        val t:    Instruction = b.blocks.data[k].predecessors.data[q].instruction;
-        var seen: bool        = !in_loop(x, n, t);
-        var j:    usize       = 0;
-        for (j < out.len && !seen) {
-            seen = out.data[j] == t;
-            j    = j + 1;
-        }
-        if (!seen) {
-            val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](out, t);
-            if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
-        }
-        q = q + 1;
-    }
-    ret err[refusal.Error].ok{};
-}
-
-# rewrite each compare of stepping parameter `sp` as the compare of wide parameter `param`, of type `ty` of `bits`,
-# with the other operand extended: signed for a signed compare or an equality, unsigned for an unsigned one, either
-# answering as the narrow compare did since `widenable` holds the parameter at most 2^(n-1) - 1. a constant is
-# extended in place, any other value ahead of the one edge into the header from outside
-fun widen_compares(x: *Run, sp: induction.Step, st: *Site, param: Value, ty: Type, bits: u32) err[refusal.Error] {
-    val p:   Value                      = sp.value;
-    var cmp: vector.Vector[Instruction] = vector.init[Instruction](x.scratch);
-    var k:   usize                      = 0;
-    for (k < body_of(x).values.data[p].uses.len) {
-        val i: Instruction = body_of(x).values.data[p].uses.data[k].instruction;
-        if (compare(body_of(x).instructions.data[i].opcode)) {
-            val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?cmp, i);
-            if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
-        }
-        k = k + 1;
-    }
-    val opt_entry: opt[Instruction] = entry_of(x, sp.loop);
-    if (sel opt_entry.none) { ret err[refusal.Error].ok{}; }
-    k = 0;
-    for (k < cmp.len) {
-        val i:     Instruction      = cmp.data[k];
-        val d:     *InstructionData = ?body_of(x).instructions.data[i];
-        val code:  u32              = d.opcode;
-        val a:     Value            = d.operands.data[0];
-        val c:     Value            = d.operands.data[1];
-        var other: Value            = a;
-        if (a == p) { other = c; }
-        var kind: u32 = table.EXT_S;
-        if (code == table.LT_U || code == table.LE_U) { kind = table.EXT_U; }
-        val opt_k: opt[i64] = constants.constant_of(x.c.m, body_of(x), other);
-        var wide:  Value    = 0;
-        if (sel opt_k.some) {
-            val own: u32 = integer_bits(?x.c.m.types, body_of(x).values.data[other].type);
-            var v:   u64 = opt_k.some::u64;
-            if (kind == table.EXT_U) { v = wrapped(v, own); }
-            val res_wide: res[Value, refusal.Error] = emit.word_constant(st, ty, wrapped(v, bits));
-            if (sel res_wide.err) { ret err[refusal.Error].err{res_wide.err}; }
-            wide = res_wide.ok;
-        }
-        or {
-            emit.begin(st, opt_entry.some);
-            wide = emit.convert(st, kind, other, ty);
-            val err_built: err[refusal.Error] = emit.done(st);
-            if (sel err_built.err) { ret err_built; }
-        }
-        var left:  Value = param;
-        var right: Value = wide;
-        if (a != p) {
-            left  = wide;
-            right = param;
-        }
-        emit.begin(st, i);
-        emit.end(st, i);
-        emit.binary(st, code, left, right);
-        val err_built: err[refusal.Error] = emit.done(st);
-        if (sel err_built.err) { ret err_built; }
-        k = k + 1;
-    }
-    ret err[refusal.Error].ok{};
+    if (!has) { ret res[opt[u64], refusal.Error].ok{opt[u64].none{}}; }
+    ret res[opt[u64], refusal.Error].ok{opt[u64].some{by}};
 }
 
 # reduce the products of one stepping parameter by one constant in its loop: a new header parameter holds the product,
 # and each product reads it. answers whether it took any
 fun reduce(x: *Run, sp: induction.Step) res[bool, refusal.Error] {
-    val head: Block = loops.loop(x.l, sp.loop).header;
     val b:    *Body = body_of(x);
-    val from: Type  = b.values.data[sp.value].type;
-    val own:  u32   = integer_bits(?x.c.m.types, from);
-    if (head == 0 || own == 0 || own > 64 || b.values.data[sp.value].secret) { ret res[bool, refusal.Error].ok{false}; }
+    val ty:   Type  = b.values.data[sp.value].type;
+    val bits: u32   = integer_bits(?x.c.m.types, ty);
+    if (loops.loop(x.l, sp.loop).header == 0 || bits == 0 || bits > 64) { ret res[bool, refusal.Error].ok{false}; }
+    if (!stepping.public(b, x.l, sp))                                   { ret res[bool, refusal.Error].ok{false}; }
     var found:    vector.Vector[Product]       = vector.init[Product](x.scratch);
-    val widen:    bool                         = widenable(x, sp);
-    val res_some: res[opt[Key], refusal.Error] = products(x, sp.loop, sp.value, widen, ?found);
+    val res_some: res[opt[u64], refusal.Error] = products(x, sp.loop, sp.value, ?found);
     if (sel res_some.err)     { ret res[bool, refusal.Error].err{res_some.err}; }
     if (sel res_some.ok.none) { ret res[bool, refusal.Error].ok{false}; }
-    val k:     u64  = res_some.ok.some.by;
-    val ty:    Type = res_some.ok.some.to;
-    val bits:  u32  = integer_bits(?x.c.m.types, ty);
-    val wider: bool = !type_table.same(ty, from);
-    if (bits == 0 || bits > 64) { ret res[bool, refusal.Error].ok{false}; }
-
-    # every start an edge from outside passes the stepping parameter is public
-    val count: usize = b.blocks.data[head].predecessors.len;
-    var j:     usize = 0;
-    for (j < count) {
-        val way: Predecessor = b.blocks.data[head].predecessors.data[j];
-        if (!in_loop(x, sp.loop, way.instruction) && b.values.data[passed(b, way, sp.index)].secret) { ret res[bool, refusal.Error].ok{false}; }
-        j = j + 1;
-    }
+    val k: u64 = res_some.ok.some;
 
     var st: Site = emit.init(x.c.m, x.f, b, x.scratch);
     fin { emit.dnit(?st); }
-    val res_k:    res[Value, refusal.Error] = emit.word_constant(?st, ty, wrapped(k, bits));
-    val res_by:   res[Value, refusal.Error] = emit.word_constant(?st, ty, wrapped(sp.step::u64 * k, bits));
-    val res_zero: res[Value, refusal.Error] = emit.word_constant(?st, ty, 0);
-    if (sel res_k.err)    { ret res[bool, refusal.Error].err{res_k.err}; }
-    if (sel res_by.err)   { ret res[bool, refusal.Error].err{res_by.err}; }
-    if (sel res_zero.err) { ret res[bool, refusal.Error].err{res_zero.err}; }
-
-    # what each edge passes the new parameter: one from outside its own start times the constant, and one from inside
-    # zero until the parameter it steps from is made
-    val res_room: res[*Value, allocator.Error] = allocator.zallocate[Value](x.scratch, count + 1);
-    if (sel res_room.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_room.err}}; }
-    j = 0;
-    for (j < count) {
-        val way: Predecessor = body_of(x).blocks.data[head].predecessors.data[j];
-        res_room.ok[j] = res_zero.ok;
-        if (!in_loop(x, sp.loop, way.instruction)) {
-            val start:     Value    = passed(body_of(x), way, sp.index);
-            val opt_start: opt[i64] = constants.constant_of(x.c.m, body_of(x), start);
-            if (sel opt_start.some) {
-                val res_first: res[Value, refusal.Error] = emit.word_constant(?st, ty, wrapped(opt_start.some::u64 * k, bits));
-                if (sel res_first.err) { ret res[bool, refusal.Error].err{res_first.err}; }
-                res_room.ok[j] = res_first.ok;
-            }
-            or {
-                emit.begin(?st, way.instruction);
-                var first: Value = start;
-                if (wider)  { first = emit.convert(?st, table.EXT_U, start, ty); }
-                if (k != 1) { first = emit.binary(?st, table.MUL, first, res_k.ok); }
-                val err_built: err[refusal.Error] = emit.done(?st);
-                if (sel err_built.err) { ret res[bool, refusal.Error].err{err_built.err}; }
-                res_room.ok[j] = first;
-            }
-        }
-        j = j + 1;
-    }
-    val res_param: res[Value, module.Error] = body.add_parameter(x.c.m, x.f, head, Declaration{type: ty, secret: false}, Slice[Value]{data: res_room.ok, size: count});
-    if (sel res_param.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_param.err}}; }
+    val res_param: res[Value, refusal.Error] = stepping.beside(?st, x.l, sp, ty, k, table.EXT_U);
+    if (sel res_param.err) { ret res[bool, refusal.Error].err{res_param.err}; }
     val param: Value = res_param.ok;
-    val index: usize = body_of(x).blocks.data[head].parameters.len - 1;
-
-    # each branch inside passes, on every edge it has into the header, the parameter plus the step times the constant
-    var backs:     vector.Vector[Instruction] = vector.init[Instruction](x.scratch);
-    val err_backs: err[refusal.Error]         = returning(x, sp.loop, head, ?backs);
-    if (sel err_backs.err) { ret res[bool, refusal.Error].err{err_backs.err}; }
-    j = 0;
-    for (j < backs.len) {
-        emit.begin(?st, backs.data[j]);
-        val next:      Value              = emit.binary(?st, table.ADD, param, res_by.ok);
-        val err_built: err[refusal.Error] = emit.done(?st);
-        if (sel err_built.err) { ret res[bool, refusal.Error].err{err_built.err}; }
-        val err_passed: err[refusal.Error] = pass_on(x, backs.data[j], head, index, next);
-        if (sel err_passed.err) { ret res[bool, refusal.Error].err{err_passed.err}; }
-        j = j + 1;
-    }
-
-    # a wide parameter answers each compare of the narrow one, against the other operand extended ahead of the loop
-    if (wider) {
-        val err_compared: err[refusal.Error] = widen_compares(x, sp, ?st, param, ty, bits);
-        if (sel err_compared.err) { ret res[bool, refusal.Error].err{err_compared.err}; }
-    }
 
     # each product reads the parameter, plus the offset times the constant where it multiplied an offset parameter
-    j = 0;
+    var j: usize = 0;
     for (j < found.len) {
         val pr:     Product = found.data[j];
-        val result: Value   = body_of(x).instructions.data[pr.at].results.data[0];
+        val result: Value   = b.instructions.data[pr.at].results.data[0];
         var offset: Value   = param;
         if (pr.offset != 0) {
             val res_more: res[Value, refusal.Error] = emit.word_constant(?st, ty, wrapped(pr.offset * k, bits));
@@ -637,12 +271,11 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     if (sel res_loops_of.err) { ret res[bool, refusal.Error].err{res_loops_of.err}; }
     val res_inductions_of: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
     if (sel res_inductions_of.err) { ret res[bool, refusal.Error].err{res_inductions_of.err}; }
-    val ind:           *Inductions                 = res_inductions_of.ok;
-    val res_ranges_of: res[*Ranges, refusal.Error] = analysis.ranges_of(c.cache, u.f);
-    if (sel res_ranges_of.err) { ret res[bool, refusal.Error].err{res_ranges_of.err}; }
+    val ind: *Inductions = res_inductions_of.ok;
+
     # each reduction rewrites one product of a loop and adds a parameter to its header and no edge, so the pass reads
-    # the loops, inductions and ranges as of its start
-    val res_was: res[cache.Set, refusal.Error] = cache.pin(c.cache, u.f, analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_RANGES);
+    # the loops and inductions as of its start
+    val res_was: res[cache.Set, refusal.Error] = cache.pin(c.cache, u.f, analysis.OF_LOOPS | analysis.OF_INDUCTIONS);
     if (sel res_was.err) { ret res[bool, refusal.Error].err{res_was.err}; }
     fin { cache.unpin(c.cache, res_was.ok); }
     var ar:       arena.Arena;
@@ -651,7 +284,7 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     fin { arena.dnit(?ar); }
     var scratch: allocator.Allocator;
     arena.allocator(?scratch, ?ar);
-    var x:       Run   = Run{c: c, f: u.f, l: res_loops_of.ok, ranges: res_ranges_of.ok, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), scratch: ?scratch};
+    var x:       Run   = Run{c: c, f: u.f, l: res_loops_of.ok, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), scratch: ?scratch};
     var changed: bool  = false;
     var s:       usize = 0;
     for (s < ind.steps.len) {

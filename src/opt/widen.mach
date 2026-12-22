@@ -1,0 +1,431 @@
+# counter widening: a loop's stepping parameter whose readers extend it becomes a parameter of the type they extend it to
+#
+# an index narrower than an address is extended at each access, so a trip pays for the extension, and what reads the
+# loop's addresses as steps of its counter (`mirl.opt.vectorise`, `mirl.opt.strength`) finds an extension in between. the
+# header gets a stepping parameter of the wider integer beside the narrow one (`mirl.transform.stepping`), each
+# extension of the narrow one, or of it plus a constant, becomes the wide one plus that constant, and each compare of it
+# compares the wide one with the other operand extended ahead of the loop. nothing but its own step then reads the
+# narrow parameter, which dead code removal takes, so the loop holds no more registers than before.
+#
+# the wide parameter is the extension of the narrow one, signed or unsigned, on every trip where two things hold.
+# neither the step, in each block that goes back to the header, nor a constant added to the narrow parameter, in the
+# block that reads the sum extended, wraps it as that extension reads it (`mirl.pass.analysis.range.unwrapped`): in
+# `for (i < n)` a trip's index is below its bound, so one more still is a number of the narrow type, whatever `n` is.
+# and each extension and compare reads it alike: a signed extension keeps the order of a signed and of an unsigned
+# compare, and an unsigned one that of an unsigned compare alone. where the readers disagree the ranges must put
+# every value read at most 2^(n-1) - 1, which the two extensions and the two orders read alike.
+#
+# the rule by which a parameter is left alone: a reader that is none of the above keeps the narrow parameter and
+# would have the loop carry both (its value stored, summed or passed out of the loop), extensions to two types, a
+# compare with a value the loop makes, more than one branch entering the loop, a header that is the function's entry,
+# and a secret parameter, start or compared value.
+#
+# it runs after the rows that move loads and values out of loops, so a bound read from memory is one value by then, and
+# before the rows that read a loop's accesses as steps of its counter. it costs each stepping parameter its uses and a range
+# query for each back edge and each sum. it reads the function's loops, inductions and ranges. it changes which
+# registers a loop holds, so it breaks constant time and every function that requires it is skipped.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.vector;
+
+use constants: mirl.ct.global;
+use mirl.fold.word;
+use mirl.ir.block.Predecessor;
+use mirl.ir.body;
+use mirl.ir.body.Records;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.cfg.membership;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Function;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.type.table.integer_bits;
+use mirl.ir.value.OPERAND;
+use mirl.ir.value.Use;
+use mirl.pass.analysis;
+use mirl.pass.analysis.dependence.wrapped;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.range;
+use mirl.pass.analysis.range.Range;
+use mirl.pass.analysis.range.Ranges;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use mirl.transform.stepping;
+
+# the pass: it adds header parameters and edge arguments and moves no edge, so the graph and the loops hold
+pub val WIDEN: Pass = Pass{name: "widen", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_RANGES, time: Time.breaks{}, applies: physical, counts: "counters widened"};
+
+# one run over a function
+# ---
+# c:       the run
+# f:       the function
+# b:       its body
+# l:       its loops
+# ranges:  its value ranges
+# scratch: storage for one parameter's lists
+rec Run {
+    c:       *Context;
+    f:       Function;
+    b:       *Body;
+    l:       *Loops;
+    ranges:  *Ranges;
+    scratch: *allocator.Allocator;
+}
+
+# an extension the wide parameter answers
+# ---
+# at:    the extension
+# value: what it extends, the narrow parameter or its sum with `by`
+# by:    the constant added to the narrow parameter
+rec Extension {
+    at:    Instruction;
+    value: Value;
+    by:    i64;
+}
+
+# the readers of a stepping parameter, each one the wide parameter answers
+# ---
+# to:         the type every extension gives, none until one is found
+# extensions: the extensions of the parameter and of its sums with constants
+# compares:   the compares of the parameter with a value from outside the loop
+# signed:     one of the extensions is signed
+# unsigned:   one of the extensions is unsigned
+# ordered:    one of the compares is a signed ordering
+rec Readers {
+    to:         opt[Type];
+    extensions: vector.Vector[Extension];
+    compares:   vector.Vector[Instruction];
+    signed:     bool;
+    unsigned:   bool;
+    ordered:    bool;
+}
+
+# whether a target's addresses are numbers an access's index is extended to the width of
+fun physical(g: *Ground) bool {
+    ret sel g.t.caps.addressing.physical;
+}
+
+# take the extension `i` of `value`, the parameter plus `by`, onto `r`, answering false where it is none to the type of
+# the others
+fun extension(x: *Run, r: *Readers, i: Instruction, value: Value, by: i64) res[bool, refusal.Error] {
+    val d: *InstructionData = ?x.b.instructions.data[i];
+    if (d.opcode != table.EXT_U && d.opcode != table.EXT_S) { ret res[bool, refusal.Error].ok{false}; }
+    if (d.metadata.flags.volatile || d.metadata.flags.kept) { ret res[bool, refusal.Error].ok{false}; }
+    val ty: Type = x.b.values.data[d.results.data[0]].type;
+    if (sel r.to.some) {
+        if (!type_table.same(r.to.some, ty)) { ret res[bool, refusal.Error].ok{false}; }
+    }
+    r.to = opt[Type].some{ty};
+    if (d.opcode == table.EXT_S) { r.signed = true; }
+    or                           { r.unsigned = true; }
+    val res_pushed: res[usize, allocator.Error] = vector.push[Extension](?r.extensions, Extension{at: i, value: value, by: by});
+    if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# take the readers of `v`, stepping parameter `sp` plus `by`, onto `r`, answering false where one is neither an
+# extension nor an edge that passes the parameter its next value
+fun summed(x: *Run, sp: induction.Step, r: *Readers, v: Value, by: i64) res[bool, refusal.Error] {
+    val head: Block = loops.loop(x.l, sp.loop).header;
+    var k:    usize = 0;
+    for (k < x.b.values.data[v].uses.len) {
+        val u: Use = x.b.values.data[v].uses.data[k];
+        k = k + 1;
+        if (!membership.holds(x.b, x.l, sp.loop, u.instruction)) { ret res[bool, refusal.Error].ok{false}; }
+        if (u.edge != OPERAND) {
+            if (x.b.instructions.data[u.instruction].edges.data[u.edge].block != head || u.index != sp.index) { ret res[bool, refusal.Error].ok{false}; }
+            cnt;
+        }
+        val res_taken: res[bool, refusal.Error] = extension(x, r, u.instruction, v, by);
+        if (sel res_taken.err) { ret res_taken; }
+        if (!res_taken.ok)     { ret res_taken; }
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# whether instruction `d` compares `p` with a public value from outside loop `lp`
+fun bounding(x: *Run, lp: u32, p: Value, d: *InstructionData) bool {
+    if (!induction.comparing(d.opcode) || d.operands.len != 2) { ret false; }
+    if (d.metadata.flags.volatile || d.metadata.flags.kept)    { ret false; }
+    val other: Value = across(d, p);
+    ret induction.outside(x.b, x.l, lp, other) && !x.b.values.data[other].secret;
+}
+
+# the operand compare `d` compares `p` with, `p` itself where it compares it with itself
+fun across(d: *InstructionData, p: Value) Value {
+    if (d.operands.data[0] == p) { ret d.operands.data[1]; }
+    ret d.operands.data[0];
+}
+
+# take every reader of stepping parameter `sp` onto `r`, answering false where the wide parameter does not answer one or
+# none extends it
+fun gather(x: *Run, sp: induction.Step, r: *Readers) res[bool, refusal.Error] {
+    val p: Value = sp.value;
+    var k: usize = 0;
+    for (k < x.b.values.data[p].uses.len) {
+        val u: Use = x.b.values.data[p].uses.data[k];
+        k = k + 1;
+        if (u.edge != OPERAND || !membership.holds(x.b, x.l, sp.loop, u.instruction)) { ret res[bool, refusal.Error].ok{false}; }
+        val d: *InstructionData = ?x.b.instructions.data[u.instruction];
+        if (d.results.len != 1) { ret res[bool, refusal.Error].ok{false}; }
+        if (bounding(x, sp.loop, p, d)) {
+            if (d.opcode == table.LT_S || d.opcode == table.LE_S) { r.ordered = true; }
+            val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?r.compares, u.instruction);
+            if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+            cnt;
+        }
+        val v:         Value    = d.results.data[0];
+        val opt_by:    opt[i64] = induction.stepped(x.c.m, x.b, p, v);
+        var res_taken: res[bool, refusal.Error];
+        if (sel opt_by.some)   { res_taken = summed(x, sp, r, v, opt_by.some); }
+        or                     { res_taken = extension(x, r, u.instruction, p, 0); }
+        if (sel res_taken.err) { ret res_taken; }
+        if (!res_taken.ok)     { ret res_taken; }
+    }
+    ret res[bool, refusal.Error].ok{sel r.to.some};
+}
+
+# whether value `v` is at most 2^(n-1) - 1 at its own width of n bits where block `at` reads it, so it is not negative
+# and its two extensions are one
+fun low(x: *Run, v: Value, at: Block) res[bool, refusal.Error] {
+    val res_range: res[Range, refusal.Error] = range.range_at(x.ranges, v, at);
+    if (sel res_range.err) { ret res[bool, refusal.Error].err{res_range.err}; }
+    ret res[bool, refusal.Error].ok{word.compare(res_range.ok.hi, word.least(integer_bits(?x.c.m.types, x.b.values.data[v].type))) < 0};
+}
+
+# whether no step of stepping parameter `sp` wraps it, read signed where `signed`, in the blocks that go back to its
+# header
+fun steady(x: *Run, sp: induction.Step, signed: bool) res[bool, refusal.Error] {
+    val head: Block = loops.loop(x.l, sp.loop).header;
+    var j:    usize = 0;
+    for (j < x.b.blocks.data[head].predecessors.len) {
+        val way: Predecessor = x.b.blocks.data[head].predecessors.data[j];
+        if (membership.holds(x.b, x.l, sp.loop, way.instruction)) {
+            val res_kept: res[bool, refusal.Error] = range.unwrapped(x.ranges, sp.value, sp.step, signed, membership.block_of(x.b, way.instruction));
+            if (sel res_kept.err) { ret res_kept; }
+            if (!res_kept.ok)     { ret res_kept; }
+        }
+        j = j + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# the extension of stepping parameter `sp` a wide parameter is on every trip and answers each of `r` as, `EXT_S` or
+# `EXT_U`, none where the ranges leave one open
+fun exact(x: *Run, sp: induction.Step, r: *Readers) res[opt[Opcode], refusal.Error] {
+    val open: res[opt[Opcode], refusal.Error] = res[opt[Opcode], refusal.Error].ok{opt[Opcode].none{}};
+    var kind: Opcode                          = table.EXT_S;
+    if (r.unsigned) { kind = table.EXT_U; }
+
+    # a parameter that is never negative at the header is stepped without wrapping under either reading
+    val disagree: bool                     = r.unsigned && (r.signed || r.ordered);
+    val res_low:  res[bool, refusal.Error] = low(x, sp.value, loops.loop(x.l, sp.loop).header);
+    if (sel res_low.err) { ret res[opt[Opcode], refusal.Error].err{res_low.err}; }
+    if (!res_low.ok) {
+        if (disagree) { ret open; }
+        val res_steady: res[bool, refusal.Error] = steady(x, sp, kind == table.EXT_S);
+        if (sel res_steady.err) { ret res[opt[Opcode], refusal.Error].err{res_steady.err}; }
+        if (!res_steady.ok)     { ret open; }
+    }
+
+    var k: usize = 0;
+    for (k < r.extensions.len) {
+        val e: Extension = r.extensions.data[k];
+        k = k + 1;
+        if (e.by == 0) { cnt; }
+        val at:   Block = membership.block_of(x.b, e.at);
+        var kept: bool  = false;
+        if (!disagree) {
+            val res_kept: res[bool, refusal.Error] = range.unwrapped(x.ranges, sp.value, e.by, kind == table.EXT_S, at);
+            if (sel res_kept.err) { ret res[opt[Opcode], refusal.Error].err{res_kept.err}; }
+            kept = res_kept.ok;
+        }
+        if (!kept && res_low.ok) {
+            val res_kept: res[bool, refusal.Error] = low(x, e.value, at);
+            if (sel res_kept.err) { ret res[opt[Opcode], refusal.Error].err{res_kept.err}; }
+            kept = res_kept.ok;
+        }
+        if (!kept) { ret open; }
+    }
+    ret res[opt[Opcode], refusal.Error].ok{opt[Opcode].some{kind}};
+}
+
+# the one instruction outside loop `lp` that enters its header, by one edge, none where there are more
+fun entry_of(x: *Run, lp: u32) opt[Instruction] {
+    val head:  Block       = loops.loop(x.l, lp).header;
+    var many:  usize       = 0;
+    var found: Instruction = 0;
+    var q:     usize       = 0;
+    for (q < x.b.blocks.data[head].predecessors.len) {
+        val t: Instruction = x.b.blocks.data[head].predecessors.data[q].instruction;
+        if (!membership.holds(x.b, x.l, lp, t)) {
+            many  = many + 1;
+            found = t;
+        }
+        q = q + 1;
+    }
+    if (many != 1) { ret opt[Instruction].none{}; }
+    ret opt[Instruction].some{found};
+}
+
+# make compare `i` of narrow parameter `p` the compare of `param`, its extension by `kind`, with the other operand
+# extended: as a signed ordering reads it, or by `kind`. a constant is extended in place, any other value ahead of
+# `entry`, the one branch into the loop
+fun recompare(x: *Run, s: *Site, i: Instruction, p: Value, param: Value, kind: Opcode, entry: Instruction) err[refusal.Error] {
+    val d:     *InstructionData = ?x.b.instructions.data[i];
+    val code:  Opcode           = d.opcode;
+    val first: bool             = d.operands.data[0] == p;
+    val other: Value            = across(d, p);
+    val ty:    Type             = x.b.values.data[param].type;
+    var by:    Opcode           = kind;
+    if (code == table.LT_S || code == table.LE_S) { by = table.EXT_S; }
+
+    val opt_known: opt[i64] = constants.constant_of(x.c.m, x.b, other);
+    var wide:      Value    = 0;
+    if (sel opt_known.some) {
+        var known: u64 = opt_known.some::u64;
+        if (by == table.EXT_U) { known = wrapped(known, integer_bits(?x.c.m.types, x.b.values.data[p].type)); }
+        val res_wide: res[Value, refusal.Error] = emit.word_constant(s, ty, wrapped(known, integer_bits(?x.c.m.types, ty)));
+        if (sel res_wide.err) { ret err[refusal.Error].err{res_wide.err}; }
+        wide = res_wide.ok;
+    }
+    or {
+        emit.begin(s, entry);
+        wide = emit.convert(s, by, other, ty);
+        val err_wide: err[refusal.Error] = emit.done(s);
+        if (sel err_wide.err) { ret err_wide; }
+    }
+
+    emit.begin(s, i);
+    emit.end(s, i);
+    if (first) { emit.binary(s, code, param, wide); }
+    or         { emit.binary(s, code, wide, param); }
+    ret emit.done(s);
+}
+
+# make extension `e` the wide parameter `param`, plus the constant its operand adds to the narrow one
+fun reread(x: *Run, s: *Site, e: Extension, param: Value) err[refusal.Error] {
+    if (e.by == 0) {
+        val err_moved: err[refusal.Error] = edit(body.replace(x.c.m, x.f, x.b.instructions.data[e.at].results.data[0], param, Records.follow{}));
+        if (sel err_moved.err) { ret err_moved; }
+        ret edit(body.erase(x.c.m, x.f, e.at));
+    }
+    val ty:     Type                      = x.b.values.data[param].type;
+    val res_by: res[Value, refusal.Error] = emit.word_constant(s, ty, wrapped(e.by::u64, integer_bits(?x.c.m.types, ty)));
+    if (sel res_by.err) { ret err[refusal.Error].err{res_by.err}; }
+    emit.begin(s, e.at);
+    emit.end(s, e.at);
+    emit.binary(s, table.ADD, param, res_by.ok);
+    ret emit.done(s);
+}
+
+# put a wide parameter in the place of one stepping parameter, answering whether it did
+fun widen(x: *Run, sp: induction.Step) res[bool, refusal.Error] {
+    val no:  res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    val own: u32                      = integer_bits(?x.c.m.types, x.b.values.data[sp.value].type);
+    if (loops.loop(x.l, sp.loop).header == 0 || own == 0) { ret no; }
+    if (!stepping.public(x.b, x.l, sp))                   { ret no; }
+    val opt_entry: opt[Instruction] = entry_of(x, sp.loop);
+    if (sel opt_entry.none) { ret no; }
+
+    # every reader is one the wide parameter answers, and the wide parameter is the narrow one extended
+    var r:          Readers                  = Readers{extensions: vector.init[Extension](x.scratch), compares: vector.init[Instruction](x.scratch)};
+    val res_gather: res[bool, refusal.Error] = gather(x, sp, ?r);
+    if (sel res_gather.err) { ret res_gather; }
+    if (!res_gather.ok)     { ret no; }
+    if (sel r.to.none)      { ret no; }
+    val to: Type = r.to.some;
+    if (integer_bits(?x.c.m.types, to) > 64) { ret no; }
+    val res_kind: res[opt[Opcode], refusal.Error] = exact(x, sp, ?r);
+    if (sel res_kind.err)     { ret res[bool, refusal.Error].err{res_kind.err}; }
+    if (sel res_kind.ok.none) { ret no; }
+    val kind: Opcode = res_kind.ok.some;
+
+    var s: Site = emit.init(x.c.m, x.f, x.b, x.scratch);
+    fin { emit.dnit(?s); }
+    val res_param: res[Value, refusal.Error] = stepping.beside(?s, x.l, sp, to, 1, kind);
+    if (sel res_param.err) { ret res[bool, refusal.Error].err{res_param.err}; }
+    var k: usize = 0;
+    for (k < r.compares.len) {
+        val err_compared: err[refusal.Error] = recompare(x, ?s, r.compares.data[k], sp.value, res_param.ok, kind, opt_entry.some);
+        if (sel err_compared.err) { ret res[bool, refusal.Error].err{err_compared.err}; }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < r.extensions.len) {
+        val err_read: err[refusal.Error] = reread(x, ?s, r.extensions.data[k], res_param.ok);
+        if (sel err_read.err) { ret res[bool, refusal.Error].err{err_read.err}; }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# widen every stepping parameter of one function its readers allow
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val res_loops: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+    if (sel res_loops.err) { ret res[bool, refusal.Error].err{res_loops.err}; }
+    val res_inductions: res[*Inductions, refusal.Error] = analysis.inductions_of(c.cache, u.f);
+    if (sel res_inductions.err) { ret res[bool, refusal.Error].err{res_inductions.err}; }
+    val res_ranges: res[*Ranges, refusal.Error] = analysis.ranges_of(c.cache, u.f);
+    if (sel res_ranges.err) { ret res[bool, refusal.Error].err{res_ranges.err}; }
+
+    # a widening adds a parameter to a header and rewrites no other loop's steps and no edge, so the pass reads the
+    # loops, inductions and ranges as of its start
+    val res_was: res[cache.Set, refusal.Error] = cache.pin(c.cache, u.f, analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_RANGES);
+    if (sel res_was.err) { ret res[bool, refusal.Error].err{res_was.err}; }
+    fin { cache.unpin(c.cache, res_was.ok); }
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+
+    val ind:     *Inductions = res_inductions.ok;
+    var x:       Run         = Run{c: c, f: u.f, b: res_body.ok, l: res_loops.ok, ranges: res_ranges.ok, scratch: ?scratch};
+    var changed: bool        = false;
+    var k:       usize       = 0;
+    for (k < ind.steps.len) {
+        arena.reset(?ar);
+        val res_done: res[bool, refusal.Error] = widen(?x, ind.steps.data[k]);
+        if (sel res_done.err) { ret res_done; }
+        if (res_done.ok) {
+            changed = true;
+            did(c, u.f, 1);
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
