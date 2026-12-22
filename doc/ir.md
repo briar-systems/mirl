@@ -107,7 +107,7 @@ A **constant** is typed and owned by its module. It is one of
 - a float, given as the bits of its encoding in the same way,
 - `zero`, every bit of a type zero,
 - `unspecified`, bits of a type no one states, which code holds only as the value a plain `store` writes (section 6), and an initial value holds as zero bytes,
-- an aggregate of constants, one per member, element or lane, in order,
+- an aggregate of constants, one per member, element or lane, in order. One of a union that states cases (2.5) holds the member its one element that is not zero is of, and no other union has a constant but `zero`. Only an initial value holds one where the target holds a union's members at the same bytes, and code of a target that holds them apart uses one too,
 - a run of bytes, an array of 8-bit integers stated whole, which is what a string or a table's image is without a constant per byte,
 - an address, which is a function or global plus a signed byte offset, of a pointer type,
 - a fixed address, a number of a pointer type that no link or loader moves, as a memory-mapped register's, given as one 64-bit word,
