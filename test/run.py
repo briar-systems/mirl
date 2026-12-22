@@ -311,6 +311,7 @@ def one(cfg, version, path):
                 if spirv_target(path, t):
                     if cfg.no_spirv_val:
                         continue
+                    listing = os.path.join(HERE, 'out', 'dis', os.path.basename(listing))
                     q = subprocess.run([cfg.spirv_dis, '--no-color', '-o', listing, obj], capture_output=True, text=True)
                 else:
                     q = subprocess.run(base + ['--emit', 'asm', '-o', listing], cwd=out, capture_output=True, text=True)
@@ -354,8 +355,10 @@ def main():
         sys.exit(f'{cfg.mirl} is not built: mach build . -a mirl')
     version = subprocess.run([cfg.mirl, '--version'], capture_output=True, text=True).stdout.strip()
     out = os.path.join(HERE, 'out', 'ir')
-    shutil.rmtree(out, ignore_errors=True)
-    os.makedirs(out)
+    # what spirv-dis writes stays apart from what the compiles wrote, which is all the digests cover
+    for d in (out, os.path.join(HERE, 'out', 'dis')):
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
     files = [p for p in corpus() if not cfg.filter or any(f in p for f in cfg.filter)]
     cfg.spirv_val, cfg.spirv_dis = shutil.which('spirv-val'), shutil.which('spirv-dis')
     spirv = [p for p in files if 'refuse' not in header(p) and any(spirv_target(p, t) for t in targets_of(p))]
