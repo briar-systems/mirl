@@ -9,6 +9,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.4] - 2026-12-23
+
+### Added
+
+- `mul.words.u` and `mul.words.s`, both halves of a product from one multiply, low word first. Only a pass makes one (#1499).
+- The `product` pass, which makes one of a `mul` and the high multiply of the same operands in a block, where the target's multiply gives the full product in two registers. That is x86-64 at 64 bits (#1499).
+
+### Changed
+
+- A tagged result that holds a pointer or a float beside its case or an error stays in registers once its call is inlined, where it kept its whole slot in memory. A one-byte case stored there and read back as a word stalled each such call. `binary_trees` on mach-std 11 takes 9.3 ms, from 13.1 ms (#1498).
+
 ## [0.35.3] - 2026-12-23
 
 ### Fixed
