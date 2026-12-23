@@ -40,8 +40,8 @@ of the outer loop's header that enters the fused loop where no two runs of a pai
 of the loop otherwise. the test records what it proved (`mirl.transform.overlap.prove`, doc/analysis/proofs.md): one claim
 for each store, the store on one side and each access whose run it was tested against on the other, in both trips.
 the runs cover every trip of the fused loop, and the store is recorded apart from an access only where the run of one
-of the two is the same on every trip of the loops around the guard, so the rows after the pass read the fused loop's accesses as apart as the
-test held them, and fold it as they fold a nest proven apart statically.
+of the two is the same on every trip of the loops around the guard, so the rows after the pass read the fused loop's
+accesses as apart as the test held them, and fold it as they fold a nest proven apart statically.
 
 The fused loop is the outer loop itself. its header forms k + 1, the second trip's prefix and inner body are a copy
 (`mirl.ir.cfg.copy.region`) reading k + 1 where they read k, the prefix jumps into the copy's prefix and the inner
