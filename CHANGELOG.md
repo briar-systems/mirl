@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.5] - 2026-12-23
+
+### Changed
+
+- mirl requires std `^11.1.0`, mink `^0.11.2` and masc `^0.10.3`. The passes that share equal expressions and choose instructions find their entries through std's `Index`, and give the same code as before (#1504).
+
 ## [0.35.4] - 2026-12-23
 
 ### Added
