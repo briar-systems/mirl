@@ -165,6 +165,7 @@ Uses types from [`mirl.ir.form`](../ir/form.md).
 | [`long_fault_of`](#long_fault_of) | what a target's division of a two-word dividend does with the operand a trap of the ir's names: its fault for a zero divisor or a quotient that does not fit the word, none for any other trap |
 | [`holds`](#holds) | whether a set of widths holds a width |
 | [`computes_high`](#computes_high) | whether a target computes the high half of the product of two operands of a width in one instruction, the ir's high multiply: a form that gives the high half or the full product, read as the operands are |
+| [`pairs_halves`](#pairs_halves) | whether a target gives both halves of the product of two operands of a width in two registers from one instruction: a form that gives the full product at the width of its registers |
 
 ---
 
@@ -2503,6 +2504,21 @@ half or the full product, read as the operands are
 | Parameter | |
 | :--- | :--- |
 | `a` | the arithmetic declarations |
+| `width` | the operand width in bits |
+| `sign` | how the operands are read |
+
+### pairs_halves
+
+```mach
+pub fun pairs_halves(c: *Capabilities, width: u32, sign: Sign) bool
+```
+
+whether a target gives both halves of the product of two operands of a width in two registers from one instruction: a
+form that gives the full product at the width of its registers
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the capabilities |
 | `width` | the operand width in bits |
 | `sign` | how the operands are read |
 

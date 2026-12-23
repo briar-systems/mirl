@@ -32,6 +32,7 @@
 | [`offer`](offer.md) | serialise and select available inline bodies |
 | [`overflow`](overflow.md) |  |
 | [`pack`](pack.md) | the packing of isomorphic operations of one block into vector operations (doc/analysis/pack.md) |
+| [`product`](product.md) | the two halves of a product taken from one multiply |
 | [`promote`](promote.md) | promote representable local slots, leaving other slots in memory |
 | [`prune`](prune.md) | the end of functions nothing names: each function only its own object's references keep (`mirl.ir.linkage.object_kept`) that no reference of the unit names any more is erased (`module.erase_function`), before any later pass reads it |
 | [`queue`](queue.md) | a queue of instructions to look at, each at most once at a time |
