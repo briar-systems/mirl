@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-22
+
+### Changed
+
+- masc 0.10.1, whose constant-time walk no longer refuses correct AArch64 functions that return secret and public fields by reference and make a call.
+- The released programs are built with mach 8.24.0.
+
 ## [0.35.0] - 2026-12-22
 
 An audit of the back end. It fixes wrong code that released versions produce (under `Fixed`, each entry starting `Wrong code`), gives debug information block scopes, lets shaders use tags, takes many more loops into vectors, and changes the library API and the IR text. Some values now pass to and from C differently, so rebuild objects that exchange them. mirl takes mach-std `^11.0.0`, mink `^0.11.0` and masc `^0.10.0`, and a project that depends on mirl and on any of them moves with it.
