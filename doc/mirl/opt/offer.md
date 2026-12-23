@@ -108,7 +108,7 @@ pub rec Choice {
     offers:   std.collections.vector.Vector[Selection];
     active:   std.collections.vector.Vector[u32];
     entries:  std.collections.vector.Vector[Entry];
-    index:    std.collections.map.MapBy[View, u32];
+    index:    std.collections.index.Index;
     wanted:   std.collections.map.MapBy[View, bool];
     todo:     std.collections.vector.Vector[u32];
     spelling: Spelling;
@@ -128,7 +128,7 @@ outlive the choice
 | `offers` | `std.collections.vector.Vector[Selection]` | per offer added, its pieces and which are chosen |
 | `active` | `std.collections.vector.Vector[u32]` | offers in order of first selection |
 | `entries` | `std.collections.vector.Vector[Entry]` | every piece of every offer added |
-| `index` | `std.collections.map.MapBy[View, u32]` | per function a piece gives a body for, its first entry |
+| `index` | `std.collections.index.Index` | the hash of the function each entry gives a body for, by position in `entries` |
 | `wanted` | `std.collections.map.MapBy[View, bool]` | every function a chosen piece declares |
 | `todo` | `std.collections.vector.Vector[u32]` | the entries of chosen pieces whose declarations are not yet followed |
 | `spelling` | `Spelling` | m's signatures spelled as a names list spells them |
