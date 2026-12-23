@@ -21,6 +21,7 @@
 | [`reduction`](reduction.md) | the reductions a loop may regroup: an operation combining a value it carries with one other value, whose partial results may be kept apart, each starting at the operation's identity, and combined once the loop is done |
 | [`region`](region.md) | track cloned blocks and route live values through loop exits |
 | [`rotate`](rotate.md) | native rotate support |
+| [`scalar`](scalar.md) | a scalar taken as another scalar of the same bits: which types are, and the conversion between two |
 | [`slots`](slots.md) | a stack slot a rewrite passes a value through |
 | [`stepping`](stepping.md) | put a stepping parameter beside one a loop's header holds |
 | [`trip`](trip.md) | trip bounds for increasing loops with a unit step |
