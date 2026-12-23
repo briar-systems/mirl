@@ -85,8 +85,8 @@ within a wider one unless it is exactly a part no access crosses into, and a wid
 the slot is left whole. a run of a width that is no power of two, as a word copied out across two fields makes, is
 widened to the smallest power of two aligned to itself that holds it, taking in the runs it holds, where that lies
 in the slot, is no wider than the word and cuts no run, since the bytes it gains no access reaches. a piece some access reaches that is not exactly it is an integer of its
-bytes, a power of two no wider than the word, and every access reaching it an integer of exactly its bytes that is
-public, with no secret mark. any other piece is of the type of the first access of it, as a part is. a load within
+bytes, a power of two no wider than the word, and every access reaching it an integer of exactly its bytes, or
+within it a pointer or a float taken as one (`mirl.transform.scalar`), that is public, with no secret mark. any other piece is of the type of the first access of it, as a part is. a load within
 a piece is the piece shifted down and truncated, a store within one the piece loaded, the access's bits cleared and
 its value widened and shifted into them, and stored, by the target's byte order, and a load or store of a run of
 pieces one of each joined or taken apart likewise. every access of such a piece is then of the piece's type, so

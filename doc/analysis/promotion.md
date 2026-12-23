@@ -4,10 +4,11 @@ promotion of stack slots to values
 
 a slot whose address is only loaded from and stored to at the slot's own
 type holds one value at a time, so the memory is replaced by the value that
-reaches each load. a load or store at another integer or float type of the
-same bits, each float of a format the build holds a unit for, moves the same
+reaches each load. a load or store at another integer, float or pointer type
+of the same bits, each float of a format the build holds a unit for and each
+pointer an address of a target that addresses memory physically, moves the same
 bits, as a fill legalised as integer words into a slot read as floats does,
-so it is taken as an access of the slot reinterpreted (`bitcast`). an i1
+so it is taken as an access of the slot reinterpreted (`mirl.transform.scalar`). an i1
 in memory is one byte holding 0 or 1, so a load or store of an i1 in a slot
 of an integer of eight bits moves that byte too, the byte taken as the i1 by
 its truncation and the i1 as the byte by its zero extension. the
@@ -15,7 +16,9 @@ values are held at the type every load reads where all agree, so a value
 reaches its loads as itself, and at the slot's type otherwise. a stored
 integer zero is the zero of that type, and any other value of another type
 is reinterpreted ahead of its store, as the value reaching a load of another
-type is ahead of the load. a pointer or a vector is taken at its own type
+type is ahead of the load. a value that is itself such a reinterpretation is
+taken back as what it was made from, so a pointer stays the pointer it was,
+with what is known of the memory it reaches. a vector is taken at its own type
 alone. a fill of the byte zero over the whole slot from its
 address, as a frontend zeroes a vector it declares, is a store of the zero
 of the slot's type, its byte's secrecy the stored value's. a fill of any

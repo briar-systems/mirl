@@ -27,7 +27,6 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 | [`area`](#area) | the address of a value laid whole in the argument area at an offset, the function's own incoming one or the outgoing one of the call the builder stands ahead of |
 | [`lane_type`](#lane_type) | the lane type of a vector type |
 | [`as_bits`](#as_bits) | the bits of a scalar as the integer of its width: an integer as it is, a pointer by its conversion and a float by its encoding |
-| [`convert`](#convert) | a scalar as another scalar of the same size: an integer and a pointer by their conversion, any other pair by its bits |
 | [`carry_refused`](#carry_refused) | why a carrier could not be read, as the pass refuses it |
 | [`crossing`](#crossing) | the type a value of type `ty` crosses a boundary as: its carrier where it is a vector of conditions the build keeps in a register file of its own (`carry.carrier`), and itself otherwise |
 | [`from_carrier`](#from_carrier) | a vector of conditions of type `ty` from its carrier `v`, the bits of its lanes cut from it |
@@ -260,24 +259,6 @@ pointer by its conversion and a float by its encoding
 | `bld` | the builder |
 | `v` | the scalar |
 | **returns** | the integer |
-
-### convert
-
-```mach
-pub fun convert(w: *Work, bld: *Builder, v: Value, from: Type, to: Type) res[Value, mirl.pass.refusal.Error]
-```
-
-a scalar as another scalar of the same size: an integer and a pointer by
-their conversion, any other pair by its bits
-
-| Parameter | |
-| :--- | :--- |
-| `w` | the function's work |
-| `bld` | the builder |
-| `v` | the scalar |
-| `from` | its type |
-| `to` | the type wanted |
-| **returns** | the value as the other type |
 
 ### carry_refused
 
