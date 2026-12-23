@@ -1,0 +1,530 @@
+# the folding of the low half of a symbol's address into the accesses at it
+#
+# this runs on a selected function after its constants are shared and before allocation. a set whose addresses are
+# formed in two halves names them as data (`isa.LowPart`): the row of the high half, the row that adds the low half,
+# and the rows of one access that take the low half as their offset. where every read of a sum is the address of such
+# an access, each at one offset, each access reads the high half and takes the low half itself, and the add is gone.
+# the offset joins the symbol's addend in both halves, so it is folded only where the high half has no other reader
+# or the offset is 0. the kinds matched are those of a symbol the module reaches directly, so an address read from
+# the global offset table and a thread-local one are left as they are.
+#
+# the offset of a scaled access holds no low bits, so the address, the addend and offset with it, must be a multiple
+# of its scale: the global's alignment (`memory.global_align`) and the sum both are, or the add stays.
+#
+# a low half named as the label of its high half, as risc-v's is, stays in the block of that label, which a copy of
+# the block renames with it. selection labels each such high half, so constant sharing leaves it where it is, and this
+# shares it: one high half stands for every other of its block that names the same place, up to a transfer of
+# control, across which a second one costs less than keeping the first.
+#
+# nothing here names a row or an architecture. a function that requires constant time folds as any other, since an
+# address is public and the access it makes is the one it made.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mink.model.reloc;
+
+use mirl.base.fail.keep;
+use mirl.base.slice;
+use mirl.ir.id;
+use mirl.ir.module.Module;
+use mirl.machine.class;
+use mirl.machine.formed;
+use mirl.machine.function;
+use mirl.machine.function.Function;
+use mirl.machine.instruction;
+use mirl.machine.instruction.InstructionData;
+use mirl.machine.instruction.Opcode;
+use mirl.machine.isa.LowPart;
+use mirl.machine.isa.LowParts;
+use mirl.machine.operand;
+use mirl.machine.operand.Instruction;
+use mirl.machine.operand.Operand;
+use mirl.machine.operand.Register;
+use mirl.machine.point.Reading;
+use mirl.pass.analysis.memory;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.target.layout.Layout;
+
+use masc.core.effect;
+use mo: masc.core.operand;
+use masc.core.query;
+use rows: masc.core.row;
+
+# the step's record, by which a build turns it on or off
+pub val LOWPART: Pass = Pass{name: "lowpart", kind: Kind.optimise{}, scope: Scope.machine{}, needs: 0, time: Time.keeps{}, counts: nil};
+
+val NONE: u32 = 0xffffffff;
+
+# the most operands an access of one of a set's rows has
+val MOST_OPERANDS: usize = 4;
+
+# where an access row holds its address
+# ---
+# base:   the operand of the register
+# offset: the operand of the immediate
+# scale:  the low bits of the offset that must be zero
+rec Slots {
+    base:   u32;
+    offset: u32;
+    scale:  u8;
+}
+
+# a sum of two halves of an address and what its reads allow
+# ---
+# part:    the set's low part its add is written by
+# add:     the instruction forming the sum
+# high:    the instruction forming the high half
+# sum:     the register of the sum
+# base:    the register of the high half, the sum's own where the add is tied to it
+# symbol:  the symbol the high half names, its addend before any folded offset
+# aligned: the alignment of the symbol's address
+# offset:  the offset every access folded so far states
+# uses:    how many accesses read the sum as their address
+# local:   each of them is in the block of the high half
+# ok:      it folds
+# into:    the sum whose high half stands for this one's, NONE for none
+rec Sum {
+    part:    u32;
+    add:     Instruction;
+    high:    Instruction;
+    sum:     u32;
+    base:    u32;
+    symbol:  operand.Symbol;
+    aligned: u64;
+    offset:  i64;
+    uses:    u32;
+    local:   bool;
+    ok:      bool;
+    into:    u32;
+}
+
+# what one folding works over
+# ---
+# f:      the function
+# parts:  the set's low parts
+# writes: per virtual register, how many operands write it
+# named:  per virtual register, how many operands name it
+# high:   per virtual register, the instruction forming a high half in it, NONE for none
+# of:     per virtual register, the sum it holds, NONE for none
+# block:  per instruction, its block
+# reads:  per instruction, the sum it is an access at, NONE for none
+# heads:  per instruction, the sum it forms the high half of, NONE for none
+# gone:   per instruction, whether it is taken out
+# sums:   the sums found
+rec Work {
+    f:      *Function;
+    parts:  LowParts;
+    writes: vector.Vector[u32];
+    named:  vector.Vector[u32];
+    high:   vector.Vector[u32];
+    of:     vector.Vector[u32];
+    block:  vector.Vector[u32];
+    reads:  vector.Vector[u32];
+    heads:  vector.Vector[u32];
+    gone:   vector.Vector[bool];
+    sums:   vector.Vector[Sum];
+}
+
+# where row `r` holds the address of its one access, none where it makes no one access at a register and an immediate
+fun slots(r: *rows.Row) opt[Slots] {
+    if (r.effect == nil)          { ret opt[Slots].none{}; }
+    if (r.effect.memory.len != 1) { ret opt[Slots].none{}; }
+    val acc: effect.Access = r.effect.memory.at[0];
+    var n:   u32           = 0;
+    for (n < r.operands.len) {
+        if (acc.forming == (1 << n)) {
+            val o: mo.Operand = r.operands.at[n];
+            if (!(sel o.shape.immediate)) { ret opt[Slots].none{}; }
+            ret opt[Slots].some{Slots{base: acc.operand::u32, offset: n, scale: o.shape.immediate.scale}};
+        }
+        n = n + 1;
+    }
+    ret opt[Slots].none{};
+}
+
+# the kind an access of row `r` names the low half of `p` by, none where the row takes none
+fun taken(p: *LowPart, r: *rows.Row) opt[*reloc.Kind] {
+    var k: u32 = 0;
+    for (k < p.len) {
+        if (p.accesses[k].access == r) { ret opt[*reloc.Kind].some{p.accesses[k].kind}; }
+        k = k + 1;
+    }
+    ret opt[*reloc.Kind].none{};
+}
+
+# the virtual register operand `n` of `d` is, none where it is none
+fun virtual_at(d: *InstructionData, n: u32) opt[u32] {
+    if (n::usize >= d.operands.size) { ret opt[u32].none{}; }
+    val o: Operand = d.operands.data[n::usize];
+    if (!(sel o.virtual)) { ret opt[u32].none{}; }
+    ret opt[u32].some{o.virtual};
+}
+
+# the symbol operand `n` of `d` names by kind `kind`, none where it names none so
+fun symbol_at(d: *InstructionData, n: u32, kind: *reloc.Kind) opt[operand.Symbol] {
+    if (n::usize >= d.operands.size) { ret opt[operand.Symbol].none{}; }
+    val o: Operand = d.operands.data[n::usize];
+    if (!(sel o.symbol))       { ret opt[operand.Symbol].none{}; }
+    if (o.symbol.kind != kind) { ret opt[operand.Symbol].none{}; }
+    ret opt[operand.Symbol].some{o.symbol};
+}
+
+# the operand an access folded at `s` takes as its offset, `by` the kind its row names the low half with
+fun low_of(w: *Work, s: *Sum, by: *reloc.Kind) Operand {
+    val d: *InstructionData = function.data(w.f, s.high);
+    if (d.label != instruction.NO_LABEL) { ret Operand.partner{operand.Partner{label: d.label, kind: by}}; }
+    ret Operand.symbol{operand.Symbol{symbol: s.symbol.symbol, addend: s.symbol.addend + s.offset, kind: by}};
+}
+
+# each register's count of writes and names, the block of each instruction and the high half each register holds
+fun survey(w: *Work) {
+    var b: u32 = 0;
+    for (b::usize < w.f.blocks.len) {
+        val list: Slice[Instruction] = function.instructions(w.f, b);
+        var k:    usize              = 0;
+        for (k < list.size) {
+            val i: Instruction      = list.data[k];
+            val d: *InstructionData = function.data(w.f, i);
+            k                      = k + 1;
+            w.block.data[i::usize] = b;
+            formed.count(w.f, d, ?w.writes);
+            var n: usize = 0;
+            for (n < d.operands.size) {
+                var names: [operand.MOST_NAMED]Register;
+                val c:     u32 = operand.named(d.operands.data[n], ?names[0]);
+                var j:     u32 = 0;
+                for (j < c) {
+                    val r: Register = names[j];
+                    if (sel r.virtual) { w.named.data[r.virtual::usize] = w.named.data[r.virtual::usize] + 1; }
+                    j = j + 1;
+                }
+                n = n + 1;
+            }
+            val op: Opcode = d.opcode;
+            if (!(sel op.row)) { cnt; }
+            val opt_dst: opt[u32] = virtual_at(d, 0);
+            if (sel opt_dst.none) { cnt; }
+            var p: u32 = 0;
+            for (p < w.parts.len) {
+                if (w.parts.at[p].high == op.row) { w.high.data[opt_dst.some::usize] = i; }
+                p = p + 1;
+            }
+        }
+        b = b + 1;
+    }
+}
+
+# the sum instruction `i` forms by low part `p`, none where it forms none of a symbol of the module's globals
+fun summed(w: *Work, m: *Module, l: *Layout, i: Instruction, p: u32) opt[Sum] {
+    val part: *LowPart         = ?w.parts.at[p];
+    val d:    *InstructionData = function.data(w.f, i);
+    val op:   Opcode           = d.opcode;
+    if (!(sel op.row))                                                            { ret opt[Sum].none{}; }
+    if (op.row != part.add)                                                       { ret opt[Sum].none{}; }
+    if (d.operands.size < 3 || d.declassifies || d.label != instruction.NO_LABEL) { ret opt[Sum].none{}; }
+    if (d.implicit.size != 0 || d.places.size != 0)                               { ret opt[Sum].none{}; }
+    val opt_sum:  opt[u32] = virtual_at(d, 0);
+    val opt_base: opt[u32] = virtual_at(d, 1);
+    if (sel opt_sum.none)  { ret opt[Sum].none{}; }
+    if (sel opt_base.none) { ret opt[Sum].none{}; }
+    val sum:  u32 = opt_sum.some;
+    val base: u32 = opt_base.some;
+    val high: u32 = w.high.data[base::usize];
+    if (high == NONE) { ret opt[Sum].none{}; }
+    val h:   *InstructionData = function.data(w.f, high);
+    val hop: Opcode           = h.opcode;
+    if (!(sel hop.row))       { ret opt[Sum].none{}; }
+    if (hop.row != part.high) { ret opt[Sum].none{}; }
+    val opt_symbol: opt[operand.Symbol] = symbol_at(h, 1, part.names);
+    if (sel opt_symbol.none) { ret opt[Sum].none{}; }
+    val s: operand.Symbol = opt_symbol.some;
+
+    val low: Operand = d.operands.data[2];
+    if (sel low.partner) {
+        if (low.partner.kind != part.by || low.partner.label != h.label) { ret opt[Sum].none{}; }
+    }
+    or {
+        val opt_named: opt[operand.Symbol] = symbol_at(d, 2, part.by);
+        if (sel opt_named.none)                                                                                                                            { ret opt[Sum].none{}; }
+        if (!operand.same(Operand.symbol{operand.Symbol{symbol: opt_named.some.symbol, addend: opt_named.some.addend, kind: s.kind}}, h.operands.data[1])) { ret opt[Sum].none{}; }
+    }
+    # a tied add writes its high half's register over, so the register has those two writers, and otherwise each has one
+    var written: bool = w.writes.data[sum::usize] == 2;
+    if (sum != base) { written = w.writes.data[sum::usize] == 1 && w.writes.data[base::usize] == 1; }
+    if (!written)    { ret opt[Sum].none{}; }
+
+    val at: id.Symbol = s.symbol;
+    if (!(sel at.global)) { ret opt[Sum].none{}; }
+    ret opt[Sum].some{Sum{part: p, add: i, high: high, sum: sum, base: base, symbol: s, aligned: memory.global_align(m, l, at.global), offset: 0, uses: 0, local: true, ok: true, into: NONE}};
+}
+
+# find every sum of the function
+fun gather(w: *Work, m: *Module, l: *Layout) err[allocator.Error] {
+    var b: u32 = 0;
+    for (b::usize < w.f.blocks.len) {
+        val list: Slice[Instruction] = function.instructions(w.f, b);
+        var k:    usize              = 0;
+        for (k < list.size) {
+            val i: Instruction = list.data[k];
+            k = k + 1;
+            var p: u32 = 0;
+            for (p < w.parts.len) {
+                val opt_found: opt[Sum] = summed(w, m, l, i, p);
+                p = p + 1;
+                if (sel opt_found.none) { cnt; }
+                w.of.data[opt_found.some.sum::usize] = w.sums.len::u32;
+                val res_pushed: res[usize, allocator.Error] = vector.push[Sum](?w.sums, opt_found.some);
+                if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+                brk;
+            }
+        }
+        b = b + 1;
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# the operands of access `d` with its address folded at `s`, written to `out`
+fun folded(w: *Work, d: *InstructionData, at: Slots, s: *Sum, by: *reloc.Kind, out: *[4]Operand) Slice[Operand] {
+    var n: usize = 0;
+    for (n < d.operands.size) {
+        out[0][n] = d.operands.data[n];
+        n         = n + 1;
+    }
+    out[0][at.base::usize]   = Operand.virtual{s.base};
+    out[0][at.offset::usize] = low_of(w, s, by);
+    ret Slice[Operand]{data: ?out[0][0], size: d.operands.size};
+}
+
+# hold each sum to the accesses that read it: one offset each, a multiple of the access's scale past an address that
+# is one, admitted by the access's row, and in the high half's block where the low half names its label
+fun admit(w: *Work, i: Instruction, ops: *[4]Operand) {
+    val d:  *InstructionData = function.data(w.f, i);
+    val op: Opcode           = d.opcode;
+    if (!(sel op.row))                   { ret; }
+    if (d.operands.size > MOST_OPERANDS) { ret; }
+    val opt_at: opt[Slots] = slots(op.row);
+    if (sel opt_at.none) { ret; }
+    val at:      Slots    = opt_at.some;
+    val opt_sum: opt[u32] = virtual_at(d, at.base);
+    if (sel opt_sum.none) { ret; }
+    val c: u32 = w.of.data[opt_sum.some::usize];
+    if (c == NONE) { ret; }
+    val s:      *Sum             = ?w.sums.data[c::usize];
+    val opt_by: opt[*reloc.Kind] = taken(?w.parts.at[s.part], op.row);
+    if (sel opt_by.none) { ret; }
+    val o: Operand = d.operands.data[at.offset::usize];
+    if (!(sel o.immediate)) { ret; }
+    val k:     i64 = o.immediate;
+    val scale: u64 = 1 << at.scale::u64;
+    if (s.aligned < scale || (s.symbol.addend + k)::u64 % scale != 0) { ret; }
+    val h:    *InstructionData = function.data(w.f, s.high);
+    val same: bool             = w.block.data[i::usize] == w.block.data[s.high::usize];
+    if (h.label != instruction.NO_LABEL && !same) { ret; }
+    if (s.uses != 0 && s.offset != k) {
+        s.ok = false;
+        ret;
+    }
+    s.offset = k;
+    val made:    Slice[Operand]         = folded(w, d, at, s, opt_by.some, ops);
+    val err_set: err[instruction.Error] = function.check(w.f, op, made, d.state);
+    if (sel err_set.err) { ret; }
+    s.uses                 = s.uses + 1;
+    s.local                = s.local && same;
+    w.reads.data[i::usize] = c;
+}
+
+# whether every read of the sum is a folded access, and the high half may take the offset
+fun settled(w: *Work, s: *Sum) bool {
+    if (!s.ok || s.uses == 0) { ret false; }
+    # the add's own names of the register: its result, and where it is tied its high half and the high half's too
+    var own: u32 = 1;
+    if (s.sum == s.base)                            { own = 3; }
+    if (w.named.data[s.sum::usize] != own + s.uses) { ret false; }
+    ret s.offset == 0 || s.sum == s.base || w.named.data[s.base::usize] == 2;
+}
+
+# write each folded access of block `b`, its high half's register and label the ones its sum is merged into
+fun write(w: *Work, i: Instruction, ops: *[4]Operand) {
+    val c: u32 = w.reads.data[i::usize];
+    if (c == NONE) { ret; }
+    var s: *Sum = ?w.sums.data[c::usize];
+    if (!s.ok) { ret; }
+    val d:  *InstructionData = function.data(w.f, i);
+    val op: Opcode           = d.opcode;
+    if (!(sel op.row)) { ret; }
+    val opt_at: opt[Slots] = slots(op.row);
+    if (sel opt_at.none) { ret; }
+    val opt_by: opt[*reloc.Kind] = taken(?w.parts.at[s.part], op.row);
+    if (sel opt_by.none) { ret; }
+    if (s.into != NONE)  { s = ?w.sums.data[s.into::usize]; }
+    function.replace(w.f, i, op, folded(w, d, opt_at.some, s, opt_by.some, ops));
+}
+
+# whether the high halves of `a` and `b` write the same value in registers of one kind
+fun alike(w: *Work, a: *Sum, b: *Sum) bool {
+    if (a.part != b.part)                                                                                        { ret false; }
+    if (!operand.same(function.data(w.f, a.high).operands.data[1], function.data(w.f, b.high).operands.data[1])) { ret false; }
+    if (function.width_of(w.f, a.base) != function.width_of(w.f, b.base))                                        { ret false; }
+    ret class.same(function.class_of(w.f, a.base), function.class_of(w.f, b.base));
+}
+
+# whether instruction `d` transfers control, or may
+fun transfers(f: *Function, d: *InstructionData) bool {
+    val control: query.Answer[effect.Control] = instruction.transfer(function.file(f), d);
+    if (sel control.decided) { ret control.decided.transfer != effect.NONE; }
+    ret true;
+}
+
+# merge the folded high halves of one block that name one place, then write the block's accesses
+fun share(w: *Work, b: u32, held: *vector.Vector[u32], ops: *[4]Operand) err[allocator.Error] {
+    vector.clear[u32](held);
+    val list: Slice[Instruction] = function.instructions(w.f, b);
+    var k:    usize              = 0;
+    for (k < list.size) {
+        val i: Instruction      = list.data[k];
+        val d: *InstructionData = function.data(w.f, i);
+        k = k + 1;
+        if (transfers(w.f, d)) { vector.clear[u32](held); }
+        val c: u32 = w.heads.data[i::usize];
+        if (c == NONE) {
+            write(w, i, ops);
+            cnt;
+        }
+        val s: *Sum = ?w.sums.data[c::usize];
+        # a high half read past its block, or past its accesses, is the only one its readers name
+        if (!s.local || (s.sum != s.base && w.named.data[s.base::usize] != 2)) { cnt; }
+        var j: usize = 0;
+        for (j < held.len && s.into == NONE) {
+            if (alike(w, ?w.sums.data[held.data[j]::usize], s)) { s.into = held.data[j]; }
+            j = j + 1;
+        }
+        if (s.into != NONE) {
+            w.gone.data[i::usize] = true;
+            cnt;
+        }
+        val res_pushed: res[usize, allocator.Error] = vector.push[u32](held, c);
+        if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+    }
+    ret err[allocator.Error].ok{};
+}
+
+# take out of each block the adds folded away and the high halves merged
+fun sweep(w: *Work) {
+    var b: u32 = 0;
+    for (b::usize < w.f.blocks.len) {
+        var k: usize = 0;
+        for (k < function.instructions(w.f, b).size) {
+            val list: Slice[Instruction] = function.instructions(w.f, b);
+            if (w.gone.data[list.data[k]::usize] && k + 1 < list.size) {
+                function.detach(w.f, b, k, list.data[k + 1]);
+                cnt;
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+}
+
+# a value bound to a sum or a merged high half is bound to nothing, since no register holds it
+fun unbind(w: *Work) {
+    var p: usize = 0;
+    for (p < w.f.points.len) {
+        val reads: Reading = w.f.points.data[p].reads;
+        if (sel reads.register) {
+            val r: Register = reads.register;
+            if (sel r.virtual) {
+                val c: u32 = w.of.data[r.virtual::usize];
+                if (c != NONE && w.sums.data[c::usize].ok) { w.f.points.data[p].reads = Reading.unavailable{}; }
+            }
+        }
+        p = p + 1;
+    }
+}
+
+# fold the low half of each address of a global into the accesses at it, where the set states how
+# ---
+# a:     the allocator the pass's storage is taken from
+# m:     the module the function is selected from
+# f:     the function, selected and not yet allocated
+# parts: the target's low parts
+# l:     the module's data layout
+# ret:   ok, or the allocator's refusal
+pub fun fold(a: *allocator.Allocator, m: *Module, f: *Function, parts: LowParts, l: *Layout) err[allocator.Error] {
+    if (parts.len == 0) { ret err[allocator.Error].ok{}; }
+    var w:    Work               = Work{f: f, parts: parts, writes: vector.init[u32](a), named: vector.init[u32](a), high: vector.init[u32](a), of: vector.init[u32](a), block: vector.init[u32](a), reads: vector.init[u32](a), heads: vector.init[u32](a), gone: vector.init[bool](a), sums: vector.init[Sum](a)};
+    var held: vector.Vector[u32] = vector.init[u32](a);
+    fin {
+        vector.dnit[u32](?w.writes);
+        vector.dnit[u32](?w.named);
+        vector.dnit[u32](?w.high);
+        vector.dnit[u32](?w.of);
+        vector.dnit[u32](?w.block);
+        vector.dnit[u32](?w.reads);
+        vector.dnit[u32](?w.heads);
+        vector.dnit[bool](?w.gone);
+        vector.dnit[Sum](?w.sums);
+        vector.dnit[u32](?held);
+    }
+    var err_failed: err[allocator.Error] = slice.fill[u32](?w.writes, f.virtuals.len, 0);
+    keep(?err_failed, slice.fill[u32](?w.named, f.virtuals.len, 0));
+    keep(?err_failed, slice.fill[u32](?w.high, f.virtuals.len, NONE));
+    keep(?err_failed, slice.fill[u32](?w.of, f.virtuals.len, NONE));
+    keep(?err_failed, slice.fill[u32](?w.block, f.instructions.len, NONE));
+    keep(?err_failed, slice.fill[u32](?w.reads, f.instructions.len, NONE));
+    keep(?err_failed, slice.fill[u32](?w.heads, f.instructions.len, NONE));
+    keep(?err_failed, slice.fill[bool](?w.gone, f.instructions.len, false));
+    if (sel err_failed.err) { ret err_failed; }
+    survey(?w);
+    val err_gathered: err[allocator.Error] = gather(?w, m, l);
+    if (sel err_gathered.err) { ret err_gathered; }
+    if (w.sums.len == 0)      { ret err[allocator.Error].ok{}; }
+
+    var ops: [4]Operand;
+    var b:   u32 = 0;
+    for (b::usize < f.blocks.len) {
+        val list: Slice[Instruction] = function.instructions(f, b);
+        var k:    usize              = 0;
+        for (k < list.size) {
+            admit(?w, list.data[k], ?ops);
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    var c: usize = 0;
+    for (c < w.sums.len) {
+        var s: *Sum = ?w.sums.data[c];
+        s.ok = settled(?w, s);
+        if (s.ok) {
+            w.heads.data[s.high::usize] = c::u32;
+            w.gone.data[s.add::usize]   = true;
+            if (s.offset != 0) {
+                var at: operand.Symbol = s.symbol;
+                at.addend                                 = at.addend + s.offset;
+                function.data(f, s.high).operands.data[1] = Operand.symbol{at};
+            }
+        }
+        c = c + 1;
+    }
+    unbind(?w);
+    b = 0;
+    for (b::usize < f.blocks.len) {
+        val err_shared: err[allocator.Error] = share(?w, b, ?held, ?ops);
+        if (sel err_shared.err) { ret err_shared; }
+        b = b + 1;
+    }
+    sweep(?w);
+    ret err[allocator.Error].ok{};
+}
