@@ -9,6 +9,134 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-22
+
+An audit of the back end. It fixes wrong code that released versions produce (under `Fixed`, each entry starting `Wrong code`), gives debug information block scopes, lets shaders use tags, takes many more loops into vectors, and changes the library API and the IR text. Some values now pass to and from C differently, so rebuild objects that exchange them. mirl takes mach-std `^11.0.0`, mink `^0.11.0` and masc `^0.10.0`, and a project that depends on mirl and on any of them moves with it.
+
+### Breaking changes
+
+- **Breaking:** failures are reports. `mirl.failure.compiled`, `scheduled`, `verified`, `offered` and the functions of `mirl.failure.word` answer a `mirl.failure.Report{class, subject, function, location}`, so read `report.class`. `mirl.failure.text.Class` is `mirl.failure.report.Class`, still forwarded as `mirl.failure.Class`, and its `refused` case holds a `Rule`. `mirl.pass.refusal.Error` gains `defect`, for a broken promise of mirl's own, and its `convention` holds an `Unpassed`. `mirl.target.abi.call.Error.refused` holds a `Refused{why, subject}`.
+- **Breaking:** every per-type `starved` function is gone, with `mirl.failure.starved` and `mirl.failure.starved_of`. Call `mirl.base.fail.starved[TheErrorType](e)`.
+- **Breaking:** the debug table holds a tree of scopes, each a lexical block or one inlined copy of a function.
+  - `mirl.ir.debug.record.Site` is `record.Scope`. `record.Inlining{call, callee, parent}` is `record.Enclosure{parent, kind}`, where `kind` is `Enclosing.inlined{Inlining{callee, call, source}}` or `Enclosing.block{Lexical{opens, origin}}`, and `call` is optional.
+  - `debug.place.site` is `place.scope`. `place.inlining(t, scope)` answers the innermost inlining at or around a scope, and `place.enclosure` reads one scope.
+  - `Table.sites` is `Table.scopes`, `Error.site` is `Error.scope`, `Metadata.site` is `Metadata.scope`, `builder.site` is `builder.scope`, `remark.Subject.site` is `scope` and `debug.records.Run.site` is `scope`.
+  - `remark.preferred(x, y)` is `remark.preferred(?m.debug, x, y)`, and `remark.own` is private.
+  - `opt.inline.Sites`, `sites_dnit` and `rooted` are replaced by `mirl.opt.scopes`. `ir.text.printer.SITES` and `site_ref` are `SCOPES` and `scope_ref`, and `text.notes.SITE` is `notes.SCOPE`.
+  - `Variable` gains `scope` and `origin`, and `FunctionData` gains `debug`. A literal that leaves them out still builds and means the function's own body and no description.
+- **Breaking:** a union that holds the payloads of a tag states its cases (`Union.cases`). A front end that lowers a tag for a shader states them, steps into a payload with `ptr.member` and lays a constant of one out with one element per member. `opcode.rule.Class.structure` is `Class.membered`, `target.capability.Rules` gains `apart`, `pass.analysis.memory.Place` gains `space` and `target.spirv.emitter.Pointer` gains `over`. `mirl.target.spirv.error.Exposure` and `Exposed.how` are gone.
+- **Breaking:** error types gain cases that an exhaustive match names: `ir.module.Error.payloads`, `ir.type.table.Error.cases` and `tagless`, `ir.debug.table.Error.routine`, and `target.spirv.error.Error.lone_payload` and `relaid`.
+- **Breaking:** the IR text changed.
+  - The debug block has `block s1 = at l4 in s0 from s2;`, `fun u0 = "name": t0 at l0 external;`, `site s0 = "callee" of u0 at l1 in s1;`, where `of`, `at` and `in` are each optional, and `var v0 = "x": t0 at l1 parameter 0 in s0 from v1;`. Types and functions print before scopes, and `#[debug(u0)]` on a function names its description.
+  - A union states its cases as `uni T cases [0, 1] { ... }`.
+  - A call that reaches its callee through a value keeps the callee's declaration, as a `stated` item and `#[stated(label)]` on the call.
+  - A symbol named `zero`, `unspecified` or `spec` is written as a string, and `?a - ?b`, which the printer already wrote, is read.
+  - Printed IR may hold the new opcodes `smin`, `smax`, `umin`, `umax`, `add.words` and `sub.words`, which only passes make.
+- **Breaking:** declarations moved, with the same names and shapes unless noted.
+  - `mirl.fold.algebra`'s types are in `mirl.ir.opcode.algebra`, and `mirl.fold.table`'s are in `mirl.ir.opcode.folding`. The queries stay.
+  - `mirl.target.capability.{Default, Priority, Fused, InvalidProduct, Propagation, Nans}` are in `mirl.ir.type.format`.
+  - `Fact`, `Judgement`, `missing`, `unlaid`, `conditions_within`, `data_within`, `stated_condition` and `slots_stated` are in `mirl.target.capability.stated`. The handle kinds and op sets have modules of their own and are still forwarded from `target.capability`.
+  - From `mirl.ir.module`, `constant_dnit` is `mirl.ir.constant.dnit`, `same_constant`, `all_zero`, `specialized` and `specialization` are in `mirl.ir.constant.classify`, `stated_secrets` and `stated_result` are in `mirl.ir.global`, and `stated_pointers`, `stated_promises` and `promised_type` are in `mirl.ir.function`. `stated_promises` takes the type table where it took the module.
+  - `mirl.opt.packs` is `mirl.transform.packs`. `mirl.legal.abi`'s placement query is in `mirl.legal.abi.passage`. `machine.emit.handover.At` and `NO_OPERAND` are in `machine.emit.site`.
+- **Breaking:** removed, with what to write instead.
+  - `mirl.ir.text.equal` and the `same_*` functions only it used have no replacement.
+  - `opcode.table.pass_only(r)` and `switches(r)` are the row's fields `pass_only` and `switches`.
+  - `base.slice.same_view` and `order_view` are std's `view_eq` and `view_compare`.
+  - The `integer_bits` copies are `ir.type.table.integer_bits`, `aligned_at` is `transform.moves.aligned_at`, `capability.computes_in` is `capability.holds`, `quiet.admits_lane` is `opcode.rule.admits` and `alloc.live.marks_location` is `live.clobbered`.
+  - `transform.region.refused` and `opt.fields.shape.{refused, kept}` are `pass.refusal.refused` and `pushed`.
+  - Functions nothing called: `base.stats.lap`, `ct.probed`, `ir.debug.entry.same`, `ir.text.printer.target_line`, `target.capability.optional` and `reaches_high`, `target.register.machine.stated`, `cli.layout.grouped` and `verb_word`, `cli.source.parse`, `failure.text.placed`, `legal.vector.lanes.store_parts`, `machine.instruction.emits`, `machine.vstate.name_of` and `read` with its record `Read`, `pass.analysis.fresh.objects`, `pass.record.bare`, `structure.region.under` and `transform.aggregate.apart`.
+  - `debug.rows.CODEVIEW` and `SPIRV` and `alloc.allowed.sorted` had no reader. `target.remark.apart` is private.
+- **Breaking:** `failure.text.lead`, `failure.text.headline` and `target.basis.computes_form` lose the parameters that nothing read or that every caller gave the same value.
+- **Breaking:** a target states more about itself, and is refused as incomplete without it: `Capabilities.displacement`, `Arithmetic.select`, `paired` and `chained`, and `Propagation.product`. `Build.table` holds a selection table where a family selects by one, the `POOL` and `STATES` rows are lowerings, and every condition a target declares is checked against the catalog. `machine.compile.Scope`, `Under` and `State` hold one `Bound` record in place of its six parts.
+
+### Added
+
+- DWARF states lexical blocks, the variables of each block and of each inlined copy of a function, and how each function's source declares it, so a debugger no longer shows an inlined function's variables as its caller's or confuses two variables of one name. A front end states the scopes and descriptions.
+- SPIR-V: a tag such as `res` or `opt` works in a shader where its payloads differ in shape, as long as the GPU can express each one. A payload it cannot express is refused by the name of its type, and `mirl.spirv_holding` answers that before a module is built.
+- SPIR-V: a build without `Int8` or `Int16` holds a narrow integer in a record or an array of a shader's own memory in 32 bits, where it was refused.
+- A `naked` function may state `register.noreturn`, which ends a debugger's stack walk there in call frame information and compact unwind.
+- New optimization passes: `widen`, `recount`, `walk`, `tabulate`, `remainder`, `based`, `moves` and `lowpart`. The back end steps `pair`, `constants`, `case`, `zero` and `fuse` are passes too, so `--pass NAME=off` turns any of them off to find which one broke a function.
+- `add.words` and `sub.words` keep the carry of a two-word sum in the flags on x86-64 and AArch64, and `smin`, `smax`, `umin` and `umax` select a minimum or maximum as one operation.
+
+### Changed
+
+- The vectoriser takes loops with more than one store, loops over two element sizes that may overlap, selects such as a clamp, a threshold or an elementwise maximum, narrowing conversions, tests such as `i + 1 < n` and `i <= 1023`, and loops indexed by a 32-bit counter. A conditional minimum or maximum reduction is one instruction per step where a unit has it. A loop left scalar names the operation, dependence or width that stopped it.
+- Loops: unroll-and-jam vectorises a matrix product nested under a third loop, strength reduction steps a stride that the loop does not change, loops read arrays through stepped pointers where a target's addressing is weak, and the remainder of a vector loop is no longer unrolled.
+- Branches: cases that share a target test one bit mask, a comparison of a select between constants folds, chains that only hand on constants read a table, more chains become switches, and two clamping `if`s in a row become selects.
+- A target without an instruction for a select, such as RISC-V without Zicond, keeps the branch.
+- A value stored in a loop short of registers stays in its register for its next read. A quotient and a remainder of the same operands take one division. Small records move through vector registers. Addresses computed as integers fold into their accesses.
+- x86-64: a select between two floats by comparing them stays in vector registers, as `minss`, `maxss` or a masked choice. `avx512f` alone rotates 512-bit lanes.
+- AArch64: compare chains use `ccmp`, and more shifts, masks, extensions, multiply-adds and selects take one instruction. A load or store of a global takes the low half of its address, and register copies are `orr`.
+- RISC-V: a load of a global takes the low part of its address, narrow loads extend by zeros where that is wanted, shifted constants build in one register, and allocation prefers registers that compressed instructions can name.
+- Compile time no longer grows quadratically or worse with long blocks, deep loop nests, long `if` chains and the range queries under them, many stores or calls on one local, large debug tables, chains of shader pointer parameters, or many SPIR-V constants and types.
+- The verifier refuses more of what a front end may not write: a placed entry or an opcode only a pass makes, a call stating another convention than its callee (which misplaced its arguments), an initial value holding a thread-local address through a subtraction, and an inline `imm` constraint that states a value.
+- A result of several pointers may promise each of them `fresh`.
+- The allocation checker tracks how many bits of a value each place holds, so it catches a copy that is too narrow.
+
+### Fixed
+
+- Wrong code, x86-64 and AArch64 at `-O`: a vectorised loop that stored an element and then loaded it in the same trip, such as `d[i] = a[i] + 1; s += b[i]` with `b` the same array as `d`, summed the old values.
+- Wrong code, x86-64, AArch64 and RISC-V: in a function that does not require constant time, a `declassify` of an address or a comparison that another instruction computed again could read a register nothing had written.
+- Wrong code, x86-64 at `-O`: a tag's case that was both tested and chosen by a select could be read from an unwritten register.
+- Wrong code, x86-64 at every level: a value an expansion held wider than its type lost bits across a spill, in per-lane shifts of small vectors and in conversions of floats to unsigned integers.
+- Wrong code, x86-64 and AArch64 at every level: widening the high half of a vector of 4 or 8 bytes read past it and gave zeros or other lanes.
+- Wrong code, AArch64 at every level: widening half of a vector to lanes 4 or 8 times as wide gave wrong lanes.
+- Wrong code, x86-64-v4: `and`, `or`, exclusive or and `not` of a condition vector of up to 8 lanes were selected as vector register instructions that named mask registers.
+- Wrong code, every target at `-O`:
+  - A pair of masked shifts joined by exclusive or or by addition became a rotate, which is wrong where the count is a multiple of the width.
+  - A product stepped by strength reduction was wrong in a loop entered by two edges of one branch.
+  - Unroll-and-jam tested a `fresh` pointer for overlap against an unrelated value, so it could jam a nest whose arrays alias.
+  - After a `fresh` function was expanded in place, a pointer it chose between two fresh objects could be taken apart from both, so a load missed a store.
+  - A vectorised loop with a negative constant bound ran about 2^32 trips where the counter is as wide as an address, as an `i32` on wasm32 with `simd128`.
+- Wrong code, wasm: a call whose result was both branched on and passed to a block ran twice.
+- Wrong code, AArch64 at `-O`: load and store pairing moved accesses across fences, acquire loads and relaxed atomic loads, and merged two volatile loads into one.
+- Wrong code, x86-64 at `-O`, from IR text or the builder: volatile masked accesses could be merged into one or lose the flag.
+- Wrong code, AArch64 and x86-64 at `-O`: a folded `fma` of infinity, zero and a quiet NaN, and on x86-64 a folded operation on two NaNs, gave another NaN than the instruction.
+- Wrong code, every level, two-word `atomic.nand` on AArch64 and on x86-64 with `cx16`: only the low word was inverted.
+- Wrong code, every level:
+  - A `mem.copy` or `mem.fill` whose length was proven zero but was not a constant could take the wrong branch.
+  - From IR text or the builder, a `ptr.add` count narrower than a pointer was not sign extended, and a narrow copy or fill length wrote outside its destination.
+  - On wasm, from IR text, folding an offset into an access could make an access in bounds trap.
+- Wrong code in calls to and from C:
+  - x86-64 and AArch64: a C `bool` parameter or result was read as the whole register, so junk above its byte, which the convention allows, could make a false one true.
+  - x86-64 System V: a narrow argument is now extended as its signature states. A front end states the extension.
+  - x86-64 System V and AArch64: a vector of 1, 2 or 4 bytes passes in a register, where it went through memory.
+  - RISC-V 64 and wasm32: a narrow integer member of a record received from C is extended before it is read. A wasm function taking a record of one `i1` is no longer refused.
+  - AArch64, RISC-V 64 and Windows x64 at `-O`: one large value passed as two arguments by reference was one object, so a C or assembly callee writing one changed the other.
+  - x86-64 builds whose registers are narrower than a 32 or 64 byte vector: on the stack it sits at a multiple of its size, under System V and Windows.
+  - AArch64 on Apple platforms: small composites, short vectors and 16 byte aligned arguments are placed as Apple's convention states.
+  - AArch64 Linux: a record with a raised alignment is passed at its members' alignment.
+  - RISC-V ILP32E: an unnamed two-word value takes the next two registers.
+  - wasm: a structure of one vector had a signature that did not match C's, which failed the link.
+- Wrong code, SPIR-V:
+  - At `-O`, an unrolled loop whose trip count differs between invocations ran one trip in different copies, so a subgroup operation met only some of them.
+  - A barrier in a cycle entered at two blocks was copied, so invocations waited at different barriers.
+  - Atomics and fences did not order all shared memory.
+  - An image or a binding written through a block parameter, or by `mem.copy` or `mem.fill`, could be declared `NonWritable`, and writes the source forbids compiled.
+  - An array of images indexed at run time lacked its capability and `NonUniform`, so a device could read another image. A build without the capability is now refused.
+- SPIR-V: invalid modules for a constant built from a specialization constant, an image or sampler chosen by a branch, and a fragment input holding a union of integers.
+- Debug information: `break` on a function stops after its parameters are stored. Optimized builds no longer give a variable a register or spill slot that holds something else, or a vectorised loop's variables their values from before it.
+- A debug build for Windows x64, or a stack walk through it, now unwinds from the page probe routine and from epilogues. AArch64 frames past 4095 bytes state their frame address at each instruction.
+- COFF: the initializer table and every other section that is read-only once relocated, such as `.CRT$XCU`, is stated read-only as the C runtime's are. Microsoft's linker keeps a writable one apart, so its initializers might never run.
+- A function in a named section instantiated by two modules is defined once at link.
+- A loop that accumulates into two block parameters no longer makes the compiler run out of memory, and a branch with two edges into one block no longer crashes it at `-O`.
+- A function that states `vectorise(never)` still has its tail calls made into loops, so deep recursion does not overflow the stack. A promoted local no longer stops a tail call.
+- Valid programs that were refused now compile: masks of more than 8 lanes on x86-64-v4, three-input logic under `avx512f` or `avx512bw` without `avx512vl`, values in `xmm16` and up, one-lane 64-bit vectors on AArch64, short vectors passed under RISC-V `v`, both halves of a vector below AVX, a narrow counter at `-O`, a wide division on RISC-V without M, a switch with no cases on wasm and SPIR-V, an inline block operand that is a far stack slot or a constant such as the width of `ubfx`, and `--verify` of a hoisted slot address.
+- Constant-time functions that were refused now compile: a record stored whole from registers, secret `zmm` values on x86-64-v4, secret float bitcasts and bit counts on AArch64, public two-word atomics, and long vector runs on RISC-V with `zvl256b`. A soft constant-time function builds for Darwin AArch64.
+- Optimized builds with debug information no longer fail in `dce` on dead vector operations.
+- `mirl fmt --write` kept only the text before a NUL byte, and replaced a symlink with a file.
+- IR text: a call of more than 64 arguments prints, and a debug piece past 32 bits or of no size is refused.
+- Refusals say what was wrong and where, where the wasm and SPIR-V back ends said only that the module was not compiled. Running out of memory is reported as that, and a failure of mirl's own checks is an internal error rather than refused input. A refused target no longer prints freed memory, and a convention's refusal names the cause.
+- Library: a body edit that fails for memory leaves the body unchanged, `body.relocate` refuses every terminator, and `builder.value` takes the callee declaration stated for it.
+
+### Security
+
+- A constant-time function accepted a secret mask on `load.masked` and `store.masked` on x86-64-v4, so which lanes were accessed depended on a secret.
+- A constant-time function could share one stack slot between a private local and one handed to a callee, and then passed a branch on a secret.
+- A jump out of an inline block in a constant-time function was not checked, so it could leave with a secret in a register.
+- Linux AArch64: a static library or an object linked by another toolchain never ran the timing probe, so soft constant-time functions ran with `DIT` off.
+- The check of which selection rules read a secret follows it through results and fixed registers.
+
 ## [0.34.11] - 2026-12-22
 
 ### Added
