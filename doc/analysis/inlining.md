@@ -53,9 +53,9 @@ the expansion splits the call's block after the call (`body.split_block`): the i
 whose parameters take the call's results. every reachable block of the callee is copied in reverse postorder with its
 parameters, the entry's taking the call's arguments it carries by a branch in the call's place, each return becomes a
 branch to the new block passing what it returns, and each slot of the callee is made at the head of the caller's entry
-block. each copied instruction keeps its metadata record whole and each copied record its variable, and where the call
-states a location the copies are inlined through a site of the debug table naming the call and the callee, a site the
-callee's code was itself inlined through re-rooted under it.
+block. each copied instruction keeps the rest of its metadata record whole, and in a module that describes its
+source the copies stand under a site of the debug table naming the call and the callee, with each scope and variable of
+the callee they name made again under it (`mirl.opt.scopes`, doc/ir/debug.md).
 
 a call hands its result over once, and so does its copy. where every return of the callee hands back whole the
 slot it built its result in and the call's one result is stored whole into memory the callee cannot name, the

@@ -16,9 +16,23 @@
 # addressing is physical, and a target whose addressing is logical keeps the
 # typed forms, which reach memory through access chains.
 #
+# the constant of an offset index joins the sum too (`folded`), which leaves an
+# address the program never forms, and one that may lie outside the address
+# space: `a + i` where only `a + i + k` is an element. where an access adds a
+# displacement without wrapping (`Displacement.exact`), as wasm's memarg, the
+# access would fault there, so the constant is taken out only where the range of
+# the index (`mirl.pass.analysis.range`) puts that address in the space.
+#
 # an address read or formed as a number, by `ptrtoint` or `inttoptr`, is put at the width of its pointer: an integer
 # of another width is zero-extended or truncated to it, as the ir states, so a target selects each at the pointer's
 # width alone.
+#
+# a byte count of a `ptr.add` is read as signed at its own width, and a length of a `mem.copy` or `mem.fill` as unsigned
+# at its own, so each of another width than the pointer's is put at the pointer's width here too: a count sign-extended
+# or truncated, a length zero-extended. every pass after this one reads both as words of the pointer's width and no
+# register's upper bits are read as part of a narrower one. a length wider than the pointer is left as it is, since its
+# bytes past the address space are refused or trapped on where wide integers are legalised (`mirl.legal.wide`), never
+# cut off.
 #
 # the folding is an extension or truncation, a multiply and an add, with no
 # branch and no memory access, so it keeps constant time. a result keeps its
@@ -33,16 +47,20 @@ use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
 
-use std.allocator;
-use std.allocator.arena;
+use std.collections.slice.Slice;
 
+use mirl.fold.word;
+use mirl.fold.word.Wide;
 use mirl.ir.body;
 use mirl.ir.body.Records;
 use mirl.ir.function.Body;
+use mirl.ir.id.Block;
 use mirl.ir.id.Instruction;
-use mirl.ir.id.NO_INSTRUCTION;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
+use mirl.ir.metadata.Flags;
+use mirl.ir.metadata.NO_FLAGS;
 use mirl.ir.module;
 use opcode_row: mirl.ir.opcode.row;
 use mirl.ir.opcode.row.Immediate;
@@ -56,6 +74,12 @@ use mirl.ir.type.table;
 use mirl.ir.type.table.Type;
 use mirl.ir.value.Def;
 use mirl.pass.analysis;
+use mirl.pass.analysis.range;
+use mirl.pass.analysis.range.Range;
+use mirl.pass.analysis.range.Ranges;
+use mirl.pass.analysis.read;
+use mirl.pass.cache;
+use mirl.pass.cache.Cache;
 use mirl.pass.record.Context;
 use mirl.pass.record.Ground;
 use mirl.pass.record.Kind;
@@ -70,12 +94,15 @@ use mirl.target.layout.Layout;
 use target_record: mirl.target.record;
 use mirl.target.steps;
 use mirl.transform.emit;
+use mirl.transform.emit.Made;
+use mirl.transform.emit.NOTHING;
 use mirl.transform.emit.Past;
+use mirl.transform.emit.Rewriting;
 use mirl.transform.emit.Site;
 
 # the pass: it adds instructions in front of the typed addresses it folds and
 # never touches an edge or a block
-pub val ADDRESS: Pass = Pass{name: "address", kind: Kind.legalise{}, scope: Scope.function{visit}, time: Time.keeps{}, applies: physical};
+pub val ADDRESS: Pass = Pass{name: "address", kind: Kind.legalise{}, scope: Scope.function{visit}, needs: analysis.OF_RANGES, time: Time.keeps{}, applies: physical};
 
 # whether a target's addresses are numbers a byte offset is added to
 fun physical(g: *Ground) bool {
@@ -84,53 +111,51 @@ fun physical(g: *Ground) bool {
 
 # one visit
 # ---
-# site:    the function being rewritten
-# layout:  the target's data layout of the module's types
-# changed: the function was changed
+# site:   the function being rewritten
+# layout: the target's data layout of the module's types
+# cache:  the analyses the ranges are read from
+# wraps:  whether an access takes the sum of its base and its displacement modulo the address's width
+# pinned: the function's ranges were pinned (`ranges`), and are unpinned when the visit ends
+# was:    the analyses pinned before them, which the unpin restores
 rec Work {
-    site:    Site;
-    layout:  Layout;
-    changed: bool;
+    site:   *Site;
+    layout: Layout;
+    cache:  *Cache;
+    wraps:  bool;
+    pinned: bool;
+    was:    cache.Set;
 }
 
+# the refusal of a type the type table could not answer for
 fun types_failed[T](e: table.Error) res[T, refusal.Error] {
     ret res[T, refusal.Error].err{refusal.Error.ir{module.Error.types{e}}};
 }
 
-fun unlaid[T](what: str) res[T, refusal.Error] {
-    ret res[T, refusal.Error].err{refusal.Error.reason{what}};
+# the refusal of an address that is not as its row states, which the verifier admits none of, by what it breaks
+fun misstated[T](what: str) res[T, refusal.Error] {
+    ret res[T, refusal.Error].err{refusal.Error.defect{what}};
 }
 
-# the type a subject of a row names in an instruction: an operand's, or the
-# one a type immediate holds
+# the type a subject of a typed address's row names (`read.subject`), refused where the instruction holds none
 fun subject_type(s: *Site, d: *InstructionData, at: Subject) res[Type, refusal.Error] {
-    if (sel at.operand) {
-        val n: u32 = at.operand;
-        if (n::usize < d.operands.len) { ret res[Type, refusal.Error].ok{s.b.values.data[d.operands.data[n]].type}; }
-    }
-    if (sel at.immediate) {
-        val n: u32 = at.immediate;
-        if (n::usize < d.immediates.len) {
-            val imm: Immediate = d.immediates.data[n];
-            if (sel imm.ty) { ret res[Type, refusal.Error].ok{imm.ty}; }
-        }
-    }
-    ret unlaid[Type]("a typed address whose row names a type the instruction does not hold");
+    val opt_type: opt[Type] = read.subject(s.b, d, at);
+    if (sel opt_type.none) { ret misstated[Type]("a typed address whose row names a type the instruction does not hold"); }
+    ret res[Type, refusal.Error].ok{opt_type.some};
 }
 
 # the address space of a pointer type
 fun space_of(w: *Work, pointer: Type) res[u32, refusal.Error] {
     val res_shape: res[table.Shape, table.Error] = table.shape(?w.site.m.types, pointer);
     if (sel res_shape.err)           { ret types_failed[u32](res_shape.err); }
-    if (!(sel res_shape.ok.pointer)) { ret unlaid[u32]("a typed address whose address is not a pointer"); }
+    if (!(sel res_shape.ok.pointer)) { ret misstated[u32]("a typed address whose address is not a pointer"); }
     ret res[u32, refusal.Error].ok{res_shape.ok.pointer.space};
 }
 
 # the integer as wide as an address into a space
 fun word_of(w: *Work, space: u32) res[Type, refusal.Error] {
     val res_bits: res[opt[u32], target_record.Error] = layout.address_bits(?w.layout, space);
-    if (sel res_bits.err)     { ret unlaid[Type]("a typed address of a pointer with no size in memory"); }
-    if (sel res_bits.ok.none) { ret unlaid[Type]("a typed address of a pointer with no size in memory"); }
+    if (sel res_bits.err)     { ret res[Type, refusal.Error].err{refusal.unlaid(res_bits.err, "a typed address of a pointer with no size in memory")}; }
+    if (sel res_bits.ok.none) { ret res[Type, refusal.Error].err{refusal.Error.reason{"a typed address of a pointer with no size in memory"}}; }
     val res_made: res[Type, table.Error] = table.intern(?w.site.m.types, table.Shape.integer{table.Integer{width: res_bits.ok.some}});
     if (sel res_made.err) { ret types_failed[Type](res_made.err); }
     ret res[Type, refusal.Error].ok{res_made.ok};
@@ -138,37 +163,82 @@ fun word_of(w: *Work, space: u32) res[Type, refusal.Error] {
 
 # the byte offset of the member a row names in a space
 fun member_offset(w: *Work, d: *InstructionData, mb: Member, space: u32) res[u64, refusal.Error] {
-    val res_subject_type: res[Type, refusal.Error] = subject_type(?w.site, d, mb.of);
+    val res_subject_type: res[Type, refusal.Error] = subject_type(w.site, d, mb.of);
     if (sel res_subject_type.err)           { ret res[u64, refusal.Error].err{res_subject_type.err}; }
-    if (mb.slot::usize >= d.immediates.len) { ret unlaid[u64]("a member address whose row names no member immediate"); }
+    if (mb.slot::usize >= d.immediates.len) { ret misstated[u64]("a member address whose row names no member immediate"); }
     val imm: Immediate = d.immediates.data[mb.slot];
-    if (!(sel imm.member)) { ret unlaid[u64]("a member address whose member immediate holds no index"); }
+    if (!(sel imm.member)) { ret misstated[u64]("a member address whose member immediate holds no index"); }
     val res_offset: res[u64, target_record.Error] = layout.offset(?w.layout, res_subject_type.ok, space, imm.member);
-    if (sel res_offset.err) { ret unlaid[u64]("a member address of a structure the data layout does not place"); }
+    if (sel res_offset.err) { ret res[u64, refusal.Error].err{refusal.unlaid(res_offset.err, "a member address of a structure the data layout does not place")}; }
     ret res[u64, refusal.Error].ok{res_offset.ok};
 }
 
 # the address a constant offset `bytes` from `address` is one add from, summed with the offset of an outer constant
 # add (`emit.past`) and wrapped to a word of `bits`. an address that adds an offset index `i + k` of a constant `k`,
-# as a pair of unrolled trips reads its second element at, is the address plus `i`, made ahead of `i`'s typed address,
-# with `k` joining the sum, so the constant reaches the displacement
-fun folded(w: *Work, i: Instruction, address: Value, bytes: u64, bits: u32) Past {
+# as a pair of unrolled trips reads its second element at, is the address plus that `i`, made ahead of the typed
+# address, with `k` joining the sum, so the constant reaches the displacement, where the address plus `i` is one an
+# access may name with a displacement (`split`)
+# ---
+# w:       the visit
+# i:       the typed address
+# address: the address it is formed from
+# bytes:   its own constant offset
+# bits:    the address's width
+# ret:     the address it is one add from and how far past that it lies, or why a range was refused
+fun folded(w: *Work, i: Instruction, address: Value, bytes: u64, bits: u32) res[Past, refusal.Error] {
     var at:        Past      = Past{base: address, bytes: bytes};
-    val opt_outer: opt[Past] = emit.past(?w.site, address);
+    val opt_outer: opt[Past] = emit.past(w.site, address);
     if (sel opt_outer.some) {
         at.base  = opt_outer.some.base;
         at.bytes = bytes + opt_outer.some.bytes;
     }
     or {
-        val opt_index: opt[Offset] = offset_index(w, address);
-        if (sel opt_index.some) {
-            emit.begin(?w.site, i);
-            at.base  = emit.binary(?w.site, opcode_table.PTR_ADD, opt_index.some.from, opt_index.some.index);
-            at.bytes = bytes + opt_index.some.bytes;
+        val res_split: res[opt[Offset], refusal.Error] = split(w, i, address, bits);
+        if (sel res_split.err) { ret res[Past, refusal.Error].err{res_split.err}; }
+        if (sel res_split.ok.some) {
+            val o: Offset = res_split.ok.some;
+            emit.begin(w.site, i);
+            at.base  = emit.binary(w.site, opcode_table.PTR_ADD, o.from, o.index);
+            at.bytes = bytes + o.bytes;
         }
     }
     at.bytes = steps.wrap(at.bytes, bits);
-    ret at;
+    ret res[Past, refusal.Error].ok{at};
+}
+
+# the parts of an address of an offset index (`offset_index`) where an access may name `from + index` with a
+# displacement: always where it wraps their sum, and elsewhere where the index is not negative and its sum with the
+# constant does not pass the greatest signed value. `from + index` then lies at or past `from`, and at or below
+# whatever address a displacement from zero up reaches from it, so inside the address space as those two are
+fun split(w: *Work, i: Instruction, address: Value, bits: u32) res[opt[Offset], refusal.Error] {
+    val opt_parts: opt[Offset] = offset_index(w, address, bits);
+    if (w.wraps || sel opt_parts.none) { ret res[opt[Offset], refusal.Error].ok{opt_parts}; }
+    val spot: Place = w.site.b.instructions.data[i].place;
+    if (!(sel spot.placed)) { ret res[opt[Offset], refusal.Error].ok{opt[Offset].none{}}; }
+    val res_ranges: res[*Ranges, refusal.Error] = ranges(w);
+    if (sel res_ranges.err) { ret res[opt[Offset], refusal.Error].err{res_ranges.err}; }
+    if (sel opt_parts.some) {
+        val res_index: res[Range, refusal.Error] = range.range_at(res_ranges.ok, opt_parts.some.index, spot.placed);
+        if (sel res_index.err) { ret res[opt[Offset], refusal.Error].err{res_index.err}; }
+
+        # the least index that is negative, or whose sum with a constant from zero up passes the greatest signed value
+        var past: Wide = word.least(bits);
+        if (word.compare(word.small(opt_parts.some.bytes), past) < 0) { past = word.sub_at(past, word.small(opt_parts.some.bytes), bits); }
+        if (word.compare(res_index.ok.hi, past) < 0)                  { ret res[opt[Offset], refusal.Error].ok{opt_parts}; }
+    }
+    ret res[opt[Offset], refusal.Error].ok{opt[Offset].none{}};
+}
+
+# the function's ranges, pinned the first time they are asked, as folding a typed address changes no value and so
+# leaves them standing through the visit
+fun ranges(w: *Work) res[*Ranges, refusal.Error] {
+    if (!w.pinned) {
+        val res_was: res[cache.Set, refusal.Error] = cache.pin(w.cache, w.site.f, analysis.OF_RANGES);
+        if (sel res_was.err) { ret res[*Ranges, refusal.Error].err{res_was.err}; }
+        w.was    = res_was.ok;
+        w.pinned = true;
+    }
+    ret analysis.ranges_of(w.cache, w.site.f);
 }
 
 # an address `ptr.add(a, i + k)` of an offset index
@@ -182,9 +252,11 @@ rec Offset {
     bytes: u64;
 }
 
-# the parts of an address `ptr.add(a, i + k)` of a constant `k`, none for any other address or one marked secret
-fun offset_index(w: *Work, address: Value) opt[Offset] {
-    val s:   *Site = ?w.site;
+# the parts of an address `ptr.add(a, i + k)` of a constant `k` whose sum is as wide as the address, `bits`, none for any
+# other address or one marked secret. a sum of another width wraps at that width, not where the address does, so its
+# parts do not stand for it
+fun offset_index(w: *Work, address: Value, bits: u32) opt[Offset] {
+    val s:   *Site = w.site;
     val def: Def   = s.b.values.data[address].def;
     if (!(sel def.result)) { ret opt[Offset].none{}; }
     val d: *InstructionData = ?s.b.instructions.data[def.result.instruction];
@@ -193,6 +265,9 @@ fun offset_index(w: *Work, address: Value) opt[Offset] {
     if (!(sel sum.result)) { ret opt[Offset].none{}; }
     val e: *InstructionData = ?s.b.instructions.data[sum.result.instruction];
     if (e.opcode != opcode_table.ADD || e.operands.len != 2 || module.secret_in(s.m, s.f, e.metadata.secret)) { ret opt[Offset].none{}; }
+    val res_width: res[u32, table.Error] = table.width(?s.m.types, s.b.values.data[d.operands.data[1]].type);
+    if (sel res_width.err)    { ret opt[Offset].none{}; }
+    if (res_width.ok != bits) { ret opt[Offset].none{}; }
     val opt_k: opt[u64] = emit.known(s, e.operands.data[1]);
     if (sel opt_k.none) { ret opt[Offset].none{}; }
     ret opt[Offset].some{Offset{from: d.operands.data[0], index: e.operands.data[0], bytes: opt_k.some}};
@@ -200,14 +275,14 @@ fun offset_index(w: *Work, address: Value) opt[Offset] {
 
 # the stride of the array a row names in a space, in bytes
 fun element_stride(w: *Work, d: *InstructionData, ix: Indexed, space: u32) res[u64, refusal.Error] {
-    val res_subject_type: res[Type, refusal.Error] = subject_type(?w.site, d, ix.of);
+    val res_subject_type: res[Type, refusal.Error] = subject_type(w.site, d, ix.of);
     if (sel res_subject_type.err) { ret res[u64, refusal.Error].err{res_subject_type.err}; }
     val res_step: res[u64, target_record.Error] = layout.stride(?w.layout, res_subject_type.ok, space);
-    if (sel res_step.err) { ret unlaid[u64]("an element address of an array the data layout does not lay out"); }
+    if (sel res_step.err) { ret res[u64, refusal.Error].err{refusal.unlaid(res_step.err, "an element address of an array the data layout does not lay out")}; }
     ret res[u64, refusal.Error].ok{res_step.ok};
 }
 
-# the index read as signed at the width of the word
+# the index or byte count read as signed at the width of the word
 fun widened(s: *Site, index: Value, word_type: Type, bits: u32) res[Value, refusal.Error] {
     val res_width: res[u32, table.Error] = table.width(?s.m.types, s.b.values.data[index].type);
     if (sel res_width.err)   { ret types_failed[Value](res_width.err); }
@@ -218,33 +293,27 @@ fun widened(s: *Site, index: Value, word_type: Type, bits: u32) res[Value, refus
 
 # the address of typed address `i` at a constant `bytes` past `from`: `from` itself where `bytes` is zero and it is of
 # the address's type and no more secret, else a `ptr.add` of the word in the slot of `i`
-fun placed(w: *Work, i: Instruction, from: Value, bytes: u64, word: Type) err[refusal.Error] {
-    val s:   *Site = ?w.site;
+fun placed(w: *Work, i: Instruction, from: Value, bytes: u64, word: Type) res[Made, refusal.Error] {
+    val s:   *Site = w.site;
     val old: Value = s.b.instructions.data[i].results.data[0];
     if (bytes == 0 && table.same(s.b.values.data[from].type, s.b.values.data[old].type) && (s.b.values.data[old].secret || !s.b.values.data[from].secret)) {
         val err_forwarded: err[refusal.Error] = refusal.edit(body.replace(s.m, s.f, old, from, Records.follow{}));
-        if (sel err_forwarded.err) { ret err_forwarded; }
-        val err_gone: err[refusal.Error] = refusal.edit(body.erase(s.m, s.f, i));
-        if (sel err_gone.err) { ret err_gone; }
-        w.changed = true;
-        ret err[refusal.Error].ok{};
+        if (sel err_forwarded.err) { ret res[Made, refusal.Error].err{err_forwarded.err}; }
+        ret emit.rewritten(refusal.edit(body.erase(s.m, s.f, i)));
     }
     val res_offset: res[Value, refusal.Error] = emit.word_constant(s, word, bytes);
-    if (sel res_offset.err) { ret err[refusal.Error].err{res_offset.err}; }
+    if (sel res_offset.err) { ret res[Made, refusal.Error].err{res_offset.err}; }
     emit.begin(s, i);
     emit.end(s, i);
     emit.binary(s, opcode_table.PTR_ADD, from, res_offset.ok);
-    val err_built: err[refusal.Error] = emit.done(s);
-    if (sel err_built.err) { ret err_built; }
-    w.changed = true;
-    ret err[refusal.Error].ok{};
+    ret emit.rewritten(emit.done(s));
 }
 
 # an address read or formed as a number of a width not the pointer's, made one at the pointer's width: `inttoptr` of a
 # narrower integer takes its zero extension and of a wider one its low bits, and `ptrtoint` to a narrower integer is
 # the low bits of the address and to a wider one its zero extension
-fun numbered(w: *Work, i: Instruction) err[refusal.Error] {
-    val s:       *Site            = ?w.site;
+fun numbered(w: *Work, i: Instruction) res[Made, refusal.Error] {
+    val s:       *Site            = w.site;
     val d:       *InstructionData = ?s.b.instructions.data[i];
     val forming: bool             = d.opcode == opcode_table.INTTOPTR;
     val x:       Value            = d.operands.data[0];
@@ -255,14 +324,14 @@ fun numbered(w: *Work, i: Instruction) err[refusal.Error] {
         number  = s.b.values.data[x].type;
     }
     val res_space: res[u32, refusal.Error] = space_of(w, pointer);
-    if (sel res_space.err) { ret err[refusal.Error].err{res_space.err}; }
+    if (sel res_space.err) { ret res[Made, refusal.Error].err{res_space.err}; }
     val res_word_type: res[Type, refusal.Error] = word_of(w, res_space.ok);
-    if (sel res_word_type.err) { ret err[refusal.Error].err{res_word_type.err}; }
+    if (sel res_word_type.err) { ret res[Made, refusal.Error].err{res_word_type.err}; }
     val res_bits: res[u32, table.Error] = table.width(?s.m.types, res_word_type.ok);
-    if (sel res_bits.err) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.types{res_bits.err}}}; }
+    if (sel res_bits.err) { ret res[Made, refusal.Error].err{refusal.Error.ir{module.Error.types{res_bits.err}}}; }
     val res_width: res[u32, table.Error] = table.width(?s.m.types, number);
-    if (sel res_width.err)           { ret err[refusal.Error].err{refusal.Error.ir{module.Error.types{res_width.err}}}; }
-    if (res_width.ok == res_bits.ok) { ret err[refusal.Error].ok{}; }
+    if (sel res_width.err)           { ret res[Made, refusal.Error].err{refusal.Error.ir{module.Error.types{res_width.err}}}; }
+    if (res_width.ok == res_bits.ok) { ret NOTHING; }
     # the conversion from a narrower integer to a wider one, and back
     var widen:  Opcode = opcode_table.EXT_U;
     var narrow: Opcode = opcode_table.TRUNC;
@@ -281,73 +350,163 @@ fun numbered(w: *Work, i: Instruction) err[refusal.Error] {
         emit.end(s, i);
         emit.convert(s, narrow, address, number);
     }
-    val err_built: err[refusal.Error] = emit.done(s);
-    if (sel err_built.err) { ret err_built; }
-    w.changed = true;
-    ret err[refusal.Error].ok{};
+    ret emit.rewritten(emit.done(s));
 }
 
-# fold an instruction if its row forms a typed address, and put an address read or formed as a number at the
-# pointer's width
-fun fold(w: *Work, i: Instruction) err[refusal.Error] {
-    val s: *Site            = ?w.site;
+# the byte count of `ptr.add` `i` put at the pointer's width where it has another, read as signed
+fun counted(w: *Work, i: Instruction) res[Made, refusal.Error] {
+    val s: *Site            = w.site;
+    val d: *InstructionData = ?s.b.instructions.data[i];
+    if (d.operands.len != 2) { ret NOTHING; }
+    val from:     Value                    = d.operands.data[0];
+    val count:    Value                    = d.operands.data[1];
+    val flags:    Flags                    = d.metadata.flags;
+    val res_word: res[Word, refusal.Error] = word_at(w, from);
+    if (sel res_word.err) { ret res[Made, refusal.Error].err{res_word.err}; }
+    val word:      Word                  = res_word.ok;
+    val res_width: res[u32, table.Error] = table.width(?s.m.types, s.b.values.data[count].type);
+    if (sel res_width.err)         { ret res[Made, refusal.Error].err{refusal.Error.ir{module.Error.types{res_width.err}}}; }
+    if (res_width.ok == word.bits) { ret NOTHING; }
+
+    # a constant count stays one, which selection folds into the access
+    var wide:      Value    = 0;
+    val opt_known: opt[i64] = emit.signed_in(s.m, s.b, count);
+    if (sel opt_known.some) {
+        val res_wide: res[Value, refusal.Error] = emit.word_constant(s, word.type, steps.wrap(opt_known.some::u64, word.bits));
+        if (sel res_wide.err) { ret res[Made, refusal.Error].err{res_wide.err}; }
+        wide = res_wide.ok;
+        emit.begin(s, i);
+    }
+    or {
+        emit.begin(s, i);
+        val res_wide: res[Value, refusal.Error] = widened(s, count, word.type, word.bits);
+        if (sel res_wide.err) { ret res[Made, refusal.Error].err{res_wide.err}; }
+        wide = res_wide.ok;
+    }
+    emit.end(s, i);
+    emit.flags(s, flags);
+    emit.binary(s, opcode_table.PTR_ADD, from, wide);
+    emit.flags(s, NO_FLAGS);
+    ret emit.rewritten(emit.done(s));
+}
+
+# the length of `mem.copy` or `mem.fill` `i` put at the pointer's width where it is narrower, read as unsigned
+fun measured(w: *Work, i: Instruction) res[Made, refusal.Error] {
+    val s: *Site            = w.site;
+    val d: *InstructionData = ?s.b.instructions.data[i];
+    if (d.operands.len != 3 || d.immediates.len != 1) { ret NOTHING; }
+    val code:     Opcode                   = d.opcode;
+    val flags:    Flags                    = d.metadata.flags;
+    var ops:      [3]Value                 = [3]Value{d.operands.data[0], d.operands.data[1], d.operands.data[2]};
+    var imm:      [1]Immediate             = [1]Immediate{d.immediates.data[0]};
+    val res_word: res[Word, refusal.Error] = word_at(w, ops[0]);
+    if (sel res_word.err) { ret res[Made, refusal.Error].err{res_word.err}; }
+    val word:      Word                  = res_word.ok;
+    val res_width: res[u32, table.Error] = table.width(?s.m.types, s.b.values.data[ops[2]].type);
+    if (sel res_width.err)         { ret res[Made, refusal.Error].err{refusal.Error.ir{module.Error.types{res_width.err}}}; }
+    if (res_width.ok >= word.bits) { ret NOTHING; }
+
+    # a constant length stays one, which decides how the bytes are moved
+    val opt_known: opt[u64] = emit.known(s, ops[2]);
+    if (sel opt_known.some) {
+        val res_wide: res[Value, refusal.Error] = emit.word_constant(s, word.type, steps.wrap(opt_known.some, res_width.ok));
+        if (sel res_wide.err) { ret res[Made, refusal.Error].err{res_wide.err}; }
+        ops[2] = res_wide.ok;
+        emit.begin(s, i);
+    }
+    or {
+        emit.begin(s, i);
+        ops[2] = emit.convert(s, opcode_table.EXT_U, ops[2], word.type);
+    }
+    emit.end(s, i);
+    emit.flags(s, flags);
+    emit.emit(s, code, Slice[Value]{data: ?ops[0], size: $length_of(ops)}, Slice[Immediate]{data: ?imm[0], size: $length_of(imm)});
+    emit.flags(s, NO_FLAGS);
+    ret emit.rewritten(emit.done(s));
+}
+
+# the integer as wide as an address
+# ---
+# type: the integer
+# bits: its width
+rec Word {
+    type: Type;
+    bits: u32;
+}
+
+# the integer as wide as an address of a value's pointer type
+fun word_at(w: *Work, address: Value) res[Word, refusal.Error] {
+    val res_space: res[u32, refusal.Error] = space_of(w, w.site.b.values.data[address].type);
+    if (sel res_space.err) { ret res[Word, refusal.Error].err{res_space.err}; }
+    val res_type: res[Type, refusal.Error] = word_of(w, res_space.ok);
+    if (sel res_type.err) { ret res[Word, refusal.Error].err{res_type.err}; }
+    val res_bits: res[u32, table.Error] = table.width(?w.site.m.types, res_type.ok);
+    if (sel res_bits.err) { ret types_failed[Word](res_bits.err); }
+    ret res[Word, refusal.Error].ok{Word{type: res_type.ok, bits: res_bits.ok}};
+}
+
+# fold an instruction if its row forms a typed address, and put an address read or formed as a number, a byte count and
+# a length at the pointer's width
+fun fold(w: *Work, k: Block, i: Instruction) res[Made, refusal.Error] {
+    val s: *Site            = w.site;
     val d: *InstructionData = ?s.b.instructions.data[i];
     if (d.opcode == opcode_table.INTTOPTR || d.opcode == opcode_table.PTRTOINT) { ret numbered(w, i); }
+    if (d.opcode == opcode_table.PTR_ADD)                                       { ret counted(w, i); }
+    if (d.opcode == opcode_table.MEM_COPY || d.opcode == opcode_table.MEM_FILL) { ret measured(w, i); }
     val opt_row: opt[*Row] = opcode_table.at(d.opcode);
-    if (sel opt_row.none)                                                    { ret err[refusal.Error].ok{}; }
-    if (!(sel opt_row.some.forms.member) && !(sel opt_row.some.forms.index)) { ret err[refusal.Error].ok{}; }
+    if (sel opt_row.none)                                                    { ret NOTHING; }
+    if (!(sel opt_row.some.forms.member) && !(sel opt_row.some.forms.index)) { ret NOTHING; }
     val r:         *Row     = opt_row.some;
     val opt_start: opt[u32] = opcode_row.base(r);
-    if (sel opt_start.none) { ret err[refusal.Error].err{refusal.Error.reason{"a typed address whose row takes no address"}}; }
+    if (sel opt_start.none) { ret res[Made, refusal.Error].err{refusal.Error.defect{"a typed address whose row takes no address"}}; }
     val at: u32 = opt_start.some;
-    if (at::usize >= d.operands.len) { ret err[refusal.Error].err{refusal.Error.reason{"a typed address whose row takes no address"}}; }
+    if (at::usize >= d.operands.len) { ret res[Made, refusal.Error].err{refusal.Error.defect{"a typed address whose row takes no address"}}; }
     val address: Value = d.operands.data[at];
     val pointer: Type  = s.b.values.data[address].type;
 
     val res_space: res[u32, refusal.Error] = space_of(w, pointer);
-    if (sel res_space.err) { ret err[refusal.Error].err{res_space.err}; }
+    if (sel res_space.err) { ret res[Made, refusal.Error].err{res_space.err}; }
     val res_word_type: res[Type, refusal.Error] = word_of(w, res_space.ok);
-    if (sel res_word_type.err) { ret err[refusal.Error].err{res_word_type.err}; }
+    if (sel res_word_type.err) { ret res[Made, refusal.Error].err{res_word_type.err}; }
     val res_bits: res[u32, table.Error] = table.width(?s.m.types, res_word_type.ok);
-    if (sel res_bits.err) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.types{res_bits.err}}}; }
+    if (sel res_bits.err) { ret res[Made, refusal.Error].err{refusal.Error.ir{module.Error.types{res_bits.err}}}; }
 
     if (sel r.forms.member) {
         val res_member_offset: res[u64, refusal.Error] = member_offset(w, d, r.forms.member, res_space.ok);
-        if (sel res_member_offset.err) { ret err[refusal.Error].err{res_member_offset.err}; }
+        if (sel res_member_offset.err) { ret res[Made, refusal.Error].err{res_member_offset.err}; }
         # a member of a member is one add from the address the outer one starts at, the sum
         # of their offsets, so no register holds the address between them
-        val past: Past = folded(w, i, address, res_member_offset.ok, res_bits.ok);
-        ret placed(w, i, past.base, past.bytes, res_word_type.ok);
+        val res_past: res[Past, refusal.Error] = folded(w, i, address, res_member_offset.ok, res_bits.ok);
+        if (sel res_past.err) { ret res[Made, refusal.Error].err{res_past.err}; }
+        ret placed(w, i, res_past.ok.base, res_past.ok.bytes, res_word_type.ok);
     }
     or (sel r.forms.index) {
         val ix: Indexed = r.forms.index;
-        if (ix.operand::usize >= d.operands.len) { ret err[refusal.Error].err{refusal.Error.reason{"an element address whose row names no index operand"}}; }
+        if (ix.operand::usize >= d.operands.len) { ret res[Made, refusal.Error].err{refusal.Error.defect{"an element address whose row names no index operand"}}; }
         val index:      Value                   = d.operands.data[ix.operand];
         val res_stride: res[u64, refusal.Error] = element_stride(w, d, ix, res_space.ok);
-        if (sel res_stride.err) { ret err[refusal.Error].err{res_stride.err}; }
+        if (sel res_stride.err) { ret res[Made, refusal.Error].err{res_stride.err}; }
         val opt_known: opt[u64] = emit.known(s, index);
         if (sel opt_known.some) {
             # an element at a constant index is a constant offset, as a member is, summed with an outer one
             val res_width: res[u32, table.Error] = table.width(?s.m.types, s.b.values.data[index].type);
-            if (sel res_width.err) { ret err[refusal.Error].err{refusal.Error.ir{module.Error.types{res_width.err}}}; }
-            val past: Past = folded(w, i, address, steps.element_offset(opt_known.some, res_width.ok, res_stride.ok, res_bits.ok), res_bits.ok);
-            ret placed(w, i, past.base, past.bytes, res_word_type.ok);
+            if (sel res_width.err) { ret res[Made, refusal.Error].err{refusal.Error.ir{module.Error.types{res_width.err}}}; }
+            val res_past: res[Past, refusal.Error] = folded(w, i, address, steps.element_offset(opt_known.some, res_width.ok, res_stride.ok, res_bits.ok), res_bits.ok);
+            if (sel res_past.err) { ret res[Made, refusal.Error].err{res_past.err}; }
+            ret placed(w, i, res_past.ok.base, res_past.ok.bytes, res_word_type.ok);
         }
         or {
             val res_step: res[Value, refusal.Error] = emit.word_constant(s, res_word_type.ok, res_stride.ok);
-            if (sel res_step.err) { ret err[refusal.Error].err{res_step.err}; }
+            if (sel res_step.err) { ret res[Made, refusal.Error].err{res_step.err}; }
             emit.begin(s, i);
             val res_wide: res[Value, refusal.Error] = widened(s, index, res_word_type.ok, res_bits.ok);
-            if (sel res_wide.err) { ret err[refusal.Error].err{res_wide.err}; }
+            if (sel res_wide.err) { ret res[Made, refusal.Error].err{res_wide.err}; }
             val offset: Value = emit.binary(s, opcode_table.MUL, res_wide.ok, res_step.ok);
             emit.end(s, i);
             emit.binary(s, opcode_table.PTR_ADD, address, offset);
         }
     }
-    val err_built: err[refusal.Error] = emit.done(s);
-    if (sel err_built.err) { ret err[refusal.Error].err{err_built.err}; }
-    w.changed = true;
-    ret err[refusal.Error].ok{};
+    ret emit.rewritten(emit.done(s));
 }
 
 # fold the typed addresses of one function
@@ -356,28 +515,13 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
     if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
 
-    var ar:       arena.Arena;
-    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
-    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
-    fin { arena.dnit(?ar); }
-    var scratch: allocator.Allocator;
-    arena.allocator(?scratch, ?ar);
-
-    var w: Work = Work{site: emit.init(c.m, u.f, res_body.ok, ?scratch), layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), changed: false};
-    fin { emit.dnit(?w.site); }
-    var k: usize = 0;
-    for (k < res_body.ok.blocks.len) {
-        if (!res_body.ok.blocks.data[k].erased) {
-            var n: Instruction = res_body.ok.blocks.data[k].first;
-            for (n != NO_INSTRUCTION) {
-                arena.reset(?ar);
-                val i: Instruction = n;
-                n = res_body.ok.instructions.data[i].next;
-                val err_fold: err[refusal.Error] = fold(?w, i);
-                if (sel err_fold.err) { ret res[bool, refusal.Error].err{err_fold.err}; }
-            }
-        }
-        k = k + 1;
+    var r:          Rewriting;
+    val err_opened: err[refusal.Error] = emit.open(?r, c.m, u.f, res_body.ok);
+    if (sel err_opened.err) { ret res[bool, refusal.Error].err{err_opened.err}; }
+    fin { emit.close(?r); }
+    var w: Work = Work{site: ?r.site, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), cache: c.cache, wraps: sel c.t.caps.displacement.wraps, pinned: false, was: cache.NONE};
+    fin {
+        if (w.pinned) { cache.unpin(w.cache, w.was); }
     }
-    ret res[bool, refusal.Error].ok{w.changed};
+    ret emit.each[Work](?r, ?w, fold);
 }

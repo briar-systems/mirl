@@ -2,7 +2,7 @@
 
 A module and its text are interchangeable. The text form is the printed form of a module, written for people and for tests, and a front end may write it instead of calling the builder. It is spelled as mach is wherever the two mean the same thing: declarations, signatures, types, decorators, literals and comments are mach's, and only what mach has no word for is mirl's own.
 
-`mirl.ir.text.item.print(w, m)` writes a module to any `std.io.writer.Writer`, and `mirl.ir.text.equal.same(a, b)` compares two modules for structural equality. `mirl.ir.text.parse.parse(a, text)` reads a text that begins with its version statement into a module, and `mirl.ir.text.parse.parse_body(a, text)` reads a text that has none, as the IR text files under `test/ir` do. `mirl.ir.text.parse.parse_into(m, a, text)` reads a text that has neither a version nor a target statement into a module that already holds other items, as legalisation delivers a helper written in the text form: its names resolve among the module's symbols and its own, and a name the module already holds is refused. A refusal names the line, the column and the reason, and `mirl.ir.text.parse.refusal.describe` spells it.
+`mirl.ir.text.item.print(w, m)` writes a module to any `std.io.writer.Writer`. `mirl.ir.text.parse.parse(a, text)` reads a text that begins with its version statement into a module, and `mirl.ir.text.parse.parse_body(a, text)` reads a text that has none, as the IR text files under `test/ir` do. `mirl.ir.text.parse.parse_into(m, a, text)` reads a text that has neither a version nor a target statement into a module that already holds other items, as legalisation delivers a helper written in the text form: its names resolve among the module's symbols and its own, and a name the module already holds is refused. A refusal names the line, the column and the reason, and `mirl.ir.text.parse.refusal.describe` spells it.
 
 ## Version and stability
 
@@ -18,33 +18,12 @@ A comment is no part of the module, so `parse` drops it and two texts that diffe
 
 A function or global prints by its symbol name, which is unique and means the same in every module. A value, a block, a debug entry, a structure or union type and a member of one print by a name that carries no meaning beyond the text. The printer gives each a name unique among its kind, and a reader takes any name and gives it to what it names. Two modules that differ only in such names are the same module.
 
-## Equality
-
-Two modules are equal when they say the same thing, up to the naming and ordering that carry no meaning.
-
-Equality is **insensitive** to
-
-- the order of functions and of globals, each paired with the one of the same symbol name in the other module,
-- the order of a symbol's attributes, compared as a multiset,
-- type ids and the names of types and their members, since a type is compared by its structure, and an interned type that nothing names is not compared,
-- constant ids, their order and repetition, since a constant is compared by what it is,
-- the order and repetition of the target's extensions, compared as a set,
-- the names of values and blocks,
-- value, instruction and block ids, the order in which blocks were made, and the order of a block's predecessors and of a value's uses,
-- debug table ids and order, since a file, location, site or variable is compared by what it holds wherever it is named and the debug types are compared as a set keyed by their keys.
-
-Equality is **sensitive** to
-
-- the instructions of a block, in order, and its value binding records, in order and each at the same position among the instructions,
-- the entry block, and every other block as the same edge reaches it from the entry,
-- a block's parameters, an instruction's operands, immediates, edges, edge arguments and results, aggregate elements, structure members and signature lists, each in order.
-
-Only instructions placed in a block are compared. A detached or erased instruction is in no block and is not part of what the function does, and an erased block is not compared either.
-
 ## An example
 
+`<version>` in the first line stands for what `mirl --version` prints, which is the only version that reads the text.
+
 ```mach
-mirl "0.12.0";
+mirl "<version>";
 target { arch: "riscv64", sys: "linux", env: "gnu", abi: "lp64d", isa: "rv64gc" };
 language { name: "mach", code: 0x804d };
 
@@ -137,10 +116,10 @@ names
   written bare is never a value and a symbol. a name that is no ident is
   printed as one: each byte that is not a letter, digit or `_` becomes `_`,
   and a name that starts with a digit takes a leading `_`. debug entries
-  print by kind and position: `f` files, `l` locations, `s` sites, `t` debug
-  types and `v` variables, as `f0`, `l3`. a structure or union type prints
-  by its own name, or `T` and a number when it has none, and a member by its
-  own name, or `_` and its position.
+  print by kind and position: `f` files, `l` locations, `s` scopes, `t` debug
+  types, `u` function descriptions and `v` variables, as `f0`, `l3`. a
+  structure or union type prints by its own name, or `T` and a number when it
+  has none, and a member by its own name, or `_` and its position.
 
 module
 
@@ -151,7 +130,7 @@ module
   target      = "target" "{" field { "," field } "}" ";" ;
   field       = ident ":" string | "ext" ":" "[" [ string { "," string } ] "]" ;
   language    = "language" "{" "name" ":" string "," "code" ":" uint "}" ";" ;
-  item        = typedef | debug | global | function ;
+  item        = typedef | debug | global | function | stated ;
 
   `parse` reads a module, `parse_body` a file and `parse_into` items. the
   target states every part of the target's tuple, each once and in any
@@ -192,7 +171,10 @@ types
   results     = param | "(" param { "," param } ")" ;
   handle      = "handle" "[" name { "," ( uint | [ "signed" ] type ) } "]" ;  ; the target's kind, then its operands
 
-  typedef     = ( "rec" | "uni" ) ident [ "packed" ] [ "align" uint ] "{" { member } "}" ;
+  typedef     = "rec" ident traits "{" { member } "}"
+              | "uni" ident traits [ cases ] "{" { member } "}" ;
+  traits      = [ "packed" ] [ "align" uint ] ;
+  cases       = "cases" "[" uint { "," uint } "]" ;
   member      = ident ":" type [ "at" uint ] ";" ;
 
   f16, f32, f64 and bf16 are the binary16, binary32, binary64 and bfloat16
@@ -203,7 +185,11 @@ types
   structure's members with no padding and aligns either aggregate at one,
   and `align` states a power of two its alignment is raised to, so an opaque
   type of a size and an alignment is a `rec` of one byte array at that
-  alignment. a text that states neither reads and prints as before. two typedefs of one
+  alignment. a text that states neither reads and prints as before. `cases`
+  states the discriminant each member of a union is held under, one distinct
+  integer for each member in order, `uni T1 cases [0, 1] { _0: i32; _1: f32; }`,
+  and only a structure led by an integer that holds each of them may hold the
+  union. two typedefs of one
   structure are refused, since a type is its structure. an array with
   `stride` states the bytes from one element to the next, and one with no
   count is a run-time array, `[]i32` or `[stride 8]i32`. a signature's
@@ -225,7 +211,7 @@ literals
   number      = uint ;
   aggregate   = [ type ] "{" [ literal { "," literal } ] "}" ;
   bytes       = [ type ] string ;
-  address     = "?" name [ ( "+" | "-" ) uint ] ;
+  address     = "?" name [ "-" "?" name ] [ ( "+" | "-" ) uint ] ;
   spec        = "spec" "(" uint "," [ "-" ] uint ")" ;
   typed       = literal [ "::" type ] ;
 
@@ -247,7 +233,8 @@ literals
   and it is wider than one bit, and any other number in hex. `zero` is every
   bit zero. braces hold an aggregate's members, elements or lanes in order.
   `?` and a symbol is the address of a function or global plus a byte
-  offset, of a pointer type, `ptr` when nothing states another. `spec` is a
+  offset, of a pointer type, `ptr` when nothing states another.
+  `?a - ?b` is the difference of two symbols' addresses, plus the offset. `spec` is a
   specialization constant of an integer or float type: its id, at most 32
   bits, and its default.
 
@@ -293,8 +280,9 @@ decorators
   #[tls(model)]             a global is thread-local under the model:
                             general_dynamic, local_dynamic, initial_exec,
                             local_exec
-  #[debug(name)]            the debug variable a global is, by its name in
-                            the debug table, a variable with no parameter
+  #[debug(name)]            the debug variable a global is, or how a
+                            function's source declares it, by its name in the
+                            debug table, a variable with no parameter
   #[literal]                a global holds the bytes of a value its source
                             writes in place, as a string, which emission
                             places at exactly its alignment, and which may
@@ -355,7 +343,12 @@ decorators
                             the default when left out
   #[placed(type, places)]   the abi legalisation has put the body in pieces:
                             the signature the function keeps, then one place
-                            per entry parameter
+                            per entry parameter. a module given to a
+                            compilation holds none (see ir.md, rule 27)
+  #[stated(label)]          the declaration a call that reaches its callee
+                            through a value states that callee keeps, by the
+                            label of its `stated` item (see stated
+                            declarations)
   #[volatile] #[coherent]   an instruction's flags
   #[kept] #[bounded]
   #[checked]
@@ -391,6 +384,19 @@ decorators
   with neither is unstated. a reader refuses a decorator mirl does not know
   on an item it does not apply to.
 
+stated declarations
+
+  stated      = { decorator } "stated" ident name ":" signature ";" ;
+
+  a `stated` item is a declaration a call through a value trusts its callee
+  to keep, as a function's declaration is: a label, the spelling a refusal
+  calls it by, which names no symbol, and its signature. it takes the
+  decorators a call reads of its callee, `constant_time`, `secret_parameters`,
+  `secret_result`, `result_follows`, `public_pointers` and the promises, and
+  refuses every other. a call names it with `#[stated(label)]`. a label means
+  nothing beyond the text, and the printer writes `d` and the declaration's
+  position.
+
 globals
 
   global      = { decorator } [ "pub" ] ( "val" | "var" ) name ":" [ "^" ] type "=" typed ";"
@@ -423,6 +429,11 @@ functions
   operand     = ident | typed ;
   immediate   = [ ident ":" ] spelled ;
   target      = [ uint ":" ] ident [ "(" [ operand { "," operand } ] ")" ] ;
+
+  a callee written as one of the words a literal starts with would read as
+  a literal, so a symbol spelled `zero`, `unspecified` or `spec` is written
+  as a string wherever it is referred to, and no value or type prints by one
+  of them.
 
   a function with a body is defined here, and an `ext` one is declared here
   and defined by another module. its signature is mach's: the entry
@@ -459,8 +470,8 @@ functions
   targets. then come the targets in order, each with its arguments, and a
   target after the first of an operation with a case list leads with its
   case value. results are typed, and a reader refuses a type other than the
-  one the row derives. after the operation come its location, its inlining
-  site and the debug bindings whose storage its result addresses, each left
+  one the row derives. after the operation come its location, its debug
+  scope and the debug bindings whose storage its result addresses, each left
   out when empty. a bracketed pair after the bindings is the piece of each
   variable the storage holds, as a binding record's is, the whole variable
   when left out: `alloca[i64]() holds [v0][64, 64]` is the second word of `v0`.
@@ -501,7 +512,8 @@ functions
   the storage it reaches, `public` or `secret`, and `reads`
   and `writes` where it declares it touches memory beyond its memory
   operands, and `under` with the selection it states, in the set's own
-  spelling, where it states one. a class is masc's handle of a class of the
+  spelling, where it states one. an `imm` states the bits and not the value,
+  which is the constant its operand binds. a class is masc's handle of a class of the
   set's register file. the item's operands are the values the block binds:
   `val d: i64 = asm["addi {d}, {a}, {k}" {d: out reg(0) i64, a: in reg(0) i64, k: in imm(12, signed) i64}](x, 7::i64);`
   and `val d: i64 = asm["andn {d}, {a}, {b}" {d: out reg(0) i64, a: in reg(0) i64, b: in reg(0) i64} under "rv64i_zbb"](x, y);`.
@@ -519,10 +531,13 @@ debug table
   directory   = "directory" "=" string ";" ;
   entry_of    = "file" ident "=" string ";"
               | "loc" ident "=" ident ":" uint ":" uint ";"
-              | "site" ident "=" string "at" ident [ "in" ident ] ";"
+              | "block" ident "=" "at" ident [ "in" ident ] [ "from" ident ] ";"
+              | "fun" ident "=" string [ ":" ident ] "at" ident [ "external" ] ";"
+              | "site" ident "=" string [ "of" ident ] [ "at" ident ] [ "in" ident ] ";"
               | "type" ident "=" string string [ "own" ] shape ";"
               | "type" ident "=" string string "outside" ( "structure" | "union" | "tagged" ) "(" type ")" ";"
-              | "var" ident "=" string ":" ident "at" ident [ "parameter" uint ] ";" ;
+              | "var" ident "=" string ":" ident "at" ident [ "parameter" uint ]
+                [ "in" ident ] [ "from" ident ] ";" ;
   shape       = "base" "(" encoding "," uint ")"
               | ( "structure" | "union" ) "(" type ")" members
               | "tagged" "(" type ")" ( "open" | "discriminant" dmember
@@ -540,21 +555,27 @@ debug table
 
   the directory is the one a relative file path resolves against, the
   producer's compilation directory, and a block that states it opens with it.
-  a location is a file, a line and a column. a site is the inlined
-  function's symbol name, the location of the call and the site the call
-  was itself inlined at. a type is its key, its source name ("" when
-  anonymous) and its shape: a structure or union is the ir type it is laid
-  out as and its members, each a source name, a debug type and the field of
-  the layout it is laid out as, a tagged union its layout, discriminant
-  and cases, each case's payload the field of the layout that is its union
-  and its member of that union, an enumeration its base type and values, an
-  array its element and count, a pointer the key of its pointee and a
-  function its parameters and results, and a type may name any type of the
-  table, before or after it. `open` is an entry declared and not yet defined.
-  `own` marks a type this module describes for every other, and `outside`
-  one another module describes, which is its kind and layout alone. a
-  variable is its source name, debug type, declaring
-  location and its position among the parameters when it is one. the
-  directory is printed first where the table states one, then every file,
-  location, site, type and variable, each in order.
+  a location is a file, a line and a column. a function is its source name,
+  the debug type of its result, left out where it returns nothing, the
+  location that declares it, and `external` where code of another module may
+  name it. a scope is a block, which is the location it opens at, or a site,
+  which is the inlined function's symbol name, how that function's source
+  declares it when one does and the location of the call when it states one.
+  each is followed by the scope around it, left out for the function's own
+  body, and a block by the block it is the copy of. a type is its key, its source name
+  ("" when anonymous) and its shape: a structure or union is the ir type it
+  is laid out as and its members, each a source name, a debug type and the
+  field of the layout it is laid out as, a tagged union its layout,
+  discriminant and cases, each case's payload the field of the layout that
+  is its union and its member of that union, an enumeration its base type
+  and values, an array its element and count, a pointer the key of its
+  pointee and a function its parameters and results, and a type may name any
+  type of the table, before or after it. `open` is an entry declared and not
+  yet defined. `own` marks a type this module describes for every other, and
+  `outside` one another module describes, which is its kind and layout
+  alone. a variable is its source name, debug type, declaring location, its
+  position among the parameters when it is one, the scope it is declared in,
+  left out for the function's own body, and the variable it is the copy of.
+  the directory is printed first where the table states one, then every
+  file, location, type, function, scope and variable, each in order.
 ```

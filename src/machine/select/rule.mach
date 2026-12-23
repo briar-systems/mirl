@@ -12,14 +12,20 @@ use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
 use std.types.option.opt;
+use std.types.result.res;
 
+use mirl.fold.algebra;
 use mirl.ir.form.Form;
 use mirl.ir.function.Body;
 use mirl.ir.id;
 use mirl.ir.module.Module;
+use mirl.ir.opcode.check;
 use mirl.ir.opcode.row;
 use mirl.ir.opcode.rule;
 use mirl.ir.opcode.rule.Class;
+use mirl.ir.opcode.rule.Sort;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
 use mclass: mirl.machine.class;
 use mirl.machine.class.Memory;
 use mirl.machine.class.Policy;
@@ -27,6 +33,9 @@ use mirl.machine.class.Spill;
 use mi: mirl.machine.instruction;
 use mirl.machine.vstate;
 use mirl.target.capability.Condition;
+use mirl.target.layout;
+use mirl.target.layout.Layout;
+use target_record: mirl.target.record;
 use mirl.target.record.Target;
 
 use rf: masc.core.register;
@@ -34,8 +43,9 @@ use masc.core.requirement;
 use mink.catalog.trait.Axis;
 use mink.model.reloc;
 
-# the most nodes a pattern has and temporaries an expansion makes
+# the most nodes a pattern has
 pub val MAX_NODES: u32 = 8;
+# the most temporaries an expansion makes
 pub val MAX_FRESH: u32 = 8;
 
 # an ir instruction a pattern covers
@@ -67,6 +77,11 @@ pub val MAX_FRESH: u32 = 8;
 # form:      the named form the instruction must be (`mirl.ir.form`), read off it and the definitions of what it reads,
 #            `WHOLE` for any instruction of the opcode. any node may name one, as a factor of a multiply that is a
 #            splat, and each part of the form past its root is then the node covering that part's operand
+# among:     the opcodes the node matches, of one operand count, `opcode` one of them, in place of `opcode` alone, nil
+#            for that one. the node commutes where they state it (`Opcodes.commutes`), not by `opcode`'s algebra. the
+#            root names none, since rules are grouped by the root's opcode
+# reads:     the bits of the integer type operand 0 of the instruction must have, 0 for any type, as an extension
+#            from a word
 pub rec Node {
     opcode:    row.Opcode;
     parent:    u8;
@@ -76,6 +91,31 @@ pub rec Node {
     user:      bool;
     exchanged: bool;
     form:      Form;
+    among:     *Opcodes;
+    reads:     u32;
+}
+
+# the opcodes a node is among
+# ---
+# at:       the first opcode
+# len:      how many opcodes
+# commutes: a node among them is matched both ways round, the expansion reading which way it matched where that
+#           changes what it emits, as a comparison's mirrored condition
+pub rec Opcodes {
+    at:       *row.Opcode;
+    len:      u32;
+    commutes: bool;
+}
+
+# whether a node matches an instruction of an opcode: its own, or any of those it is among
+pub fun takes(n: *Node, op: row.Opcode) bool {
+    if (n.among == nil) { ret op == n.opcode; }
+    var i: u32 = 0;
+    for (i < n.among.len) {
+        if (n.among.at[i] == op) { ret true; }
+        i = i + 1;
+    }
+    ret false;
 }
 
 # nodes as a pointer to static nodes and a count
@@ -127,10 +167,17 @@ pub rec Datum {
 # where the module holds a global of the bytes it lays out
 pub def Former: fun(*Match, *Datum) bool;
 
+# whether a node matches its two operands either way round: as the opcodes it is among state, else as the shared
+# algebra table states of its opcode
+pub fun commutes(n: *Node) bool {
+    if (n.among != nil) { ret n.among.commutes; }
+    ret algebra.algebra(n.opcode).commutative;
+}
+
 # a value a guard or an expansion names
 #
-# a commutative node, by the shared algebra table, matches its two operands
-# either way round, and a reference names an operand as the pattern states it.
+# a commutative node (`commutes`) matches its two operands either way round,
+# and a reference names an operand as the pattern states it.
 # ---
 # operand:  an operand of a node
 # result:   a result of a node
@@ -181,6 +228,107 @@ pub rec Test {
 pub rec Tests {
     at:  *Test;
     len: u32;
+}
+
+# the bits of a value a test of a width counts
+# ---
+# none:  none, as of a float, an aggregate or an address with no representation, so it passes only a test of any width
+# bits:  this many
+# every: as many as a test asks for, as of an address whose reader leaves its width open
+pub tag Bits: u8 {
+    none;
+    bits: u32;
+    every;
+}
+
+# a type as a type test reads it
+# ---
+# sort: what the test's class reads of it
+# bits: what the test's width counts of it
+pub rec Typed {
+    sort: Sort;
+    bits: Bits;
+}
+
+# the type of a tested value
+# ---
+# scalar: any type that is no vector
+# vector: a vector, by the type of its lanes
+pub tag Tested: u8 {
+    scalar: Typed;
+    vector: Typed;
+}
+
+# whether `bits` have width `w` against a general register of `register` bits, 0 where the target states none
+fun wide(w: Width, bits: Bits, register: u32) bool {
+    if (sel w.any || sel bits.every) { ret true; }
+    if (!(sel bits.bits))            { ret false; }
+    val n:    u64 = bits.bits::u64;
+    val held: u64 = register::u64;
+    if (n == 0 || held == 0) { ret false; }
+    if (sel w.register)      { ret n == held; }
+    if (sel w.part)          { ret n * w.part::u64 == held; }
+    if (sel w.whole)         { ret n == held * w.whole::u64; }
+    ret false;
+}
+
+# whether a type test holds of a value, the one reading of a test there is: selection asks it of a match, the served
+# check of a row's packed instance, and the timing questions of an instruction no match was made of
+# ---
+# t:        the test
+# v:        the value's type
+# register: the bits of the target's general register, 0 where it states none
+# ret:      whether the test holds
+pub fun holds(t: *Test, v: Tested, register: u32) bool {
+    if (sel v.vector) {
+        if (t.lanes) { ret rule.admits(t.class, v.vector.sort) && wide(t.width, v.vector.bits, register); }
+        var whole: Sort = Sort.data{};
+        if (rule.admits(Class.width{1}, v.vector.sort)) { whole = Sort.mask{}; }
+        ret rule.admits(t.class, whole) && wide(t.width, Bits.none{}, register);
+    }
+    ret !t.lanes && rule.admits(t.class, v.scalar.sort) && wide(t.width, v.scalar.bits, register);
+}
+
+# the type `ty` as a type test reads it, no vector
+fun typed(types: *type_table.Table, l: *Layout, ty: Type) res[Typed, type_table.Error] {
+    val res_sort: res[Sort, type_table.Error] = check.sort(types, ty);
+    if (sel res_sort.err) { ret res[Typed, type_table.Error].err{res_sort.err}; }
+    var out: Typed = Typed{sort: res_sort.ok, bits: Bits.none{}};
+    if (sel out.sort.integer) { out.bits = Bits.bits{out.sort.integer}; }
+    or (sel out.sort.pointer) {
+        if (l == nil) { out.bits = Bits.every{}; }
+        or {
+            val res_shape_at: res[*type_table.Shape, type_table.Error] = type_table.shape_at(types, ty);
+            if (sel res_shape_at.err) { ret res[Typed, type_table.Error].err{res_shape_at.err}; }
+            if (sel res_shape_at.ok.pointer) {
+                val res_bits: res[opt[u32], target_record.Error] = layout.address_bits(l, res_shape_at.ok.pointer.space);
+                if (sel res_bits.ok) {
+                    if (sel res_bits.ok.some) { out.bits = Bits.bits{res_bits.ok.some}; }
+                }
+            }
+        }
+    }
+    ret res[Typed, type_table.Error].ok{out};
+}
+
+# a value's type as a type test reads it
+# ---
+# types: the type table
+# l:     the data layout, which gives the width of an address, none in a space the target gives no width, or nil to take
+#        an address to be as wide as any test asks
+# ty:    the type
+# ret:   the tested type, or the type table's refusal
+pub fun tested(types: *type_table.Table, l: *Layout, ty: Type) res[Tested, type_table.Error] {
+    val res_shape_at: res[*type_table.Shape, type_table.Error] = type_table.shape_at(types, ty);
+    if (sel res_shape_at.err) { ret res[Tested, type_table.Error].err{res_shape_at.err}; }
+    val vector: bool = sel res_shape_at.ok.vector;
+    var of:     Type = ty;
+    if (sel res_shape_at.ok.vector) { of = res_shape_at.ok.vector.element; }
+
+    val res_typed: res[Typed, type_table.Error] = typed(types, l, of);
+    if (sel res_typed.err) { ret res[Tested, type_table.Error].err{res_typed.err}; }
+    if (vector)            { ret res[Tested, type_table.Error].ok{Tested.vector{res_typed.ok}}; }
+    ret res[Tested, type_table.Error].ok{Tested.scalar{res_typed.ok}};
 }
 
 # what a guard hook is given: the instructions a rule matched
@@ -401,6 +549,9 @@ pub tag Factor: u8 {
 #           [rsp + i*s + d], and the frame forms the address apart where the
 #           offset does not fit. it needs a base value and no fixed, held,
 #           relative or symbolic part
+# extend:   the target's own code for how a register index narrower than the
+#           address is extended to it, as aarch64's sxtw, 0 where the form
+#           extends none. only a part names it (`Part.extend`)
 pub rec Addressed {
     base:     opt[Slot];
     fixed:    opt[rf.Id];
@@ -417,6 +568,7 @@ pub rec Addressed {
     table:    opt[*reloc.Kind];
     step:     opt[Ref];
     framed:   bool;
+    extend:   i64;
 }
 
 # one part of the address an access's form names, for an encoding whose
@@ -432,11 +584,13 @@ pub rec Addressed {
 #         step a post-index form adds to its base after the access
 # scaled: 1 where the index is scaled by 1 << this, 0 where it is not scaled,
 #         and any other scale refused
+# extend: how the form extends an index narrower than the address, as the form states it (`Addressed.extend`)
 pub tag Part: u8 {
     base;
     index: u8;
     disp;
     scaled: u8;
+    extend;
 }
 
 # a register read as an operand's value and written as a covered node's
@@ -486,7 +640,8 @@ pub rec Scaled {
 #           its register holds of the class the position takes, as an xmm
 #           position reads the low half of a ymm vector, so no instruction
 #           takes them out
-# result:   the register a result of the root is defined in
+# result:   the register a result of the root is defined in, which holds what the expansion works with until it ends,
+#           at as many bits as an instruction of it reads (`mirl.machine.function.widen`)
 # bits:     a constant's bits as an immediate, a condition's 0 or 1 as a register holds it and any other integer's
 #           sign extended from its width
 # derived:  an immediate computed from a constant

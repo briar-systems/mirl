@@ -1,0 +1,240 @@
+# what a select costs the target in the place of a branch
+#
+# a branch whose arms compute little costs its test and a jump, and a processor that guesses it well runs one arm. a
+# select of the two arms' values is worth the branch where the target chooses by an instruction. where it does not, the
+# choice is a blend of the two through a mask of the condition, and a float's goes through the integer registers as
+# well, a run of instructions every pass pays for whichever way the branch went. so a branch that would leave such a
+# select stays one.
+#
+# the target states what it chooses by an instruction: integers and pointers by `Arithmetic.select`, and floats by
+# their format's native `select`, or by the mask a comparison leaves in their registers (`Held.masks`).
+#
+# the address of a pair of loads, one in each arm, is chosen all the same (`mirl.opt.ifconvert.chosen`): the one load
+# left replaces two, and a walk that picks its next node by loaded data takes a branch no processor guesses.
+#
+# three choices cost no such blend on any target. one between truths is logic of the condition (`mirl.opt.truth`). one
+# between a value and that value a step of one away is the sum of the value and the widened condition, which `make`
+# forms where the target has no instruction for the select. and one in an innermost loop whose lanes a unit of the
+# function's code holds is left to the vectoriser, which chooses by the lanes' mask and reads a loop of one block alone.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.slice.Slice;
+
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.function.Body;
+use mirl.ir.function.Vectorising;
+use mirl.ir.id.Block;
+use mirl.ir.id.Value;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use format_table: mirl.ir.type.format;
+use mirl.ir.type.format.Format;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.opt.truth;
+use mirl.pass.analysis;
+use mirl.pass.record.Context;
+use mirl.pass.record.Unit;
+use mirl.pass.refusal;
+use mirl.pass.refusal.refused;
+use target_basis: mirl.target.basis;
+use mirl.target.capability;
+use mirl.target.capability.Chaining;
+use mirl.target.capability.Condition;
+use mirl.target.capability.Held;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use mirl.transform.packs;
+
+# the lanes a vector is asked for to learn whether any unit holds a lane type, as many as the narrowest lanes the
+# narrowest unit holds
+val LANES: u32 = 16;
+
+# what a select costs in one function
+# ---
+# unit:   the function and its run
+# whole:  the target chooses between integers, and between pointers, by an instruction
+# looped: per block, not zero where it stands in a loop that holds no other, empty where the target chooses between
+#         every value by an instruction or no loop of the function is vectorised
+pub rec Choice {
+    unit:   *Unit;
+    whole:  bool;
+    looped: Slice[u8];
+}
+
+# whether a condition the target states holds of the build
+fun met(c: *Context, condition: Condition) res[bool, refusal.Error] {
+    val res_met: res[bool, target_basis.Error] = target_basis.meets(c.basis, condition);
+    if (sel res_met.err) { ret res[bool, refusal.Error].err{refusal.Error.condition{res_met.err}}; }
+    ret res[bool, refusal.Error].ok{res_met.ok};
+}
+
+# whether the target of the build tests a second comparison under the flags of a first (`Arithmetic.chained`)
+pub fun paired(c: *Context) res[bool, refusal.Error] {
+    val chained: Chaining = c.t.caps.arithmetic.chained;
+    if (sel chained.under) { ret met(c, chained.under); }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# whether the target chooses between two floats of held format `h` in the registers they are held in
+fun chosen_held(c: *Context, h: *Held) res[bool, refusal.Error] {
+    if (h.masks) { ret res[bool, refusal.Error].ok{true}; }
+    val opt_native: opt[Condition] = capability.native(h, table.SELECT);
+    if (sel opt_native.none) { ret res[bool, refusal.Error].ok{false}; }
+    ret met(c, opt_native.some);
+}
+
+# whether the target chooses between two floats of format `f` by an instruction, `whole` answering for one it does not
+# hold, which is computed as an integer
+fun chosen_format(c: *Context, f: Format, whole: bool) res[bool, refusal.Error] {
+    val res_held: res[opt[*Held], target_basis.Error] = target_basis.held(c.basis, ?c.t.caps, f);
+    if (sel res_held.err)     { ret res[bool, refusal.Error].err{refusal.Error.condition{res_held.err}}; }
+    if (sel res_held.ok.none) { ret res[bool, refusal.Error].ok{whole}; }
+    ret chosen_held(c, res_held.ok.some);
+}
+
+# what a select costs in the function of a visit
+# ---
+# u:   the function and its run
+# b:   its body
+# a:   what holds the answer, for as long as it is read
+# ret: the costs, or why a condition or the function's loops could not be read
+pub fun find(u: *Unit, b: *Body, a: *allocator.Allocator) res[Choice, refusal.Error] {
+    val c:         *Context                 = u.context;
+    val res_whole: res[bool, refusal.Error] = met(c, c.t.caps.arithmetic.select);
+    if (sel res_whole.err) { ret res[Choice, refusal.Error].err{res_whole.err}; }
+    var x:     Choice = Choice{unit: u, whole: res_whole.ok, looped: Slice[u8]{data: nil, size: 0}};
+    var every: bool   = x.whole;
+    var f:     Format = 0;
+    for (every && f < format_table.rows()) {
+        val res_chosen: res[bool, refusal.Error] = chosen_format(c, f, x.whole);
+        if (sel res_chosen.err) { ret res[Choice, refusal.Error].err{res_chosen.err}; }
+        every = res_chosen.ok;
+        f     = f + 1;
+    }
+    val stated: Vectorising = c.m.functions.data[u.f].data.vectorising;
+    if (every || sel stated.never) { ret res[Choice, refusal.Error].ok{x}; }
+
+    # the loops as they stand before the first conversion, which leaves each block in the loop it was in
+    val res_loops: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
+    if (sel res_loops.err) { ret res[Choice, refusal.Error].err{res_loops.err}; }
+    val l:          *Loops                    = res_loops.ok;
+    val blocks:     usize                     = b.blocks.len;
+    val res_looped: res[*u8, allocator.Error] = allocator.zallocate[u8](a, blocks + 1);
+    if (sel res_looped.err) { ret refused[Choice](res_looped.err); }
+    x.looped = Slice[u8]{data: res_looped.ok, size: blocks};
+    var n: u32 = 0;
+    for (n < loops.count(l)) {
+        val inside: Slice[u32] = loops.body(l, n);
+        var k:      usize      = 0;
+        if (loops.children(l, n).size != 0) { k = inside.size; }
+        for (k < inside.size) {
+            if (inside.data[k]::usize < blocks) { x.looped.data[inside.data[k]] = 1; }
+            k = k + 1;
+        }
+        n = n + 1;
+    }
+    ret res[Choice, refusal.Error].ok{x};
+}
+
+# whether the target chooses between two values of type `ty`, a scalar, by an instruction
+fun instructed(x: *Choice, ty: Type) res[bool, refusal.Error] {
+    val c:         *Context                                = x.unit.context;
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?c.m.types, ty);
+    if (sel res_shape.err)      { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.types{res_shape.err}}}; }
+    if (sel res_shape.ok.float) { ret chosen_format(c, res_shape.ok.float.format, x.whole); }
+    ret res[bool, refusal.Error].ok{x.whole};
+}
+
+# how `then` and `other`, the two sides of a choice on a condition, step one from the other
+# ---
+# opcode: ADD where the value that steps is one more, SUB where it is one less
+# from:   the value it steps from
+# taken:  the value that steps is the one chosen where the condition holds
+rec Stepped {
+    opcode: Opcode;
+    from:   Value;
+    taken:  bool;
+}
+
+# how two values are one step apart (`mirl.opt.truth.step`), none where they are not
+fun stepped(s: *Site, then: Value, other: Value) res[opt[Stepped], refusal.Error] {
+    val res_then: res[opt[Opcode], refusal.Error] = truth.step(s.m, s.f, s.b, then, other);
+    if (sel res_then.err)     { ret res[opt[Stepped], refusal.Error].err{res_then.err}; }
+    if (sel res_then.ok.some) { ret res[opt[Stepped], refusal.Error].ok{opt[Stepped].some{Stepped{opcode: res_then.ok.some, from: other, taken: true}}}; }
+    val res_other: res[opt[Opcode], refusal.Error] = truth.step(s.m, s.f, s.b, other, then);
+    if (sel res_other.err)     { ret res[opt[Stepped], refusal.Error].err{res_other.err}; }
+    if (sel res_other.ok.some) { ret res[opt[Stepped], refusal.Error].ok{opt[Stepped].some{Stepped{opcode: res_other.ok.some, from: then, taken: false}}}; }
+    ret res[opt[Stepped], refusal.Error].ok{opt[Stepped].none{}};
+}
+
+# whether a choice on `c` between `then` and `other`, two scalars of one type, is worth the branch that block `k` ends
+# in
+# ---
+# x:     what a select costs in the function
+# s:     the function
+# k:     the block the choice would be made in
+# c:     the condition
+# then:  the value where it holds
+# other: the value where it does not
+# ret:   whether it is, or why a type or a condition could not be read
+pub fun worth(x: *Choice, s: *Site, k: Block, c: Value, then: Value, other: Value) res[bool, refusal.Error] {
+    val ty:             Type                     = s.b.values.data[then].type;
+    val res_instructed: res[bool, refusal.Error] = instructed(x, ty);
+    if (sel res_instructed.err) { ret res_instructed; }
+    if (res_instructed.ok)      { ret res_instructed; }
+
+    val res_read: res[opt[truth.Read], refusal.Error] = truth.read(s.m, s.f, s.b, c, then, other);
+    if (sel res_read.err) { ret res[bool, refusal.Error].err{res_read.err}; }
+    if (sel res_read.ok.some) {
+        if (sel res_read.ok.some.logic.some) { ret res[bool, refusal.Error].ok{true}; }
+    }
+    val res_stepped: res[opt[Stepped], refusal.Error] = stepped(s, then, other);
+    if (sel res_stepped.err)     { ret res[bool, refusal.Error].err{res_stepped.err}; }
+    if (sel res_stepped.ok.some) { ret res[bool, refusal.Error].ok{true}; }
+
+    if (k::usize >= x.looped.size || x.looped.data[k] == 0) { ret res[bool, refusal.Error].ok{false}; }
+    val res_piece: res[u32, refusal.Error] = packs.piece_of(x.unit.context, x.unit.f, ty, LANES);
+    if (sel res_piece.err) { ret res[bool, refusal.Error].err{res_piece.err}; }
+    ret res[bool, refusal.Error].ok{res_piece.ok != 0};
+}
+
+# make the choice on `c` between `then` and `other` at the site: the step of one from the other by the widened condition
+# where the target has no instruction for the select, and otherwise the logic or the select `mirl.opt.truth.select`
+# makes
+# ---
+# x:     what a select costs in the function
+# s:     the function and where the choice is made
+# c:     the condition
+# then:  the value where it holds
+# other: the value where it does not
+# ret:   the chosen value, or why it could not be made
+pub fun make(x: *Choice, s: *Site, c: Value, then: Value, other: Value) res[Value, refusal.Error] {
+    val ty:             Type                     = s.b.values.data[then].type;
+    val res_instructed: res[bool, refusal.Error] = instructed(x, ty);
+    if (sel res_instructed.err) { ret res[Value, refusal.Error].err{res_instructed.err}; }
+    if (!res_instructed.ok) {
+        val res_stepped: res[opt[Stepped], refusal.Error] = stepped(s, then, other);
+        if (sel res_stepped.err) { ret res[Value, refusal.Error].err{res_stepped.err}; }
+        if (sel res_stepped.ok.some) {
+            val by: Stepped = res_stepped.ok.some;
+            var at: Value   = c;
+            if (!by.taken) {
+                val res_negated: res[Value, refusal.Error] = truth.negate(s, c);
+                if (sel res_negated.err) { ret res_negated; }
+                at = res_negated.ok;
+            }
+            ret res[Value, refusal.Error].ok{emit.binary(s, by.opcode, by.from, emit.convert(s, table.EXT_U, at, ty))};
+        }
+    }
+    ret truth.select(s, c, then, other);
+}

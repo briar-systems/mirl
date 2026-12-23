@@ -1,0 +1,326 @@
+# choosing how each instruction of a block is made
+#
+# `choose_block` walks a block from its last instruction to its first, so a later match has covered what it reads before
+# an earlier instruction is chosen for. an instruction is made by a rule of the table or in one of the ways of `Making`
+# no table states, and `unruled` alone tells which. one that every reader makes for itself, as a match that repeats it or
+# an access that names its slot, is consumed and gets no code where it stands.
+
+use ia: mirl.ir.assembly;
+use mirl.ir.id;
+use mirl.ir.instruction.InstructionData;
+use opcode_row: mirl.ir.opcode.row;
+use mirl.ir.opcode.row.Immediate;
+use opcode_table: mirl.ir.opcode.table;
+use mirl.ir.pool.Growing;
+use mirl.ir.value.Use;
+use mirl.ir.value.ValueData;
+use mirl.machine.select.engine.api.Error;
+use mirl.machine.select.engine.base.alloc_err;
+use mirl.machine.select.engine.base.instruction;
+use mirl.machine.select.engine.base.pure;
+use mirl.machine.select.engine.base.push_u32;
+use mirl.machine.select.engine.base.stop;
+use mirl.machine.select.engine.base.value;
+use mirl.machine.select.engine.emit.renames;
+use mirl.machine.select.engine.emit.slot_address;
+use mirl.machine.select.engine.model.Choice;
+use mirl.machine.select.engine.model.Inside;
+use mirl.machine.select.engine.model.Making;
+use mirl.machine.select.engine.model.NONE;
+use mirl.machine.select.engine.model.Planned;
+use mirl.machine.select.engine.model.State;
+use mirl.machine.select.engine.pattern.in_place;
+use mirl.machine.select.engine.pattern.inside;
+use mirl.machine.select.engine.pattern.leaf_count;
+use mirl.machine.select.engine.pattern.reading;
+use mirl.machine.select.engine.pattern.retract;
+use mirl.machine.select.engine.pattern.written_of;
+use mirl.machine.select.engine.score.choose;
+use mirl.machine.select.rule;
+use mirl.machine.select.rule.Rule;
+use mirl.target.capability;
+use std.allocator;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# whether no match needs an instruction emitted: every use of its results that makes code
+# is in its block, so chosen already, by a rule, and no chosen match reads it in a register,
+# so each reads it as a node it repeats, or is a load or a store of a slot's bytes in place
+# through it as its address, which names the slot and reads it in no register. only a pure
+# instruction may be read by more than one match, as each match repeats its computation
+fun read_by_matches(st: *State, x: id.Instruction) bool {
+    val xd: *InstructionData = instruction(st, x);
+    if (!pure(xd.opcode) || st.leaves.data[x] != 0) { ret false; }
+    if (!(sel xd.place.placed))                     { ret false; }
+    val home: id.Block = xd.place.placed;
+    var uses: usize    = 0;
+    var k:    usize    = 0;
+    for (k < xd.results.len) {
+        val read: *Growing[Use] = ?value(st, xd.results.data[k]).uses;
+        var u:    usize         = 0;
+        for (u < read.len) {
+            val user: id.Instruction = read.data[u].instruction;
+            u = u + 1;
+            # an instruction no code is made for reads nothing, and an access in place names its slot
+            if (st.unread.data[user])                                                               { cnt; }
+            if (in_place(st, user) && instruction(st, user).operands.data[0] == xd.results.data[k]) { cnt; }
+            # a match never covers a node of another block, and an instruction no rule makes reads in registers, except
+            # an address in a slot, which names the slot
+            val ud: *InstructionData = instruction(st, user);
+            if (!(sel ud.place.placed && ud.place.placed == home)) { ret false; }
+            val opt_own: opt[Making] = unruled(st, user);
+            if (sel opt_own.some && !(sel opt_own.some.address)) { ret false; }
+            uses = uses + 1;
+        }
+        k = k + 1;
+    }
+    ret uses != 0;
+}
+
+# whether an instruction is a division without the checked mark that the
+# target's division gives a result for on some trap of its row, read from the
+# target's declared faults
+fun unchecked(st: *State, i: id.Instruction) bool {
+    val d: *InstructionData = instruction(st, i);
+    if (d.metadata.flags.checked) { ret false; }
+    val opt_opcode_at: opt[*opcode_row.Row] = opcode_table.at(d.opcode);
+    if (sel opt_opcode_at.none) { ret false; }
+    val row: *opcode_row.Row = opt_opcode_at.some;
+    if (!opcode_row.divides(row)) { ret false; }
+    val division: *capability.Division    = ?st.s.index.target.caps.arithmetic.division;
+    val long:     bool                    = opcode_row.divides_long(row);
+    val words:    capability.LongDivision = division.long;
+    var n:        usize                   = 0;
+    for (n < $length_of(opcode_row.Traps)) {
+        var opt_fault: opt[capability.Fault] = opt[capability.Fault].none{};
+        if (!long) { opt_fault = capability.fault_of(division, row.effects.traps[n]); }
+        or (sel words.native) {
+            var l: capability.Long = words.native;
+            opt_fault = capability.long_fault_of(?l, row.effects.traps[n]);
+        }
+        if (sel opt_fault.some) {
+            if (sel opt_fault.some.quiet) { ret true; }
+        }
+        n = n + 1;
+    }
+    ret false;
+}
+
+# refuse a choice that covers a division no test stands before, on a target
+# whose division gives a result where the ir's traps
+fun tested(st: *State, c: *Choice) err[*Error] {
+    var n: u32 = 0;
+    for (n < c.found.count) {
+        if (unchecked(st, c.found.nodes[n])) { ret err[*Error].err{stop(st, Error.unchecked{c.found.nodes[n]})}; }
+        n = n + 1;
+    }
+    ret err[*Error].ok{};
+}
+
+# count each instruction whose result node `n` of a choice reads in a register:
+# every node the choice emits or repeats, the root, a consumed node and a standing
+# one alike, reads an operand no child node of it in the choice defines in a register,
+# and each argument of its edges
+fun leaf_reads(st: *State, c: *Choice, n: u32) {
+    leaf_count(st, c, n, true);
+}
+
+# whether instruction `x` is an alloca whose address only inline assembly
+# items bind, each as a memory operand, and markers of its storage name, so its
+# slot is made where they bind it and no register ever holds the address
+fun only_bound(st: *State, x: id.Instruction) bool {
+    val xd: *InstructionData = instruction(st, x);
+    if (xd.opcode != opcode_table.ALLOCA || xd.results.len != 1) { ret false; }
+    val v:    id.Value   = xd.results.data[0];
+    val uses: *ValueData = value(st, v);
+    if (uses.uses.len == 0) { ret false; }
+    var i: usize = 0;
+    for (i < uses.uses.len) {
+        if (!opcode_table.marks(instruction(st, uses.uses.data[i].instruction).opcode) && !memory_only(st, uses.uses.data[i].instruction, v)) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# whether every operand of instruction `user` that reads `v` is an inline
+# assembly item's memory operand
+fun memory_only(st: *State, user: id.Instruction, v: id.Value) bool {
+    val d: *InstructionData = instruction(st, user);
+    if (d.opcode != opcode_table.ASM || d.immediates.len == 0) { ret false; }
+    val imm: Immediate = d.immediates.data[0];
+    if (!(sel imm.assembly)) { ret false; }
+    val blk: *ia.Assembly = imm.assembly;
+    var arg: usize        = 0;
+    var k:   usize        = 0;
+    for (k < blk.operands.size) {
+        val o: *ia.Operand = ?blk.operands.data[k];
+        if (ia.takes(o)) {
+            if (arg >= d.operands.len)                      { ret false; }
+            if (d.operands.data[arg] == v && !ia.memory(o)) { ret false; }
+            arg = arg + 1;
+        }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# whether no code is made for instruction `x`, an alloca or an address a constant number of
+# bytes past one: every use of its result is a load or a store that reads or writes a slot's
+# bytes in place through it, or an address past it of which the same holds, so no register
+# ever holds it. asked once for each instruction
+fun folds_away(st: *State, x: id.Instruction) bool {
+    val xd: *InstructionData = instruction(st, x);
+    # only these two keep their answer here: a load's or a store's entry is `in_place`'s
+    if (xd.opcode != opcode_table.ALLOCA && xd.opcode != opcode_table.PTR_ADD) { ret false; }
+    if (st.direct.data[x] != NONE)                                             { ret st.direct.data[x] == 1; }
+    st.direct.data[x] = 0;
+    if (xd.results.len != 1) { ret false; }
+    val v: id.Value   = xd.results.data[0];
+    val d: *ValueData = value(st, v);
+    if (d.uses.len == 0 || d.bound.len != 0) { ret false; }
+    val opt_inside: opt[Inside] = inside(st, v);
+    if (sel opt_inside.none) { ret false; }
+    var i: usize = 0;
+    for (i < d.uses.len) {
+        val u:  id.Instruction   = d.uses.data[i].instruction;
+        val ud: *InstructionData = instruction(st, u);
+        if (ud.opcode == opcode_table.PTR_ADD) {
+            if (ud.operands.len != 2 || ud.operands.data[0] != v || ud.operands.data[1] == v) { ret false; }
+            if (!folds_away(st, u))                                                           { ret false; }
+        }
+        or {
+            if (ud.operands.len == 0 || ud.operands.data[0] != v) { ret false; }
+            if (!in_place(st, u))                                 { ret false; }
+        }
+        i = i + 1;
+    }
+    st.direct.data[x] = 1;
+    ret true;
+}
+
+# whether instruction `x` is an alloca that makes no code where it stands, its slot's address
+# formed at each use
+fun remade(st: *State, x: id.Instruction) bool {
+    val xd: *InstructionData = instruction(st, x);
+    if (xd.opcode != opcode_table.ALLOCA || xd.results.len != 1) { ret false; }
+    val opt_slotted: opt[id.Instruction] = slot_address(st, xd.results.data[0]);
+    ret sel opt_slotted.some;
+}
+
+# how an instruction no rule of the table makes is made, none for one a rule is chosen for or a match covers
+# ---
+# st:  the selection, which has chosen for every later instruction of the block
+# at:  the instruction
+# ret: how it is made (`Making`), never by a rule
+fun unruled(st: *State, at: id.Instruction) opt[Making] {
+    val d: *InstructionData = instruction(st, at);
+
+    # no pattern of any table has one of these for a node
+    if (d.opcode == opcode_table.ASM) { ret opt[Making].some{Making.assembly{}}; }
+    if (opcode_table.marks(d.opcode)) { ret opt[Making].some{Making.marker{}}; }
+    val opt_row: opt[*opcode_row.Row] = opcode_table.at(d.opcode);
+    if (sel opt_row.some && opt_row.some.switches) { ret opt[Making].some{Making.timing{}}; }
+
+    if (in_place(st, at)) {
+        val opt_bytes: opt[Inside] = inside(st, d.operands.data[0]);
+        if (sel opt_bytes.some) { ret opt[Making].some{Making.slot{opt_bytes.some}}; }
+    }
+
+    # the others a match may cover, which then makes them
+    if (st.consumed.data[at])                                     { ret opt[Making].none{}; }
+    if (sel st.timed.none && d.opcode == opcode_table.DECLASSIFY) { ret opt[Making].some{Making.copy{}}; }
+    if (renames(st, at))                                          { ret opt[Making].some{Making.renamed{}}; }
+    if (d.opcode == opcode_table.PTR_ADD && d.results.len == 1) {
+        val opt_address: opt[Inside] = inside(st, d.results.data[0]);
+        if (sel opt_address.some) { ret opt[Making].some{Making.address{opt_address.some}}; }
+    }
+    ret opt[Making].none{};
+}
+
+# plan how every instruction of an ir block is made, its last first: by the rule chosen for it, or as `unruled` says
+# where no rule makes it
+# ---
+# st:  the selection, whose plan becomes the block's
+# k:   the block
+# ret: ok, or why an instruction no rule takes, or a division left untested, is refused
+pub fun choose_block(st: *State, k: id.Block) err[*Error] {
+    vector.clear[Planned](?st.plan);
+    vector.clear[u32](?st.impure);
+    vector.clear[u32](?st.writing);
+    val err_first: err[*Error] = push_u32(st, ?st.impure, 0);
+    if (sel err_first.err) { ret err_first; }
+    val err_unwritten: err[*Error] = push_u32(st, ?st.writing, 0);
+    if (sel err_unwritten.err) { ret err_unwritten; }
+
+    # the place of each instruction and how many ahead of it have an effect, and how many of those write
+    var i:    usize          = 0;
+    var walk: id.Instruction = st.body.blocks.data[k].first;
+    for (walk != id.NO_INSTRUCTION) {
+        val at: id.Instruction = walk;
+        st.position.data[at] = i::u32;
+        val d:       *InstructionData = instruction(st, at);
+        var count:   u32              = st.impure.data[i];
+        var written: u32              = st.writing.data[i];
+        if (!pure(d.opcode))                { count = count + 1; }
+        if (!pure(d.opcode) && !reading(d)) { written = written + 1; }
+        val err_push_u32: err[*Error] = push_u32(st, ?st.impure, count);
+        if (sel err_push_u32.err) { ret err_push_u32; }
+        val err_pushed: err[*Error] = push_u32(st, ?st.writing, written);
+        if (sel err_pushed.err) { ret err_pushed; }
+        i    = i + 1;
+        walk = st.body.instructions.data[at].next;
+    }
+
+    walk = st.body.blocks.data[k].last;
+    for (walk != id.NO_INSTRUCTION) {
+        val at: id.Instruction = walk;
+        walk = st.body.instructions.data[at].prev;
+
+        # what every reader makes for itself needs nothing made here
+        if (st.shared.data[at] != 0 && read_by_matches(st, at)) { st.consumed.data[at] = true; }
+        if (only_bound(st, at))                                 { st.consumed.data[at] = true; }
+        if (st.unread.data[at])                                 { st.consumed.data[at] = true; }
+        if (folds_away(st, at) || remade(st, at))               { st.consumed.data[at] = true; }
+
+        val opt_own: opt[Making] = unruled(st, at);
+        if (sel opt_own.some) {
+            val res_planned: res[usize, allocator.Error] = vector.push[Planned](?st.plan, Planned{root: at, making: opt_own.some});
+            if (sel res_planned.err) { ret alloc_err(st, res_planned.err); }
+        }
+        or (!st.consumed.data[at]) {
+            val res_choose: res[Choice, *Error] = choose(st, at);
+            if (sel res_choose.err) { ret err[*Error].err{res_choose.err}; }
+            var c:         Choice      = res_choose.ok;
+            val err_ruled: err[*Error] = tested(st, ?c);
+            if (sel err_ruled.err) { ret err_ruled; }
+
+            # a node after the root that the match writes back was chosen for already
+            val r: *Rule = ?st.s.index.instances.rules.data[c.rule];
+            var w: u32   = 1;
+            for (w < c.found.count) {
+                val opt_written: opt[rule.Written] = written_of(r, w::u8);
+                if (sel opt_written.some && st.position.data[c.found.nodes[w]] > st.position.data[at]) { retract(st, c.found.nodes[w]); }
+                w = w + 1;
+            }
+
+            # the nodes only this match reads are made by it, and the others are repeated by it
+            var n: u32 = 0;
+            for (n < c.found.count) {
+                leaf_reads(st, ?c, n);
+                if (n != 0 && ((c.consumes >> n) & 1) != 0) { st.consumed.data[c.found.nodes[n]] = true; }
+                or (n != 0)                                 { st.shared.data[c.found.nodes[n]] = st.shared.data[c.found.nodes[n]] + 1; }
+                n = n + 1;
+            }
+
+            val res_planned: res[usize, allocator.Error] = vector.push[Planned](?st.plan, Planned{root: at, making: Making.rule{c}});
+            if (sel res_planned.err) { ret alloc_err(st, res_planned.err); }
+        }
+    }
+    ret err[*Error].ok{};
+}

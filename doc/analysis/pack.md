@@ -6,8 +6,8 @@ the target's units hold (`mirl.opt.pack`)
 A group is a run of stores of one block to adjacent scalars of one object, record fields or array elements at
 consecutive offsets, each of one integer or float type as wide as its bytes, plain (no volatile, kept, coherent or
 ordered access), the memory analysis placing each at one base and one offset form a whole number of elements past the
-first (`memory.distance`). a run starts at a store no other candidate lies one element below, and its stores are found
-within `WINDOW` candidates of it. the values the stores write are the lanes of a tree read down from them, each node a
+first (`memory.distance`). a run starts at a store no other candidate within `WINDOW` of it lies one element below, and
+its stores are found within the same. the values the stores write are the lanes of a tree read down from them, each node a
 run of one value per lane (`Form`):
 - a splat: one value in every lane, made once.
 - a load run: plain loads of the lanes' type, each read by its lane alone, standing in the block, lane `k` loading the
@@ -21,7 +21,7 @@ run of one value per lane (`Form`):
 - a gather: any other lanes, built into a vector of the values they are, which stay as they were.
 
 What the pass forms is the target's to answer, asked as the vector legalisation asks it of the function
-(`mirl.opt.packs`). a group takes a count of lanes, a power of two of at least two, only where the target holds a vector
+(`mirl.transform.packs`). a group takes a count of lanes, a power of two of at least two, only where the target holds a vector
 of that many lanes of the type whole in one piece (`piece_of`), a unit computes every operation of the tree packed by a
 row it does not mark expanded (`packed_any`), and every splat and gather by a row of its own (`served_whole`). so a
 target with no vector unit packs nothing, and one adding a unit or a row packs more with no change here. the count is
@@ -29,8 +29,7 @@ the most a run of stores holds that the target serves, and a run longer than it 
 so three floats on sse pack two and leave the third scalar. a tree whose vector form costs no fewer instructions than
 its lanes do alone is left (`served`): each node costs one instruction and each lane of it one where it is scalar, and
 a gather one per lane, so a group gathering what it stores is never packed. a tree that computes no operation, a run
-of loads stored as they were, is a move of bytes, which the target pairs or the bulk legalisation moves as it chooses,
-and is left too.
+of loads stored as they were, is a move of bytes, which is left to the pass over moves below.
 
 The vector form is made just ahead of the group's last store and stands for every load, operation and store of the
 tree, so each load moves down to it, and each store but the last moves down to it too, after the loads. an instruction
@@ -48,8 +47,22 @@ The pass runs after the vectoriser, which takes the loops it can take whole, and
 the packed body, and of contraction, which fuses only what a unit packs. a function that states `vectorise(never)` is
 left alone.
 
-Rules: the pass changes how long the code takes, so it declares `Time.guards` and decides in a function that requires
-constant time what the function's proof accepts:
+A move of a record is made of words by the legalisations of aggregates and of the convention
+(`mirl.transform.moves`), so a slot it reads can still be taken out of memory. What stays in memory past that is a run
+of loads stored as they were, and a second pass of the same groups, `mirl.opt.pack.MOVES`, which a register family runs
+once its slots are promoted, takes those and no other: the most lanes a unit holds in one piece, and the words past
+them as they stood. Its vector load is made where the group's last load stands, not at its last store, since the
+stores of the record's other groups lie between and may write the bytes read where source and destination may overlap.
+So every load of a record still stands ahead of every store of it. The pass leaves a group whose first load follows, in
+its block, a store that writes some of the bytes the vector load would read and not all of them (`stalls`): a processor
+forwards a store to a load only where the one store holds every byte the load reads, so the words, each given its own
+store's value, are sooner read than the vector. The other way round, a word read out of what a vector store wrote,
+forwards. The `WINDOW` stores nearest ahead of the load are looked at, and one further back or of another block is
+not. The pass declares `Time.breaks`, so a function that requires constant time keeps its word moves, and a volatile
+move is of no group.
+
+Rules: the pass over the groups that compute changes how long the code takes, so it declares `Time.guards` and decides
+in a function that requires constant time what the function's proof accepts:
 - every question it asks of the target is asked through the function's requirement, which takes a vector the target
   times relative to its lanes lane by lane, and a group of such a vector is left (`piece_of`).
 - every row serving an operation it forms must besides depend on no value (`packs.asked`, `untimed`).
@@ -66,4 +79,5 @@ the other seed a member may add, under the reassociation rules the vectoriser's 
 (`mirl.transform.reduction`).
 
 Cost: per block a compare of each candidate store with those within `WINDOW` of it, and per group a tree of at most
-`NODES` nodes and a walk of the instructions between the block's start and the group's last store.
+`NODES` nodes and a walk of the instructions between the group's first access and its last store. the instructions of a
+block that holds two candidates are numbered once, which tells a group's first and last members.

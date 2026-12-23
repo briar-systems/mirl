@@ -1,0 +1,89 @@
+[mirl](../../README.md) / [opt](../README.md) / [vectorise](README.md) / **base**
+
+# mirl.opt.vectorise.base
+
+queries shared by vector analysis and emission
+
+Source: [`src/opt/vectorise/base.mach`](../../../../src/opt/vectorise/base.mach)
+
+| Functions | |
+| :--- | :--- |
+| [`body_of`](#body_of), [`no_values`](#no_values), [`no_immediates`](#no_immediates) | |
+| [`outside`](#outside) | whether value `v` stands outside loop `n`: a constant, or a parameter or result of a block the loop does not hold |
+| [`idle`](#idle) | whether an instruction reads or writes no memory, traps never and nothing reads its results, so a copy of the loop may go without it |
+| [`plain`](#plain) | whether an instruction carries nothing the pass may not copy or drop: no volatile or kept mark |
+| [`scalar`](#scalar) | whether a type is a scalar integer or float, the types an element of a stream may be |
+| [`in_ops`](#in_ops) | whether instruction `i` is one of the latch's operations the vector loop carries |
+| [`op_of`](#op_of) | the instruction of the latch whose one result a value is, none for any other value |
+
+---
+
+## Functions
+
+### body_of
+
+```mach
+pub fun body_of(x: *Run) *Body
+```
+
+### no_values
+
+```mach
+pub fun no_values() Slice[Value]
+```
+
+### no_immediates
+
+```mach
+pub fun no_immediates() Slice[Immediate]
+```
+
+### outside
+
+```mach
+pub fun outside(x: *Run, n: u32, v: Value) bool
+```
+
+whether value `v` stands outside loop `n`: a constant, or a parameter or result of a block the loop does not hold
+
+### idle
+
+```mach
+pub fun idle(b: *Body, i: Instruction) bool
+```
+
+whether an instruction reads or writes no memory, traps never and nothing reads its results, so a copy of the
+loop may go without it
+
+### plain
+
+```mach
+pub fun plain(b: *Body, i: Instruction) bool
+```
+
+whether an instruction carries nothing the pass may not copy or drop: no volatile or kept mark
+
+### scalar
+
+```mach
+pub fun scalar(x: *Run, ty: Type) bool
+```
+
+whether a type is a scalar integer or float, the types an element of a stream may be
+
+### in_ops
+
+```mach
+pub fun in_ops(acc: *Accesses, i: Instruction) bool
+```
+
+whether instruction `i` is one of the latch's operations the vector loop carries
+
+### op_of
+
+```mach
+pub fun op_of(x: *Run, acc: *Accesses, v: Value) opt[Instruction]
+```
+
+the instruction of the latch whose one result a value is, none for any other value
+

@@ -1,0 +1,190 @@
+# making the loads, stores, addresses and markers of stack slots, each as a pseudo that names its slot
+#
+# no rule makes these: `mirl.machine.select.engine.choose` finds which bytes of which slot a load, a store or an
+# address reaches, and a marker names its alloca itself.
+
+use rf: masc.core.register;
+use mirl.ir.constant.classify;
+use mirl.ir.id;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.metadata.Metadata;
+use mirl.ir.metadata.NO_FLAGS;
+use mirl.ir.metadata.NO_PUBLICS;
+use opcode_table: mirl.ir.opcode.table;
+use type_table:   mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.ValueData;
+use mirl.machine.class;
+use mirl.machine.class.Physical;
+use frame_code: mirl.machine.frame.code;
+use mirl.machine.frame.record.Offset;
+use mf: mirl.machine.function;
+use mirl.machine.function.Area;
+use mirl.machine.function.SlotData;
+use mi: mirl.machine.instruction;
+use mirl.machine.operand.Operand;
+use FrameSlot: mirl.machine.operand.Slot;
+use mirl.machine.pseudo;
+use mirl.machine.select.engine.api.Error;
+use mirl.machine.select.engine.api.UNMARKED;
+use mirl.machine.select.engine.base.instruction;
+use mirl.machine.select.engine.base.push_u32;
+use mirl.machine.select.engine.base.stop;
+use mirl.machine.select.engine.base.unlaid;
+use mirl.machine.select.engine.base.value;
+use mirl.machine.select.engine.emit.put;
+use mirl.machine.select.engine.emit.register;
+use mirl.machine.select.engine.emit.slot_for;
+use mirl.machine.select.engine.expansion.source_of;
+use mirl.machine.select.engine.model.Inside;
+use mirl.machine.select.engine.model.NONE;
+use mirl.machine.select.engine.model.State;
+use mirl.machine.select.engine.pattern.moved_type;
+use mirl.machine.select.engine.validate.defect;
+use mirl.target.layout;
+use target_record: mirl.target.record;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# the slot holding the `size` bytes `offset` into slot `outer`: `outer` itself when they are
+# all of it, else a slot within it, made once for each such run of bytes
+fun bytes_of(st: *State, outer: u32, offset: u64, size: u64, align: u64) res[u32, *Error] {
+    val whole: SlotData = st.out.slots.data[outer];
+    if (offset == 0 && whole.per == 0 && whole.size == size) { ret res[u32, *Error].ok{outer}; }
+    var k: usize = st.views.len;
+    for (k > 0) {
+        k = k - 1;
+        val s: SlotData = st.out.slots.data[st.views.data[k]];
+        if (sel s.area.within) {
+            if (s.area.within.slot == outer && s.area.within.offset == offset && s.size == size) { ret res[u32, *Error].ok{st.views.data[k]}; }
+        }
+    }
+    val res_made: res[FrameSlot, mf.Error] = mf.slot(st.out, SlotData{size: size, per: 0, scale: 0, align: align, area: Area.within{mf.Within{slot: outer, offset: offset}}, secret: false, addressed: false, publics: NO_PUBLICS});
+    if (sel res_made.err) { ret res[u32, *Error].err{stop(st, Error.machine{res_made.err})}; }
+    val err_kept: err[*Error] = push_u32(st, ?st.views, res_made.ok);
+    if (sel err_kept.err) { ret res[u32, *Error].err{err_kept.err}; }
+    ret res[u32, *Error].ok{res_made.ok};
+}
+
+# the register that reads as zero a store of constant `v`, `size` bytes, to a slot in place takes its bytes from,
+# where `v` is zero in every bit and the frame code stores that many bytes from such a register, as risc-v's x0 or
+# aarch64's wzr, so no register is formed to hold the zero. none otherwise
+fun zero_held(st: *State, v: id.Value, size: u64) opt[rf.Id] {
+    val none: opt[rf.Id] = opt[rf.Id].none{};
+    val d:    *ValueData = value(st, v);
+    if (d.secret)                                 { ret none; }
+    if (!(sel d.def.constant))                    { ret none; }
+    if (!classify.all_zero(st.m, d.def.constant)) { ret none; }
+
+    val file: *rf.File = mf.file(st.out);
+    if (file == nil) { ret none; }
+    val bytes: Offset = Offset{fixed: size::i64, per: 0, scale: 0};
+    var i:     u32    = 0;
+    for (i < file.register_count) {
+        val row: *rf.Register = ?file.registers[i];
+        i = i + 1;
+        if ((row.flags & rf.ZERO) == 0 || row.class::u32 >= file.class_count) { cnt; }
+        val opt_width: opt[*frame_code.Width] = frame_code.class_width(st.code, class.Hardware{file: file, index: row.class}, bytes, true);
+        if (sel opt_width.none) { cnt; }
+        val reg: rf.Id = rf.id_of(row);
+        if (st.ctx != nil && st.ctx.view != nil) {
+            val err_held: err[rf.Absent] = rf.admitted(st.ctx.view, reg);
+            if (sel err_held.err) { cnt; }
+        }
+        ret opt[rf.Id].some{reg};
+    }
+    ret none;
+}
+
+# a load or a store of bytes of a stack slot, as the reload or the spill it is
+# ---
+# st:  the selection
+# b:   the block it is made in
+# at:  the load or the store
+# in:  the bytes it reaches, by their alloca and offset
+# md:  what the instruction made states, but for its secret mark, its register's where it moves one
+# ret: ok, or why it was refused
+pub fun slot_move(st: *State, b: u32, at: id.Instruction, in: Inside, md: Metadata) err[*Error] {
+    val d:         *InstructionData = instruction(st, at);
+    val res_outer: res[u32, *Error] = slot_for(st, in.alloca);
+    if (sel res_outer.err) { ret err[*Error].err{res_outer.err}; }
+    val ty:       Type                          = moved_type(st, d);
+    val res_size: res[u64, target_record.Error] = layout.size(?st.layout, ty, type_table.DEFAULT_SPACE);
+    if (sel res_size.err) { ret err[*Error].err{stop(st, unlaid(res_size.err, ty))}; }
+    val res_align: res[u64, target_record.Error] = layout.align(?st.layout, ty, type_table.DEFAULT_SPACE);
+    if (sel res_align.err) { ret err[*Error].err{stop(st, unlaid(res_align.err, ty))}; }
+    val res_slot: res[u32, *Error] = bytes_of(st, res_outer.ok, in.offset, res_size.ok, res_align.ok);
+    if (sel res_slot.err) { ret err[*Error].err{res_slot.err}; }
+
+    var m: Metadata = md;
+    if (d.opcode == opcode_table.LOAD) {
+        val res_dest: res[u32, *Error] = register(st, d.results.data[0]);
+        if (sel res_dest.err) { ret err[*Error].err{res_dest.err}; }
+        m.secret = mf.secret_of(st.out, res_dest.ok);
+        var ops: [2]Operand = [2]Operand{Operand.virtual{res_dest.ok}, Operand.slot{res_slot.ok}};
+        ret put(st, b, mi.Opcode.pseudo{pseudo.RELOAD}, ?ops[0], 2, m);
+    }
+
+    # a zero is stored from the register that reads as one, where the target has it
+    val opt_zero: opt[rf.Id] = zero_held(st, d.operands.data[1], res_size.ok);
+    if (sel opt_zero.some) {
+        var zeroed: [2]Operand = [2]Operand{Operand.slot{res_slot.ok}, Operand.physical{Physical.register{opt_zero.some}}};
+        ret put(st, b, mi.Opcode.pseudo{pseudo.SPILL}, ?zeroed[0], 2, m);
+    }
+
+    val res_source: res[u32, *Error] = source_of(st, b, d.operands.data[1], at, md);
+    if (sel res_source.err) { ret err[*Error].err{res_source.err}; }
+    m.secret = mf.secret_of(st.out, res_source.ok);
+    var ops: [2]Operand = [2]Operand{Operand.slot{res_slot.ok}, Operand.virtual{res_source.ok}};
+    ret put(st, b, mi.Opcode.pseudo{pseudo.SPILL}, ?ops[0], 2, m);
+}
+
+# an address in a stack slot, `at`, as the address of its slot at its displacement
+# ---
+# st:  the selection
+# b:   the block it is made in
+# at:  the instruction whose result the address is
+# in:  the bytes it reaches, by their alloca and offset
+# md:  what the instruction made states, but for its flags and its secret mark, as an address is public
+# ret: ok, or why it was refused
+pub fun slot_offset(st: *State, b: u32, at: id.Instruction, in: Inside, md: Metadata) err[*Error] {
+    val d:        *InstructionData = instruction(st, at);
+    val res_slot: res[u32, *Error] = slot_for(st, in.alloca);
+    if (sel res_slot.err) { ret err[*Error].err{res_slot.err}; }
+    val res_dest: res[u32, *Error] = register(st, d.results.data[0]);
+    if (sel res_dest.err) { ret err[*Error].err{res_dest.err}; }
+    var m: Metadata = md;
+    m.secret = false;
+    m.flags  = NO_FLAGS;
+    var ops: [3]Operand = [3]Operand{Operand.virtual{res_dest.ok}, Operand.slot{res_slot.ok}, Operand.immediate{in.offset::i64}};
+    ret put(st, b, mi.Opcode.pseudo{pseudo.ADDRESS}, ?ops[0], 3, m);
+}
+
+# a marker of where an alloca's storage begins or ends, as the pseudo of its frame slot
+# ---
+# st:  the selection
+# b:   the block it is made in
+# at:  the marker, whose operand is the alloca's result
+# md:  what the instruction made states, but for its flags and its secret mark
+# ret: ok, or why it was refused
+pub fun marked(st: *State, b: u32, at: id.Instruction, md: Metadata) err[*Error] {
+    val d: *InstructionData = instruction(st, at);
+    if (d.operands.len != 1) { ret err[*Error].err{stop(st, defect(NONE, false, UNMARKED))}; }
+    val v: *ValueData = value(st, d.operands.data[0]);
+    if (!(sel v.def.result)) { ret err[*Error].err{stop(st, defect(NONE, false, UNMARKED))}; }
+    val x: id.Instruction = v.def.result.instruction;
+    if (instruction(st, x).opcode != opcode_table.ALLOCA) { ret err[*Error].err{stop(st, defect(NONE, false, UNMARKED))}; }
+    val res_slot: res[u32, *Error] = slot_for(st, x);
+    if (sel res_slot.err) { ret err[*Error].err{res_slot.err}; }
+    var m: Metadata = md;
+    m.secret = false;
+    m.flags  = NO_FLAGS;
+    var ops: [1]Operand    = [1]Operand{Operand.slot{res_slot.ok}};
+    var p:   pseudo.Pseudo = pseudo.SLOT_END;
+    if (d.opcode == opcode_table.SLOT_BEGIN) { p = pseudo.SLOT_BEGIN; }
+    ret put(st, b, mi.Opcode.pseudo{p}, ?ops[0], 1, m);
+}

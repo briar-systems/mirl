@@ -1,4 +1,8 @@
 # emit replacement instructions with the original source and value metadata
+#
+# a pass that rewrites instructions one by one opens a rewriting (`open`), which holds the site and the storage a
+# rewrite takes, and walks the function with `each`, which asks the pass's step of every instruction and reads what it
+# made of the block. a pass with another order of its own walks itself and gives the storage back with `clear`.
 
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -9,6 +13,7 @@ use std.types.result.res;
 use std.types.size.usize;
 
 use std.allocator;
+use std.allocator.arena;
 use std.collections.map;
 use std.collections.slice.Slice;
 
@@ -20,8 +25,10 @@ use mirl.fold.word.Wide;
 use mirl.ir.constant.Bits;
 use mirl.ir.constant.ConstantData;
 use mirl.ir.function.Body;
+use mirl.ir.id.Block;
 use mirl.ir.id.Function;
 use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.Branch;
 use mirl.ir.instruction.InstructionData;
@@ -63,10 +70,12 @@ rec Word {
     x:  u64;
 }
 
+# the hash of a constant as a key
 fun hash_word(w: *Word) u64 {
     ret (w.x * 0x9e3779b97f4a7c15) ^ w.ty::u64;
 }
 
+# whether two constants are one
 fun same_word(a: *Word, b: *Word) bool {
     ret a.x == b.x && a.ty == b.ty;
 }
@@ -106,6 +115,103 @@ pub fun dnit(s: *Site) err[allocator.Error] {
     ret map.dnit_by[Word, Value](?s.words);
 }
 
+# one function being rewritten instruction by instruction, made in place, as the site points at the storage
+# ---
+# site:    where the rewrites build
+# store:   the storage of what one rewrite makes on the way, which `clear` gives back
+# scratch: the allocator over it
+pub rec Rewriting {
+    site:    Site;
+    store:   arena.Arena;
+    scratch: allocator.Allocator;
+}
+
+# open a rewriting of function `f`, of body `b`
+# ---
+# r:   where it is made, released by `close`
+# m:   the module
+# f:   the function
+# b:   its body
+# ret: ok, or why there was no storage, leaving nothing to close
+pub fun open(r: *Rewriting, m: *Module, f: Function, b: *Body) err[refusal.Error] {
+    val err_made: err[allocator.Error] = arena.init(?r.store, m.a, 0);
+    if (sel err_made.err) { ret err[refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    arena.allocator(?r.scratch, ?r.store);
+    r.site = init(m, f, b, ?r.scratch);
+    ret err[refusal.Error].ok{};
+}
+
+# give back a rewriting's storage
+pub fun close(r: *Rewriting) {
+    dnit(?r.site);
+    arena.dnit(?r.store);
+}
+
+# give back what the rewrites so far took of the scratch storage, before the next one
+pub fun clear(r: *Rewriting) {
+    arena.reset(?r.store);
+}
+
+# stand the site on its function's body again, once the module took functions and may have moved every body
+pub fun reread(r: *Rewriting) err[refusal.Error] {
+    val res_body: res[*Body, module.Error] = module.body(r.site.m, r.site.f);
+    if (sel res_body.err) { ret err[refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    r.site.b = res_body.ok;
+    ret err[refusal.Error].ok{};
+}
+
+# what a rewrite made of an instruction and its block
+# ---
+# nothing:   nothing, the function as it was
+# rewritten: the instruction, whose block still holds what followed it
+# split:     the instruction, and what followed it moved to a block added after the others
+pub tag Made: u8 {
+    nothing;
+    rewritten;
+    split;
+}
+
+# the answer of a step that leaves its instruction as it stands
+pub val NOTHING: res[Made, refusal.Error] = res[Made, refusal.Error].ok{Made.nothing{}};
+
+# the answer of a step that rewrote its instruction in its block, or was refused
+pub fun rewritten(e: err[refusal.Error]) res[Made, refusal.Error] {
+    if (sel e.err) { ret res[Made, refusal.Error].err{e.err}; }
+    ret res[Made, refusal.Error].ok{Made.rewritten{}};
+}
+
+# ask a step of every instruction the function holds, block by block, the scratch storage given back before each. what
+# a step makes ahead of its instruction is not asked of. what followed the instruction of a step that split the block
+# is, as the block it moved to is reached in turn
+# ---
+# [W]:  what the step reads and keeps of its own
+# r:    the rewriting
+# w:    the step's own
+# step: the step, given the block the instruction stands in
+# ret:  whether some step made anything, or the first refusal
+pub fun each[W](r: *Rewriting, w: *W, step: fun(*W, Block, Instruction) res[Made, refusal.Error]) res[bool, refusal.Error] {
+    val b:       *Body = r.site.b;
+    var changed: bool  = false;
+    var k:       usize = 0;
+    for (k < b.blocks.len) {
+        if (!b.blocks.data[k].erased) {
+            var n: Instruction = b.blocks.data[k].first;
+            for (n != NO_INSTRUCTION) {
+                clear(r);
+                val i: Instruction = n;
+                n = b.instructions.data[i].next;
+
+                val res_made: res[Made, refusal.Error] = step(w, k::Block, i);
+                if (sel res_made.err)           { ret res[bool, refusal.Error].err{res_made.err}; }
+                if (!(sel res_made.ok.nothing)) { changed = true; }
+                if (sel res_made.ok.split)      { n = NO_INSTRUCTION; }
+            }
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{changed};
+}
+
 # the integer lane of a type, none for any type that is neither an integer nor
 # a vector of integers
 pub fun lane_of(m: *Module, ty: Type) res[opt[Lane], refusal.Error] {
@@ -123,21 +229,22 @@ pub fun lane_of(m: *Module, ty: Type) res[opt[Lane], refusal.Error] {
 # an address and the bytes another address lies past it
 # ---
 # base:  the address
-# bytes: how many bytes past it, as an unsigned word
+# bytes: how many bytes past it, wrapping at 64 bits, so a caller cuts a sum to its pointer's width
 pub rec Past {
     base:  Value;
     bytes: u64;
 }
 
-# the address `address` is a `ptr.add` of a constant word past, and how far, none where it is no such sum. a rewrite
-# that adds to `address` adds to the base in its place, so no chain of adds is made
+# the address `address` is a `ptr.add` of a constant past, and how far, the constant read as signed at its own width,
+# none where it is no such sum. a rewrite that adds to `address` adds to the base in its place, so no chain of adds
+# is made
 pub fun past(s: *Site, address: Value) opt[Past] {
     val def: Def = s.b.values.data[address].def;
     if (sel def.result) {
         val d: *InstructionData = ?s.b.instructions.data[def.result.instruction];
         if (d.opcode == opcode_table.PTR_ADD && d.operands.len == 2 && !module.secret_in(s.m, s.f, d.metadata.secret)) {
-            val opt_bytes: opt[u64] = known(s, d.operands.data[1]);
-            if (sel opt_bytes.some) { ret opt[Past].some{Past{base: d.operands.data[0], bytes: opt_bytes.some}}; }
+            val opt_bytes: opt[i64] = signed_in(s.m, s.b, d.operands.data[1]);
+            if (sel opt_bytes.some) { ret opt[Past].some{Past{base: d.operands.data[0], bytes: opt_bytes.some::u64}}; }
         }
     }
     ret opt[Past].none{};
@@ -190,7 +297,8 @@ pub fun encoding_in(m: *Module, b: *Body, x: Value) opt[u64] {
     ret opt[u64].none{};
 }
 
-fun constant_of(m: *Module, b: *Body, x: Value) opt[ConstantData] {
+# the data of a constant, none for any other value
+pub fun constant_of(m: *Module, b: *Body, x: Value) opt[ConstantData] {
     val def: Def = b.values.data[x].def;
     if (!(sel def.constant)) { ret opt[ConstantData].none{}; }
     val res_constant_data: res[ConstantData, module.Error] = module.constant_data(m, def.constant);
@@ -213,7 +321,7 @@ fun one_word(bits: Bits) opt[u64] {
 pub fun constant(s: *Site, ty: Type, x: Wide) res[Value, refusal.Error] {
     val res_lane_of: res[opt[Lane], refusal.Error] = lane_of(s.m, ty);
     if (sel res_lane_of.err)     { ret res[Value, refusal.Error].err{res_lane_of.err}; }
-    if (sel res_lane_of.ok.none) { ret res[Value, refusal.Error].err{refusal.Error.reason{"a constant asked of a type that holds no integer"}}; }
+    if (sel res_lane_of.ok.none) { ret res[Value, refusal.Error].err{refusal.Error.defect{"a constant asked of a type that holds no integer"}}; }
     val lane:  Lane  = res_lane_of.ok.some;
     val n:     usize = word.words_for(lane.bits)::usize;
     var count: usize = 1;
@@ -239,8 +347,8 @@ pub fun constant(s: *Site, ty: Type, x: Wide) res[Value, refusal.Error] {
 pub fun numbered(s: *Site, ty: Type) res[Value, refusal.Error] {
     val res_lane_of: res[opt[Lane], refusal.Error] = lane_of(s.m, ty);
     if (sel res_lane_of.err)            { ret res[Value, refusal.Error].err{res_lane_of.err}; }
-    if (sel res_lane_of.ok.none)        { ret res[Value, refusal.Error].err{refusal.Error.reason{"lane numbers asked of a type that is no vector of integers"}}; }
-    if (res_lane_of.ok.some.lanes == 0) { ret res[Value, refusal.Error].err{refusal.Error.reason{"lane numbers asked of a type that is no vector of integers"}}; }
+    if (sel res_lane_of.ok.none)        { ret res[Value, refusal.Error].err{refusal.Error.defect{"lane numbers asked of a type that is no vector of integers"}}; }
+    if (res_lane_of.ok.some.lanes == 0) { ret res[Value, refusal.Error].err{refusal.Error.defect{"lane numbers asked of a type that is no vector of integers"}}; }
     val lane:      Lane                       = res_lane_of.ok.some;
     val n:         usize                      = word.words_for(lane.bits)::usize;
     val count:     usize                      = lane.lanes::usize;
@@ -284,9 +392,9 @@ pub fun float_constant(s: *Site, ty: Type, x: Wide) res[Value, refusal.Error] {
         if (sel res_lane_shape.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{module.Error.types{res_lane_shape.err}}}; }
         shape = res_lane_shape.ok;
     }
-    if (!(sel shape.float)) { ret res[Value, refusal.Error].err{refusal.Error.reason{"a float constant asked of a type that is not a float"}}; }
+    if (!(sel shape.float)) { ret res[Value, refusal.Error].err{refusal.Error.defect{"a float constant asked of a type that is not a float"}}; }
     val opt_row: opt[type_format.Row] = type_format.row(shape.float.format);
-    if (sel opt_row.none) { ret res[Value, refusal.Error].err{refusal.Error.reason{"a float constant of a format with no row"}}; }
+    if (sel opt_row.none) { ret res[Value, refusal.Error].err{refusal.Error.defect{"a float constant of a format with no row"}}; }
     val n:         usize                      = word.words_for(opt_row.some.width)::usize;
     val res_words: res[*u64, allocator.Error] = allocator.zallocate[u64](s.scratch, n);
     if (sel res_words.err) { ret res[Value, refusal.Error].err{refusal.Error.alloc{res_words.err}}; }
@@ -324,6 +432,20 @@ pub fun flags(s: *Site, f: Flags) {
     builder.flags(?s.bld, f);
 }
 
+# the flags of a piece of an access, which states what the access it stands for does: its volatility, coherence, keeping
+# and whether it is public, and nothing its opcode alone takes
+pub fun access_flags(f: Flags) Flags {
+    ret Flags{volatile: f.volatile, coherent: f.coherent, kept: f.kept, public: f.public};
+}
+
+# the flags of a read made for an access, which states what the access it stands for does and, writing nothing, is
+# never kept
+pub fun read_flags(f: Flags) Flags {
+    var r: Flags = access_flags(f);
+    r.kept = false;
+    ret r;
+}
+
 # whether what is made next is marked secret
 pub fun secret(s: *Site, x: bool) {
     builder.secret(?s.bld, x);
@@ -336,6 +458,7 @@ pub fun end(s: *Site, origin: Instruction) {
     builder.replacing(?s.bld, origin);
 }
 
+# the request of an instruction that branches nowhere
 fun request(code: Opcode, operands: *Value, count: usize, immediates: *Immediate, slots: usize) Request {
     ret Request{opcode: code, operands: Slice[Value]{data: operands, size: count}, immediates: Slice[Immediate]{data: immediates, size: slots}, targets: Slice[Branch]{data: nil, size: 0}};
 }

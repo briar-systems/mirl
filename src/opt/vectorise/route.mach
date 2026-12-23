@@ -7,15 +7,16 @@ use mirl.ir.id.Instruction;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.InstructionData;
 use mirl.ir.module;
+use mirl.ir.opcode.folding.Entry;
 use mirl.ir.opcode.row.Opcode;
 use mirl.ir.opcode.table;
+use mirl.ir.type.format;
 use mirl.ir.type.format.Format;
 use type_table: mirl.ir.type.table;
 use mirl.ir.type.table.Type;
+use mirl.ir.type.table.integer_bits;
 use mirl.ir.value.Def;
-use mirl.opt.packs;
 use mirl.opt.vectorise.base.body_of;
-use mirl.opt.vectorise.base.integer_bits;
 use mirl.opt.vectorise.base.plain;
 use mirl.opt.vectorise.model.DEPTH;
 use mirl.opt.vectorise.model.Exit;
@@ -26,6 +27,7 @@ use mirl.pass.refusal;
 use mirl.target.capability;
 use mirl.target.capability.LaneType;
 use units: mirl.target.vector;
+use mirl.transform.packs;
 use std.collections.slice.Slice;
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -36,7 +38,8 @@ use std.types.size.usize;
 
 # the bits of the lanes a condition's mask is formed at: those a comparison compares, or for an `and`, `or` or `xor`
 # of two conditions or a `not` of one, a condition of one bit, those its operands' masks are formed at, which must be
-# the same, so the masks combine lane for lane (an extracted search's chain of tests, `extract`). zero for any other value
+# the same, so the masks combine lane for lane (an extracted search's chain of tests, `extract`). zero for any other
+# value
 pub fun condition_bits(x: *Run, v: Value, depth: u32) u32 {
     val b:   *Body = body_of(x);
     val def: Def   = b.values.data[v].def;
@@ -49,7 +52,7 @@ pub fun condition_bits(x: *Run, v: Value, depth: u32) u32 {
         if (d.operands.len != 2) { ret 0; }
         ret lane_bits(x, b.values.data[d.operands.data[0]].type);
     }
-    if (integer_bits(x, b.values.data[v].type) != 1)                                                     { ret 0; }
+    if (integer_bits(?x.c.m.types, b.values.data[v].type) != 1)                                          { ret 0; }
     if (d.opcode == table.NOT && d.operands.len == 1)                                                    { ret condition_bits(x, d.operands.data[0], depth + 1); }
     if ((d.opcode != table.AND && d.opcode != table.OR && d.opcode != table.XOR) || d.operands.len != 2) { ret 0; }
     val left: u32 = condition_bits(x, d.operands.data[0], depth + 1);
@@ -148,16 +151,32 @@ fun halves_served(x: *Run, code: Opcode, lane: Type, to: Type, run: u32) res[boo
     ret res[bool, refusal.Error].ok{true};
 }
 
+# whether the pieces of `piece` lanes of a lane type are put together packed from runs of `run` lanes each, as the
+# vector legalisation joins the runs of a narrowing (`mirl.legal.vector.lanes.joined`): a build of lanes as wide as a
+# run, each a binary32 or a binary64 float holding a run's bits
+fun joined(x: *Run, ty: Type, piece: u32, run: u32) res[bool, refusal.Error] {
+    if (piece <= run || piece % run != 0) { ret res[bool, refusal.Error].ok{false}; }
+    val opt_word: opt[Format] = format.binary(lane_bits(x, ty) * run);
+    if (sel opt_word.none) { ret res[bool, refusal.Error].ok{false}; }
+    val res_made: res[Type, type_table.Error] = type_table.intern(?x.c.m.types, type_table.Shape.float{type_table.Float{format: opt_word.some}});
+    if (sel res_made.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.types{res_made.err}}}; }
+    var one: [1]Type = [1]Type{res_made.ok};
+    ret packs.packed_any(x.c, x.f, table.VBUILD, form.WHOLE, res_made.ok, res_made.ok, Slice[Type]{data: ?one[0], size: $length_of(one)}, piece / run, true);
+}
+
 # whether the function's code computes a step of the vector loop packed, as the vector legalisation takes it at `c`
-# lanes: over the runs of its widest lane type, each run a whole piece of its result, each operand's run cut from the
-# piece holding it by a packed shuffle where that piece is wider, and a unit computing the operation over the run by
-# a row that is not expanded
+# lanes: over the runs of its widest lane type, each run a whole piece of its result, or for a narrowing a part of one
+# the runs are joined into (`joined`), each operand's run cut from the piece holding it by a packed shuffle where that
+# piece is wider, and a unit computing the operation over the run by a row that is not expanded, but for a saturating
+# conversion, whose scalar form is as many instructions a lane wherever its row is expanded
 # ---
+# x:        the run
 # code:     the operation
 # lane:     the lane type it reads
 # to:       the lane type it gives, lane for any but a conversion
 # operands: the lane types of its operands, at most three
 # result:   the lane type of its result
+# c:        the lanes
 pub fun served_step(x: *Run, code: Opcode, lane: Type, to: Type, operands: Slice[Type], result: Type, c: u32) res[bool, refusal.Error] {
     if (operands.size > 3) { ret res[bool, refusal.Error].ok{false}; }
     if (code == table.EXT_U || code == table.EXT_S) {
@@ -179,8 +198,13 @@ pub fun served_step(x: *Run, code: Opcode, lane: Type, to: Type, operands: Slice
     val run: u32 = res_run.ok;
     if (run == 0) { ret res[bool, refusal.Error].ok{false}; }
     val res_out: res[u32, refusal.Error] = packs.piece_of(x.c, x.f, result, c);
-    if (sel res_out.err)   { ret res[bool, refusal.Error].err{res_out.err}; }
-    if (res_out.ok != run) { ret res[bool, refusal.Error].ok{false}; }
+    if (sel res_out.err) { ret res[bool, refusal.Error].err{res_out.err}; }
+    if (res_out.ok != run) {
+        if (!narrowing(code)) { ret res[bool, refusal.Error].ok{false}; }
+        val res_joined: res[bool, refusal.Error] = joined(x, result, res_out.ok, run);
+        if (sel res_joined.err) { ret res_joined; }
+        if (!res_joined.ok)     { ret res_joined; }
+    }
     k = 0;
     for (k < operands.size) {
         val res_piece: res[u32, refusal.Error] = packs.piece_of(x.c, x.f, operands.data[k], c);
@@ -201,7 +225,7 @@ pub fun served_step(x: *Run, code: Opcode, lane: Type, to: Type, operands: Slice
         }
         k = k + 1;
     }
-    ret packs.packed_any(x.c, x.f, code, form.WHOLE, lane, to, Slice[Type]{data: ?all[0], size: operands.size + 1}, run, true);
+    ret packs.packed_any(x.c, x.f, code, form.WHOLE, lane, to, Slice[Type]{data: ?all[0], size: operands.size + 1}, run, !saturating(code));
 }
 
 # whether the function's code computes a comparison of `c` lanes of `compared` and the sign extension of its mask to
@@ -227,9 +251,20 @@ pub fun conversion(op: Opcode) bool {
     ret op == table.EXT_U || op == table.EXT_S || op == table.ITOF_U || op == table.ITOF_S;
 }
 
+# whether an operation converts a float to an integer, saturating to its range
+fun saturating(op: Opcode) bool {
+    ret op == table.FTOI_U || op == table.FTOI_S;
+}
+
+# whether an operation converts each lane to one that need not hold its value: a truncation of an integer, the rounding
+# of a float to a narrower one, or a float's saturating conversion to an integer
+pub fun narrowing(op: Opcode) bool {
+    ret op == table.TRUNC || op == table.FDEMOTE || saturating(op);
+}
+
 # whether an operation compares two values lane by lane, giving a condition of each lane
 pub fun comparison(op: Opcode) bool {
-    val e: fold_table.Entry = fold_table.entry(op);
+    val e: Entry = fold_table.entry(op);
     ret sel e.compare || sel e.float_compare;
 }
 
@@ -259,10 +294,10 @@ pub fun route(x: *Run, code: Opcode, from: Type, to: Type, c: u32, depth: u32) r
     val res_direct: res[bool, refusal.Error] = served_step(x, code, from, to, Slice[Type]{data: ?one[0], size: $length_of(one)}, to, c);
     if (sel res_direct.err) { ret res[opt[Via], refusal.Error].err{res_direct.err}; }
     if (res_direct.ok)      { ret res[opt[Via], refusal.Error].ok{opt[Via].some{Via{width: 0, last: code}}}; }
-    val bits: u32 = integer_bits(x, from);
+    val bits: u32 = integer_bits(?x.c.m.types, from);
     if (depth > 3 || bits == 0) { ret res[opt[Via], refusal.Error].ok{opt[Via].none{}}; }
     var top: u32 = 64;
-    if (code == table.EXT_U || code == table.EXT_S) { top = integer_bits(x, to) - 1; }
+    if (code == table.EXT_U || code == table.EXT_S) { top = integer_bits(?x.c.m.types, to) - 1; }
     var m: u32 = 64;
     for (m > bits) {
         if (m <= top) {

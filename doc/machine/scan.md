@@ -83,7 +83,11 @@ a location also conflicts with a bundle when an instruction of its members
 would not stand against its row's register constraints with the bundle
 there, every other operand at its bundle's location, at its pin while it
 has none, or not chosen yet. a bundle no location of its class stands at is
-refused, naming the instruction and its breach.
+refused, naming the instruction and its breach. a loop range tried in the
+round that spills its carrier is asked against the instructions of its loop
+alone, its carrier at the location tried there. one no free location stands
+at refuses nothing and evicts nothing: its range is dead and its carrier
+stays in pieces in the loop.
 
 asking costs a walk of every constrained instruction of the bundle's members,
 so a location is asked only where its answer can change the choice below: a
@@ -105,7 +109,9 @@ prefers where the others went, so a copy whose ends are not adjacent in the
 chain still has the same location at both. failing that it takes the lowest
 location the group claims that no other bundle claims over it, so a value
 copied on to a register through a chain of copies is made there. otherwise it takes the free
-location of its class with the lowest number that costs the frame no save: one sharing storage with no
+location of its class that costs the frame no save, trying the registers its instruction set prefers
+(`mirl.machine.isa.Isa.preferred`, on RISC-V those most compressed forms can name) and then the rest by
+number: one sharing storage with no
 register the convention preserves, or only with ones the round has already
 placed a bundle in, and among those one no bundle not yet placed claims
 first: a bundle claims a register a copy of its members names, as a return's

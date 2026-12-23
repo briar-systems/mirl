@@ -4,6 +4,11 @@ how a copy or fill of a length the compiler knows is made: in word
 accesses, the widest each alignment allows, up to the target's bound, and as
 one bulk operation past it
 
+where the build optimises and the target holds the words of a run in one vector
+register, the word moves that stay in memory are joined into vector ones after
+the slots are promoted (`mirl.opt.pack.MOVES`, [pack](pack.md)), so a word is
+what promotion sees and a vector what the machine moves.
+
 the bound is the target's `bulk.moves`, read from its capability row, never
 its name. the passes that move aggregates through memory, the aggregate
 legalisation and the abi legalisation, ask this one owner, so a copy is made

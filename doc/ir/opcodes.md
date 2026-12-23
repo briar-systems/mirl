@@ -170,6 +170,12 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `logic` | `first`, `second`, `third` | `truth` a truth table of three bits | lanewise | propagates |
 | `load.masked` | `address`, `mask`, `passthrough` | `align` an alignment | none | declared |
 | `store.masked` | `address`, `mask`, `value` | `align` an alignment | none | no results |
+| `add.words` | `low`, `high`, `other_low`, `other_high` | none | none | propagates |
+| `sub.words` | `low`, `high`, `other_low`, `other_high` | none | none | propagates |
+| `smin` | `lhs`, `rhs` | none | lanewise | propagates |
+| `smax` | `lhs`, `rhs` | none | lanewise | propagates |
+| `umin` | `lhs`, `rhs` | none | lanewise | propagates |
+| `umax` | `lhs`, `rhs` | none | lanewise | propagates |
 
 ### `add`
 
@@ -1818,6 +1824,7 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
   - the type in `signature` is a function type
   - the tail operands are the parameters of the type in `signature`
   - `places` holds one place per parameter and result of the type in `signature`
+  - `named` is stated, naming no more arguments than the parameters of the type in `signature`
 - results:
   - the results of the type in `signature`
 - effects: reads memory, writes memory
@@ -1904,7 +1911,7 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - targets: 0
 - typing:
   - `address` is a pointer
-  - the type in `type` is a structure
+  - the type in `type` is a structure or a union
   - `member` is below the member count of the type in `type`, or its element count when it is an array
 - results:
   - one result of the type of `address`
@@ -2529,4 +2536,100 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
   - traps when the address in `address` cannot be accessed
 - secrecy: no results
 - vector: none
+
+### `add.words`
+
+- operands: `low`, `high`, `other_low`, `other_high`
+- immediates: none
+- targets: 0
+- typing:
+  - `low` is an integer
+  - `low` and `high` are the same type
+  - `low` and `other_low` are the same type
+  - `low` and `other_high` are the same type
+- results:
+  - one result of the type of `low`
+  - one result of the type of `low`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `sub.words`
+
+- operands: `low`, `high`, `other_low`, `other_high`
+- immediates: none
+- targets: 0
+- typing:
+  - `low` is an integer
+  - `low` and `high` are the same type
+  - `low` and `other_low` are the same type
+  - `low` and `other_high` are the same type
+- results:
+  - one result of the type of `low`
+  - one result of the type of `low`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `smin`
+
+- operands: `lhs`, `rhs`
+- immediates: none
+- targets: 0
+- typing:
+  - `lhs` is an integer
+  - `lhs` and `rhs` are the same type
+- results:
+  - one result of the type of `lhs`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: lanewise
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `smax`
+
+- operands: `lhs`, `rhs`
+- immediates: none
+- targets: 0
+- typing:
+  - `lhs` is an integer
+  - `lhs` and `rhs` are the same type
+- results:
+  - one result of the type of `lhs`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: lanewise
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `umin`
+
+- operands: `lhs`, `rhs`
+- immediates: none
+- targets: 0
+- typing:
+  - `lhs` is an integer
+  - `lhs` and `rhs` are the same type
+- results:
+  - one result of the type of `lhs`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: lanewise
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `umax`
+
+- operands: `lhs`, `rhs`
+- immediates: none
+- targets: 0
+- typing:
+  - `lhs` is an integer
+  - `lhs` and `rhs` are the same type
+- results:
+  - one result of the type of `lhs`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: lanewise
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
 

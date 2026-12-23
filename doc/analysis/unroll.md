@@ -14,6 +14,7 @@ The parts sit under `mirl.opt.unroll`, one module per form and one per kind of k
 | `mirl.opt.unroll.full` | the full form's plan (`full_of`) and the trips it reads off a constant start and bound |
 | `mirl.opt.unroll.pair` | the pair form's plan (`paired_of`) and its run (`run_paired`) |
 | `mirl.opt.unroll.chain` | the reduction ring: the chains a pass of the pair form keeps one per copy |
+| `mirl.opt.unroll.few` | whether every way into a counted loop leaves fewer trips than a pass of the pair form runs |
 | `mirl.opt.unroll.once` | the once form (`run_once`) |
 | `mirl.opt.unroll.spread` | the plan of a loop run as copies at known trips (`Spread`), which the full and lane forms make, and its run (`run_spread`) |
 | `mirl.opt.lanes` | the lane pass, the lane form's plan (`lanes_of`) and the judging of a function's plans together |
@@ -65,10 +66,13 @@ a counted loop that carries a reduction (`Chain`): a parameter combined each tri
 exactly, or a float sum or product where the build permits float reassociation (`mirl.transform.reduction`), runs
 passes of WAYS trips the same way, WAYS copies in a ring, every test but one going: the gate reads the trips left
 modulo a pass, and the loop itself runs trips ahead, its back edge entering the gate, until they are a whole number
-of passes. each copy combines into a chain of its own, a parameter of every copy's header that starts at the operation's
-identity, so the partial results of trips one after another are computed side by side, and an edge leaving the
-pass loop passes the chains combined where it passed the one. the chains keep exactly the result of the one where
-the operation regroups exactly, which is what the relaxation grants a float sum.
+of passes. a stepping parameter that comes round to where it was in fewer than WAYS steps, as an `i8` stepping by 128
+does in two, cannot tell the trips apart modulo WAYS, and its loop runs in pairs. each copy combines into a chain of
+its own, a parameter of every copy's header that starts at the operation's identity, so the partial results of trips
+one after another are computed side by side, and an edge leaving the pass loop passes the chains combined where it
+passed the one. the chains keep exactly the result of the one where the operation regroups exactly, which is what the
+relaxation grants a float sum. a debug record of the pass loop that read the one reads nothing, as no value there
+holds the reduction whole.
 
 ## The once form
 
@@ -127,10 +131,22 @@ through memory at an offset it computes, a chain of store and load forwarding on
 the rule by which a loop is left alone: it holds another loop, it holds more than SIZE instructions, a slot
 (`alloca`) or an inline assembly item (whose text may define a label once), its exits leave to more than one block
 and it takes no full form, a value of it is read after it while it has no exit, or its header is the function's
-entry. a loop whose exits all
-leave to one block that code outside it enters too, as each version of a loop a guard chose between does, is first
-given a block of its own for them to enter (`mirl.ir.cfg.edge.gather`), which goes on to that block. a loop with no exit is copied as any other. a counted loop whose start or bound is
-secret is copied once, as the pair form would branch on them.
+entry. a loop the pair form would take is left alone too where every edge into it enters it fewer trips from its bound
+than a pass runs (`few`), since no pass would ever run: the start the edge passes is where the trips were rounded down
+to a multiple of a power of two, or the edge is taken where they round down to none or where the loop's own test
+leaves. so the loop for the rest that a loop over vectors of four lanes leaves stays the one trip at a time it is.
+where the loop over vectors tests its arrays for an overlap first, the same loop runs every trip where they do
+overlap, so that edge enters it with any number of trips and it is copied as any other. a loop whose exits all leave
+to one block that code outside it enters too, as each version of a loop a guard chose between does, is first given a
+block of its own for them to enter (`mirl.ir.cfg.edge.gather`), which goes on to that block. a loop with no exit is
+copied as any other. a counted loop whose start or bound is secret is copied once, as the pair form would branch on
+them.
+
+a loop that holds an instruction the invocations of a shader run together (`mirl.ir.together`), as a barrier or a group
+operation, takes neither the pair form nor the lane form's ring. both pick the copy a trip runs in by the trips left, so
+invocations with different numbers left would run one trip in different copies, each meeting only part of the others. the
+once form picks it by the trips run, and a chain that runs every trip gives each trip its one copy, so those are the same
+for all of them.
 
 ## Cost and constant time
 

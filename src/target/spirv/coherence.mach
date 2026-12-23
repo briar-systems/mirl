@@ -1,0 +1,176 @@
+# the operands that share what a target op reads or writes between
+# invocations: the Image Operands of a coherent storage image's texel and the
+# memory operands of an access through a pointer
+
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mo:   masc.core.operand;
+use mrow: masc.core.row;
+use masc.isa.spirv.gen_operand;
+use masc.isa.spirv.typing;
+
+use mirl.ir.constant.ConstantData;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Symbol;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.opcode.table;
+use mirl.ir.value.Def;
+use mirl.target.capability.opset.row_writes;
+use mirl.target.spirv.access;
+use mirl.target.spirv.buffer;
+use mirl.target.spirv.buffer.Slot;
+use mirl.target.spirv.buffer.Span;
+use mirl.target.spirv.emitter;
+use mirl.target.spirv.emitter.Emitter;
+use mirl.target.spirv.emitter.Pointer;
+use mirl.target.spirv.error.Error;
+use mirl.target.spirv.error.Operand;
+use Admits: mirl.target.spirv.error.Signature;
+use mirl.target.spirv.image.ImageWords;
+use mirl.target.spirv.image.image_words;
+use spirv_types: mirl.target.spirv.types;
+use mirl.target.spirv.unit;
+
+# the Image Operands bits that make a texel access non-private under the
+# vulkan memory model
+val MAKE_TEXEL_AVAILABLE: u32 = 0x100;
+val MAKE_TEXEL_VISIBLE:   u32 = 0x200;
+val NON_PRIVATE_TEXEL:    u32 = 0x400;
+
+# a read of a coherent storage image under the vulkan memory model makes its
+# texel visible, and a write makes it available, each non-private, at the
+# QueueFamily scope, as the Coherent decoration GLSL450 writes instead states
+# (spir-v 1.6, 3.14 image operands, and the vulkan memory model's
+# availability and visibility). an image a function takes as a parameter is
+# coherent where the module binds a coherent storage image, since no qualifier
+# reaches a parameter. a call that sets the bit itself keeps its own scope
+# ---
+# e:     the emitter
+# d:     the instruction's data
+# tg:    the row's typing
+# lead:  the operands the set supplies before the op's own
+# r:     the row
+# slots: the instruction's operand slots, its mask slot replaced
+pub fun coherent_texels(e: *Emitter, d: *InstructionData, tg: *typing.Typing, lead: u32, r: *mrow.Row, slots: *vector.Vector[Slot]) {
+    if (!spirv_types.vulkan_model(e.u)) { ret; }
+    val m: *typing.Imaged = ?tg.image;
+    if (m.image == typing.ABSENT || m.mask == typing.ABSENT || m.image::u32 < lead) { ret; }
+
+    # the bit the row admits, of a storage image that is coherent
+    var bit: u32 = 0;
+    if ((m.admits & MAKE_TEXEL_AVAILABLE) != 0) { bit = MAKE_TEXEL_AVAILABLE; }
+    or ((m.admits & MAKE_TEXEL_VISIBLE) != 0)   { bit = MAKE_TEXEL_VISIBLE; }
+    val at: usize = (m.image::u32 - lead)::usize;
+    val k:  usize = m.mask::usize;
+    if (bit == 0 || at >= d.operands.len || k >= slots.len || k >= r.operands.len::usize) { ret; }
+    val v:         Value           = d.operands.data[at];
+    val opt_words: opt[ImageWords] = image_words(e, emitter.value_type(e, v));
+    if (sel opt_words.none)          { ret; }
+    if (opt_words.some.sampled != 2) { ret; }
+    if (!coherent_operand(e, v))     { ret; }
+
+    # the bit and its scope joined into the mask operand
+    val x: *mo.Operand = ?r.operands.at[k];
+    if (!(sel x.shape.enumerant)) { ret; }
+    spirv_types.scoped(e.u, spirv_types.QUEUE_FAMILY_SCOPE::u64);
+    slots.data[k] = joined(e, x.shape.enumerant, slots.data[k], bit, NON_PRIVATE_TEXEL, spirv_types.uint(e.u, spirv_types.QUEUE_FAMILY_SCOPE::u64));
+}
+
+# whether an image value reaches a coherent storage image: one loaded from a
+# global declared coherent, or a function's parameter in a module that binds
+# a coherent storage image
+fun coherent_operand(e: *Emitter, v: Value) bool {
+    val def: Def = e.b.values.data[v].def;
+    if (sel def.parameter) { ret e.u.images; }
+    if (!(sel def.result)) { ret false; }
+    val ud: *InstructionData = ?e.b.instructions.data[def.result.instruction];
+    if (ud.opcode != table.LOAD || ud.operands.len == 0) { ret false; }
+    val pd: Def = e.b.values.data[ud.operands.data[0]].def;
+    if (!(sel pd.constant)) { ret false; }
+    val res_constant_data: res[ConstantData, module.Error] = module.constant_data(e.u.m, pd.constant);
+    if (sel res_constant_data.err) { ret false; }
+    val c: ConstantData = res_constant_data.ok;
+    if (!(sel c.address)) { ret false; }
+    val sym: Symbol = c.address.symbol;
+    if (!(sel sym.global)) { ret false; }
+    ret spirv_types.coherent_image(e.u, sym.global::usize);
+}
+
+# a target op that reads or writes memory other invocations share, through the
+# one pointer it takes, with the memory operands a plain load or store of it
+# carries (`access.shared`), as a cooperative matrix's load and store. a call
+# that sets the bit itself keeps its own scope
+# ---
+# e:     the emitter
+# i:     the instruction
+# d:     the instruction's data
+# lead:  the operands the set supplies before the op's own
+# r:     the row
+# slots: the instruction's operand slots, its memory operands slot replaced
+pub fun shared_memory(e: *Emitter, i: Instruction, d: *InstructionData, lead: u32, r: *mrow.Row, slots: *vector.Vector[Slot]) {
+    # the one pointer operand ahead of the memory operands
+    var k:       usize = lead::usize;
+    var through: usize = d.operands.len;
+    for (k < r.operands.len::usize && k < slots.len && !memory_operands(?r.operands.at[k])) {
+        val at: usize = k - lead::usize;
+        if (at < d.operands.len && spirv_types.pointer(e.u, emitter.value_type(e, d.operands.data[at]))) {
+            if (through != d.operands.len) { ret; }
+            through = at;
+        }
+        k = k + 1;
+    }
+
+    if (k >= r.operands.len::usize || k >= slots.len || through == d.operands.len) { ret; }
+    val opt_pointer_of: opt[Pointer] = access.pointer_of(e, d.operands.data[through], i);
+    if (sel opt_pointer_of.none) { ret; }
+    val opt_shared: opt[access.Shared] = access.shared(e, opt_pointer_of.some, d, row_writes(r));
+    if (sel opt_shared.none) { ret; }
+
+    # optional operands are told apart by their place alone, so none before the memory operands may be left out
+    val before: Slot = slots.data[k - 1];
+    if (sel before.none) {
+        emitter.fail(e, Error.signature{Admits{operand: Operand{at: emitter.at(e, i), operand: (k - 1)::u32 - lead}, admits: "a value where the memory is shared between invocations, because the memory operands that share it follow this operand"}});
+        ret;
+    }
+
+    val x: *mo.Operand = ?r.operands.at[k];
+    if (sel x.shape.enumerant) { slots.data[k] = joined(e, x.shape.enumerant, slots.data[k], opt_shared.some.make, access.NON_PRIVATE, opt_shared.some.scope); }
+}
+
+# whether a row's operand is its memory operands
+fun memory_operands(x: *mo.Operand) bool {
+    ret sel x.shape.enumerant && x.shape.enumerant.members == ?gen_operand.MEMORYACCESS_MEMBERS[0];
+}
+
+# a mask operand with a bit that takes a scope added, and the bits that go with
+# it. the scope stands among the params of the bits the mask holds already, which
+# are in ascending bit order. a mask that holds the bit is left as it is
+fun joined(e: *Emitter, en: mo.Enumeration, held: Slot, bit: u32, beside: u32, scope: u32) Slot {
+    var value: u32  = 0;
+    var given: Span = buffer.EMPTY;
+    if (sel held.enumerant) {
+        value = held.enumerant.value;
+        given = held.enumerant.params;
+    }
+    if ((value & bit) != 0) { ret held; }
+
+    # the params the mask has, the scope among them in bit order
+    val before: u32                 = mo.param_count(?en, value & (bit - 1));
+    var params: vector.Vector[Slot] = vector.init[Slot](e.u.a);
+    fin { vector.dnit[Slot](?params); }
+    var j: u32 = 0;
+    for (j < given.len) {
+        if (j == before) { emitter.push_slot(e, ?params, Slot.id{scope}); }
+        emitter.push_slot(e, ?params, e.u.buf.slots.data[given.at + j]);
+        j = j + 1;
+    }
+    if (before >= given.len) { emitter.push_slot(e, ?params, Slot.id{scope}); }
+    ret unit.enumerant_of(value | bit | beside, unit.slots(e.u, params.data, params.len));
+}

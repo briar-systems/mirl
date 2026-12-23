@@ -62,7 +62,9 @@ each target a `# targets:` line under its target statement names, and fails on a
 refusal. Every SPIR-V module it writes must pass `spirv-val`, so a run that compiles a
 file for SPIR-V needs spirv-tools installed and refuses to start without it, unless
 `--no-spirv-val` leaves the modules unvalidated. A header line that reads a listing
-reads `spirv-dis`'s of such a module.
+reads `spirv-dis`'s of such a module. The header is the unbroken run of `# key: value`
+lines under the target statement, and the harness fails on a key it does not know, a key
+stated twice and a key stated after the header.
 
 CI builds every target once, on linux, then runs the unit tests and the harness on each
 host it tests, with the program built for that host, and all hosts must write the same

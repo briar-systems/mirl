@@ -13,11 +13,17 @@
 # the same on every host.
 # --no-spirv-val leaves the SPIR-V modules unvalidated and unlisted, for a host whose modules are held to the
 # digests of one that validates them.
+# a file's header is the unbroken run of `# key: value` lines under its target statement, each a key below stated
+# once. a key the run does not know, a key stated twice or without a value, and a known key anywhere after the header
+# all fail the run before anything compiles.
 # a `# targets:` line in a file's header names the targets it compiles for instead of its
 # own, as `-t` spells them, `own` naming its own, as a case the walk of constant-time code
 # must accept on each architecture that runs it at emission.
 # a `# flags:` line adds its words to every compile of the file.
-# a `# refuse:` line states that every compile of the file is refused, its error blocks on
+# a `# reformats:` line states that the file reads back from what `mirl fmt` prints of it: the
+# printed text formats to itself, and every compile takes it in the file's place, so whatever
+# the file states survives the printer and the reader.
+# a `# refuse:` line states that every compile of the file is refused as input, exiting 1, its error blocks on
 # stderr, their lines joined by spaces, holding the line's text, as a case the walk of
 # constant-time code must refuse on each target it names.
 # an `# emits:` line names mnemonics the listing of every compile of the file holds, and a
@@ -32,11 +38,20 @@
 # instruction line of the listing of every compile, as a constant a case forms once.
 # an `# omits:` line names fragments, separated by `;`, that no line of any listing holds, its
 # directives and labels included, as a symbol a case must not define, such as a pooled constant.
+# a `# converged:` line names fragments of instruction text, separated by `;`, each held by some instruction line of
+# every SPIR-V listing and each line that holds one standing in no loop construct, as a barrier written after a loop,
+# which the invocations that left it on different turns must all reach.
+# a `# states:` line names fragments, separated by `;`, each held by some line of the listing of every compile, its
+# directives and labels included and its spaces collapsed, as a source line's row a case must state.
 # a `# bytes:` line names runs of bytes, in hex and separated by `;`, that the object of every
 # compile holds, for a target that writes no listing, as wasm's encoding of a memarg's offset.
+# a `# lacks:` line names runs of bytes the same way that the object of no compile holds, as the
+# encoding of an instruction a case must not take.
 # a `# remarks:` line names fragments, separated by `;`, each held by exactly one remark an optimised compile of the
 # file with `--remarks` gives, its block's lines joined by spaces, and no other remark given, as the loads a store of
 # their loop keeps there. an unoptimised compile gives none, and either writes the object it writes without them.
+# a `# leaves:` line names fragments, separated by `;`, each held by some line of the ir an optimised compile of the
+# file is left with, its spaces collapsed, as a debug entry an inliner must make.
 # every SPIR-V module a compile writes passes spirv-val. an object declares Linkage, which no
 # consumer takes, so it is held to the universal rules of the version it declares, and a finished
 # module to its target's environment with the facts that environment holds and the file's
@@ -64,6 +79,10 @@ FACT_FLAGS = {
     'scalarBlockLayout': '--scalar-block-layout',
     'maintenance8': '--allow-offset-texture-operand',
 }
+
+# the keys a file's header may state, each told above
+KEYS = frozenset(('targets', 'flags', 'reformats', 'refuse', 'emits', 'never', 'shows', 'hides', 'once', 'omits', 'converged',
+                  'states', 'bytes', 'lacks', 'remarks', 'leaves'))
 
 # the facts each vulkan environment holds, as mink's catalog states them. the host with no
 # environment holds vulkan 1.3's
@@ -161,19 +180,28 @@ def spirv_target(path, t):
 
 def targets_of(path):
     # the targets a file compiles for, None naming its own
-    return [None if t == 'own' else t for t in header(path).get('targets', '').replace(',', ' ').split()] or [None]
+    return [None if t == 'own' else t for t in header(path)[0].get('targets', '').replace(',', ' ').split()] or [None]
 
 
 def header(path):
-    # the leading `# key: value` comment lines after a file's target statement
-    out = {}
+    # the values of a file's header by key, and a line for each comment that states a key wrongly
+    out, wrong, inside = {}, [], True
     lines = open(path, encoding='utf-8').read().splitlines()
-    for line in lines[1:]:
-        m = re.match(r'#\s*([a-z]+):\s*(.*\S)\s*$', line)
-        if not m:
-            break
-        out[m.group(1)] = m.group(2)
-    return out
+    for n, line in enumerate(lines[1:], 2):
+        m = re.match(r'#\s*([a-z]+):(.*)$', line)
+        key, value = (m.group(1), m.group(2).strip()) if m else (None, '')
+        inside = inside and value != ''
+        at = f'{os.path.relpath(path, HERE)}:{n}'
+        if not inside:
+            if key in KEYS:
+                wrong.append(f'{at} `# {key}:` states nothing here: a key takes a value, in the header')
+        elif key not in KEYS:
+            wrong.append(f'{at} `# {key}:` is no header key')
+        elif key in out:
+            wrong.append(f'{at} `# {key}:` is stated twice')
+        else:
+            out[key] = value
+    return out, wrong
 
 
 def said_of(stderr):
@@ -208,12 +236,55 @@ def remarks_of(stderr):
 
 
 def instructions(path):
-    # the text of every instruction line of a listing, its spaces collapsed
+    # the text of every instruction line of a listing, its spaces collapsed. spirv-dis starts a line at its first
+    # column where the result's name fills the margin
     out = []
     for line in open(path, encoding='utf-8'):
-        if line[:1].isspace() and line.strip() and not line.strip().startswith('.'):
+        if (line[:1].isspace() or line.startswith('%')) and line.strip() and not line.strip().startswith('.'):
             out.append(' '.join(line.split()))
     return out
+
+
+def looped(path):
+    # the text of every instruction of a SPIR-V listing that stands in a loop construct: in a block its header
+    # dominates and its merge block does not. the graph is structured, so dominance over the branches is enough
+    out, block, blocks = [], None, {}
+    for line in instructions(path):
+        word = line.split(' = ')[-1].split()[0]
+        if word == 'OpFunction':
+            out += in_loops(blocks)
+            blocks = {}
+        elif word == 'OpLabel':
+            block = blocks[line.split()[0]] = {'lines': [], 'next': [], 'merge': None}
+        elif blocks:
+            block['lines'].append(line)
+            if word == 'OpLoopMerge':
+                block['merge'] = line.split()[1]
+            if word in ('OpBranch', 'OpBranchConditional', 'OpSwitch'):
+                block['next'] = [w for w in line.split()[1:] if w.startswith('%')][word != 'OpBranch':]
+    return out + in_loops(blocks)
+
+
+def in_loops(blocks):
+    # the lines of the blocks of one function that stand in a loop construct, by the sets of blocks each is
+    # dominated by, narrowed to a fixed point
+    if not blocks:
+        return []
+    entry = next(iter(blocks))
+    over = {b: set(blocks) for b in blocks}
+    over[entry] = {entry}
+    moved = True
+    while moved:
+        moved = False
+        for b in blocks:
+            before = [over[p] for p in blocks if b in blocks[p]['next']]
+            if b == entry or not before:
+                continue
+            now = set.intersection(*before) | {b}
+            moved |= now != over[b]
+            over[b] = now
+    held = lambda b: any(blocks[h]['merge'] and blocks[h]['merge'] not in over[b] for h in over[b])
+    return [l for b in blocks if held(b) for l in blocks[b]['lines']]
 
 
 def mnemonics(path):
@@ -243,9 +314,20 @@ def one(cfg, version, path):
     text = os.path.join(out, name + '.mirl')
     with open(text, 'w', encoding='utf-8', newline='\n') as f:
         f.write(f'mirl "{version}";\n' + open(path, encoding='utf-8').read())
-    h = header(path)
+    h = header(path)[0]
     targets = targets_of(path)
     fails, done = [], 0
+    if 'reformats' in h:
+        printed = subprocess.run([cfg.mirl, 'fmt', name + '.mirl'], cwd=out, capture_output=True, text=True)
+        if printed.returncode != 0:
+            return 1, [f'{rel} fmt exit {printed.returncode}: ' + ' '.join(said_of(printed.stderr)[:3])]
+        with open(text, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(printed.stdout)
+        again = subprocess.run([cfg.mirl, 'fmt', name + '.mirl'], cwd=out, capture_output=True, text=True)
+        if again.returncode != 0:
+            return 1, [f'{rel} fmt of its own text exit {again.returncode}: ' + ' '.join(said_of(again.stderr)[:3])]
+        if again.stdout != printed.stdout:
+            return 1, [f'{rel} fmt of its own text changed it']
     for t in targets:
         for state, words in STATES:
             where = t or 'own'
@@ -261,6 +343,8 @@ def one(cfg, version, path):
             if refuse is not None:
                 if p.returncode == 0:
                     fails.append(f'{rel} [{where}, {state}] compiled, where it must be refused: {refuse}')
+                elif p.returncode != 1:
+                    fails.append(f'{rel} [{where}, {state}] exit {p.returncode}, where refused input exits 1: ' + ' '.join(said[:3]))
                 elif refuse not in ' '.join(said):
                     fails.append(f'{rel} [{where}, {state}] refused without `{refuse}`: ' + ' '.join(said[:3]))
                 continue
@@ -301,12 +385,27 @@ def one(cfg, version, path):
                         fails.append(f'{rel} [{where}, {state}] no one remark holds ' + '; '.join(unmet))
                     if len(given) != len(asked):
                         fails.append(f'{rel} [{where}, {state}] gave {len(given)} remarks, not {len(asked)}: ' + '; '.join(given))
+            if 'leaves' in h and state == 'on':
+                left = os.path.join(out, f'{name}.{where}.{state}.ir')
+                q = subprocess.run(base + ['--emit', 'ir', '-o', left], cwd=out, capture_output=True, text=True)
+                if q.returncode != 0:
+                    fails.append(f'{rel} [{where}, {state}] ir exit {q.returncode}: ' + ' '.join(said_of(q.stderr)[:3]))
+                    continue
+                lines = [' '.join(line.split()) for line in open(left, encoding='utf-8')]
+                absent = [f for f in (' '.join(x.split()) for x in h['leaves'].split(';')) if f and not any(f in l for l in lines)]
+                if absent:
+                    fails.append(f'{rel} [{where}, {state}] ir leaves no ' + '; '.join(absent))
             if 'bytes' in h:
                 held = open(obj, 'rb').read()
                 lost = [r.strip() for r in h['bytes'].split(';') if r.strip() and bytes.fromhex(r.strip()) not in held]
                 if lost:
                     fails.append(f'{rel} [{where}, {state}] object holds no ' + '; '.join(lost))
-            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'once' in h or 'omits' in h:
+            if 'lacks' in h:
+                held = open(obj, 'rb').read()
+                found = [r.strip() for r in h['lacks'].split(';') if r.strip() and bytes.fromhex(r.strip()) in held]
+                if found:
+                    fails.append(f'{rel} [{where}, {state}] object holds ' + '; '.join(found))
+            if 'emits' in h or 'never' in h or 'shows' in h or 'hides' in h or 'once' in h or 'omits' in h or 'converged' in h or 'states' in h:
                 listing = os.path.join(out, f'{name}.{where}.{state}.s')
                 if spirv_target(path, t):
                     if cfg.no_spirv_val:
@@ -335,7 +434,16 @@ def one(cfg, version, path):
                 counted = [f for f in (x.strip() for x in h.get('once', '').split(';')) if f and sum(f in l for l in lines) != 1]
                 if counted:
                     fails.append(f'{rel} [{where}, {state}] listing shows other than once ' + '; '.join(counted))
+                after = [f for f in (x.strip() for x in h.get('converged', '').split(';')) if f]
+                inside = looped(listing) if after else []
+                strayed = [f for f in after if any(f in l for l in inside) or not any(f in l for l in lines)]
+                if strayed:
+                    fails.append(f'{rel} [{where}, {state}] listing holds in a loop, or nowhere, ' + '; '.join(strayed))
                 whole = open(listing, encoding='utf-8').read()
+                held = [' '.join(line.split()) for line in whole.splitlines()]
+                absent = [f for f in (x.strip() for x in h.get('states', '').split(';')) if f and not any(f in l for l in held)]
+                if absent:
+                    fails.append(f'{rel} [{where}, {state}] listing states no ' + '; '.join(absent))
                 kept = [f for f in (x.strip() for x in h.get('omits', '').split(';')) if f and f in whole]
                 if kept:
                     fails.append(f'{rel} [{where}, {state}] listing holds ' + '; '.join(kept))
@@ -360,8 +468,13 @@ def main():
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
     files = [p for p in corpus() if not cfg.filter or any(f in p for f in cfg.filter)]
+    misheaded = [line for p in files for line in header(p)[1]]
+    if misheaded:
+        for line in misheaded:
+            print('FAIL ' + line)
+        sys.exit(f'{len(misheaded)} failed')
     cfg.spirv_val, cfg.spirv_dis = shutil.which('spirv-val'), shutil.which('spirv-dis')
-    spirv = [p for p in files if 'refuse' not in header(p) and any(spirv_target(p, t) for t in targets_of(p))]
+    spirv = [p for p in files if 'refuse' not in header(p)[0] and any(spirv_target(p, t) for t in targets_of(p))]
     if spirv and not (cfg.spirv_val and cfg.spirv_dis) and not cfg.no_spirv_val:
         sys.exit(f'spirv-val or spirv-dis is not installed: {len(spirv)} files write SPIR-V, which spirv-tools validates and lists')
     fails, done = [], 0

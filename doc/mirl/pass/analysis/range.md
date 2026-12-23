@@ -1,0 +1,281 @@
+[mirl](../../README.md) / [pass](../README.md) / [analysis](README.md) / **range**
+
+# mirl.pass.analysis.range
+
+value ranges: the unsigned bounds of an integer value where a block reads it
+
+a range is two numbers of the value's own width, up to 512 bits, with the
+folder's multiword arithmetic doing every bound. ir integers are signless, so
+a reader asks its signed questions of the unsigned range. every answer is
+sound alone: a value no rule bounds, a cycle, a chain deeper than the fixed
+bound or a query past the step budget answers the full width of its type. a
+query the analysis cannot answer at all is a failure, never a range.
+
+a range comes from a constant, from the operation that defines the value, from
+a comparison of it, or of a count of its bits that leaves it not zero, whose
+branch edge dominates the reading block, and from the arguments every
+predecessor passes a block parameter, each narrowed by the test that takes
+its edge. the decisions of compares these facts give, and the facts they
+lean on, are stated in doc/analysis/decisions.md. at a loop header with a
+back edge the range widens to the full type, unless the loop is counted: the
+parameter starts at the entry arguments, steps by a constant each trip, and
+the header leaves the loop once the parameter reaches a bound. a signed test
+bounds it as an unsigned one does where the entry and every value the
+parameter reaches are at most 2^(n-1) - 1, the bound read as the greatest
+value the other operand takes read signed, which is at most 2^(n-1) - 1 even
+where that operand is any number, since a parameter that is never negative
+passes a signed test only below that greatest value. a loop counting down is
+counted alike where the parameter starts at most 2^(n-1) - 1 and the test it
+leaves by is a lower bound: unsigned where the step never carries below zero,
+signed where the bound is not negative, so the step never carries below
+-2^(n-1). a back edge may also pass the parameter unchanged, or a value it
+starts again from, such as a counter reset to zero, and a step of one tested
+unequal to a constant above every value the parameter takes stays below that
+constant. where an argument reads the parameter again, as a nest carries a
+counter between its loops, the loop is counted again assuming the range the
+count before found, and a count within its assumption holds by induction.
+
+the range of a block parameter, and of a value where a block reads it, found
+under no assumption and within the budget is kept for the function's later
+queries: a parameter read again is found once, a loop header is counted once,
+and the guards above a value are walked once, however many queries reach
+them. a range that read a parameter whose own range was still being found,
+which answered its assumption or full, or that a bound cut short, holds only
+within its query and is not kept. every range kept holds of the values taken,
+so one found under it holds alike. each is kept with the revision of the body
+it was found at (`mirl.ir.body.revision`) and answers only for that one, so an
+edit forgets every one without a walk of the table. a kept range costs a query
+none of its steps.
+
+within a query a range may wrap: lo above hi holds the values from lo to the
+greatest and from zero to hi, the numbers from lo - 2^n to hi read signed, as
+a sum of a constant that is negative read signed gives, `i - 1` of i in [0, 7]
+being [-1, 6]. a wrapping range holds the sign bit's flip at hi below it and
+at lo above it, so it is a range of numbers read signed, and a signed test
+narrows it as an unsigned test narrows a range of numbers read unsigned: a
+guard `0 <=s i - 1` makes that [0, 6]. every operation but a sum, a
+difference, a select and the merge of a parameter reads a wrapping range as
+the full one, and so does every answer the analysis gives.
+
+Source: [`src/pass/analysis/range.mach`](../../../../src/pass/analysis/range.mach)
+
+Uses types from [`mirl.pass.refusal`](../refusal.md).
+
+| Type | | |
+| :--- | :--- | :--- |
+| [`Range`](#range) | `rec` | the unsigned bounds of a value, both inclusive and both within its width |
+| [`Ranges`](#ranges) | `rec` | the ranges of one function's values, read from its body, graph, dominance and loops, which the cache brings up to date before it hands this out |
+
+| Functions | |
+| :--- | :--- |
+| [`make`](#make) | an empty set of ranges over a function's analyses, keeping what it finds in the module's allocator until `dnit` |
+| [`dnit`](#dnit) | give back the ranges a set kept |
+| [`full`](#full) | every value of a width |
+| [`exactly`](#exactly) | the one value |
+| [`single`](#single) | whether a range holds one value alone |
+| [`holds`](#holds) | whether a range holds a value |
+| [`range_at`](#range_at) | the unsigned range of an integer value where a block reads it |
+| [`unwrapped`](#unwrapped) | whether a value plus a constant stays within the value's width where a block reads the value, both read signed or both unsigned, so the extension of the sum is the sum of the extensions |
+| [`compared`](#compared) | what an integer comparison of `a` with `b` answers where block `at` reads them, or on the edge from `at` into block `to` where `to` is some, none where the facts there leave it open |
+| [`range_on`](#range_on) | the range of a value on the edge from block `at` into block `to`, for a reader that asks many comparisons of it there (`between`) |
+| [`between`](#between) | what an integer comparison answers of any value of one range and any of another |
+
+---
+
+## Types
+
+### Range
+
+```mach
+pub rec Range {
+    lo: Wide;
+    hi: Wide;
+}
+```
+
+the unsigned bounds of a value, both inclusive and both within its width
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `lo` | `Wide` | the least value it takes |
+| `hi` | `Wide` | the greatest value it takes |
+
+### Ranges
+
+```mach
+pub rec Ranges {
+    m:     *Module;
+    f:     Function;
+    g:     *Graph;
+    d:     *Dominance;
+    l:     *Loops;
+    known: std.collections.map.Map[u64, Kept];
+    lay:   Layout;
+}
+```
+
+the ranges of one function's values, read from its body, graph, dominance and
+loops, which the cache brings up to date before it hands this out. the facts
+of the body it keeps between queries are ranges, each answering only while
+the body's revision stands where it was found, so an edit anywhere forgets
+them all, and the cache keeps it across any edit on that ground
+(doc/analysis/journal.md)
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `m` | `*Module` | the module |
+| `f` | `Function` | the function |
+| `g` | `*Graph` | its graph |
+| `d` | `*Dominance` | its dominance |
+| `l` | `*Loops` | its loops |
+| `known` | `std.collections.map.Map[u64, Kept]` | by value and reading block (`where_read`), each range found under no assumption and within the budget |
+| `lay` | `Layout` | the target's layout, which states the width of an address |
+
+## Functions
+
+### make
+
+```mach
+pub fun make(m: *Module, f: Function, g: *Graph, d: *Dominance, l: *Loops, lay: Layout) Ranges
+```
+
+an empty set of ranges over a function's analyses, keeping what it finds in the module's allocator until `dnit`
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `f` | the function |
+| `g` | its graph |
+| `d` | its dominance |
+| `l` | its loops |
+| `lay` | the target's layout |
+| **returns** | the ranges, none found yet |
+
+### dnit
+
+```mach
+pub fun dnit(r: *Ranges) err[std.allocator.Error]
+```
+
+give back the ranges a set kept
+
+### full
+
+```mach
+pub fun full(width: u32) Range
+```
+
+every value of a width
+
+### exactly
+
+```mach
+pub fun exactly(x: Wide) Range
+```
+
+the one value
+
+### single
+
+```mach
+pub fun single(r: Range) bool
+```
+
+whether a range holds one value alone
+
+### holds
+
+```mach
+pub fun holds(r: Range, x: Wide) bool
+```
+
+whether a range holds a value
+
+### range_at
+
+```mach
+pub fun range_at(r: *Ranges, v: Value, at: Block) res[Range, mirl.pass.refusal.Error]
+```
+
+the unsigned range of an integer value where a block reads it
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the ranges of the function |
+| `v` | the value |
+| `at` | the block that reads it |
+| **returns** | its range, or why the query was refused: a value or block the function does not have, or a value that is not an integer |
+
+### unwrapped
+
+```mach
+pub fun unwrapped(r: *Ranges, v: Value, by: i64, signed: bool, at: Block) res[bool, mirl.pass.refusal.Error]
+```
+
+whether a value plus a constant stays within the value's width where a block reads the value, both read signed or both
+unsigned, so the extension of the sum is the sum of the extensions
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the ranges of the function |
+| `v` | the value, an integer of at most 64 bits |
+| `by` | the constant, which the unsigned reading takes as a step down where it is negative |
+| `signed` | whether the value and the sum are read signed |
+| `at` | the block that reads the value |
+| **returns** | whether no value it takes there wraps, or why the query was refused, as `range_at` states |
+
+### compared
+
+```mach
+pub fun compared(r: *Ranges, c: Comparison, a: Value, b: Value, at: Block, to: opt[Block]) res[opt[bool], mirl.pass.refusal.Error]
+```
+
+what an integer comparison of `a` with `b` answers where block `at` reads them, or on the edge from `at` into
+block `to` where `to` is some, none where the facts there leave it open. the facts are the ranges of the two read
+alike, signed for a signed comparison, and the tests that compare the two whose edges dominate the reader, or are
+the edge itself: the comparison holds where every ordering they leave possible meets it, and fails where none does
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the ranges of the function |
+| `c` | the comparison |
+| `a` | its first operand |
+| `b` | its second |
+| `at` | the block that reads them, or the block the edge leaves |
+| `to` | the block the edge enters, none for the block itself |
+| **returns** | whether the comparison holds, none where it is open or either operand is no integer, or why the query was refused |
+
+### range_on
+
+```mach
+pub fun range_on(r: *Ranges, v: Value, at: Block, to: Block) res[opt[Range], mirl.pass.refusal.Error]
+```
+
+the range of a value on the edge from block `at` into block `to`, for a reader that asks many comparisons of it there
+(`between`)
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the ranges of the function |
+| `v` | the value |
+| `at` | the block the edge leaves |
+| `to` | the block it enters |
+| **returns** | its unsigned range, none where it is no integer, or why the query was refused |
+
+### between
+
+```mach
+pub fun between(c: Comparison, x: Range, y: Range, bits: u32) opt[bool]
+```
+
+what an integer comparison answers of any value of one range and any of another. `compared` knows more, the tests of
+the two values together
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the comparison |
+| `x` | the range of its first operand, unsigned |
+| `y` | the range of its second, unsigned |
+| `bits` | the width of both |
+| **returns** | whether it holds, none where the ranges leave it open |
+
