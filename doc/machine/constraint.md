@@ -31,7 +31,7 @@ stands(f, ctx, d)                  # opt[Breach]
 
 ## Grouping
 
-How many registers an operand's group covers can depend on state no operand holds, as RISC-V's vtype sets SEW and LMUL. A machine instruction states the vector state it runs under, `mirl.machine.vstate.State`, which holds masc's public record (`masc.riscv_vtype.Vtype`: SEW, LMUL, tail and mask policy). It is spelled `vtype e32, m2, ta, ma` in the text form and read by masc's vtype reader. `vstate` is the one module of the machine form that names a set's record.
+How many registers an operand's group covers can depend on state no operand holds, as RISC-V's vtype sets SEW and LMUL. A machine instruction states the vector state it runs under, `mirl.machine.vstate.State`, which holds masc's public record (`masc.riscv_vtype.Vtype`: SEW, LMUL, tail and mask policy). It is spelled `vtype e32, m2, ta, ma` in the text form, as masc's vtype writer spells it. `vstate` is the one module of the machine form that names a set's record.
 
 - An instruction whose row has no operand of a vector class answers masc's `UNIT`, where every operand is one register a group and `UNIT` is exact.
 - Any other answers masc's grouping of its row (`vstate.grouping`): `riscv_vtype.grouping(row, vtype)` under the state it states, or `constraint.grouping(operands, count, none)` when it states none. The second forms the groups of a row no state decides, as a whole register load (`vl2re8.v`) or an x86 or AArch64 vector register, and answers `needs` for a row whose spans or element widths turn on a state. masc owns every operand's element width against SEW and LMUL for widened, narrowed, extension, segment and mask operands, and mirl restates none.

@@ -33,7 +33,7 @@ from nothing.
 
 a parameter a promise's proof is of (`mirl.ir.function.Proof.root`, doc/analysis/proofs.md) is an origin as well, its
 root: the walk follows it and its captures as it does a fresh pointer's, from the function's entry. a value definitely formed from the root stands on the first side. a value apart from the root stands on the second. a root names no object of its own: memory reached through it may be any memory the caller holds, so the
-memory analysis takes no root for a fresh object's base (`objects`).
+memory analysis takes no root for a fresh object's base (`copy_of`).
 
 the facts are of values alone: which origin a value is a copy of and which origins it is apart from. each holds of
 what the value is, so an edit that keeps every value's meaning keeps them, wherever it moves the instructions, and a
