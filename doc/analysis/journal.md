@@ -108,7 +108,8 @@ analyses of the functions whose callees' effects changed.
 | slots | blocks of `contents`, sources of `moved`, edges where the function has a slot | stands unless a dirty block reached a slot since the addresses were found |
 | fresh | anything but `moved` and `records` | stands across moves and records, computed again otherwise |
 | structure | any change of edges or blocks | stands while no edge or block changes |
-| ranges, memory | none | they hold no fact of the body past a query, and read through the rows they need, which the cache brings up to date first |
+| ranges | none | stand across every edit: each range kept answers only for the revision it was found at, and a query reads through the rows it needs, which the cache brings up to date first |
+| memory | none | it holds no fact of the body past a query, and reads through the rows it needs, which the cache brings up to date first |
 | liveness, inductions | everything | no `update`: computed again after any change |
 
 `whole` and `values` make every row with an `update` compute again, but the
