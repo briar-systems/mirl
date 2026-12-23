@@ -1,0 +1,93 @@
+[mirl](../README.md) / [opt](README.md) / **instance**
+
+# mirl.opt.instance
+
+what a pass may ask of an instance and its row before it merges or moves it
+
+one owner for the questions common subexpression elimination and the loop
+passes both put to a row.
+
+Source: [`src/opt/instance.mach`](../../../src/opt/instance.mach)
+
+Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
+
+| Type | | |
+| :--- | :--- | :--- |
+| [`Prefix`](#prefix) | `tag` | how much of the header stands before an instruction that runs on every entry |
+
+| Functions | |
+| :--- | :--- |
+| [`reads_only`](#reads_only) | whether a row only reads memory, with no ordering to state |
+| [`plain`](#plain) | whether an instance gives results, ends nothing, and is neither volatile nor kept, so it may stand for another or move |
+| [`pure_call`](#pure_call) | whether a call reaches no memory beyond its callee's frame, as the declaration it trusts states (`read.call_effects`), so its results depend on its arguments alone: an equal call it dominates gives the same results, and returned where it did |
+| [`row_of`](#row_of) | the row of an instruction's opcode, or why it has none |
+| [`past`](#past) | the prefix past instruction `d`, which stays, where the prefix before it is `p` |
+
+---
+
+## Types
+
+### Prefix
+
+```mach
+pub tag Prefix: u8 {
+    clear;
+    faults;
+    none;
+}
+```
+
+how much of the header stands before an instruction that runs on every entry
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `clear` |  | nothing that traps or writes and stays |
+| `faults` |  | only plain reads that stay, whose one trap is a fault, so a fault of the instruction's own coming first changes only which fault fires |
+| `none` |  | something else, or the instruction is not in the header |
+
+## Functions
+
+### reads_only
+
+```mach
+pub fun reads_only(r: *Row) bool
+```
+
+whether a row only reads memory, with no ordering to state
+
+### plain
+
+```mach
+pub fun plain(d: *InstructionData, r: *Row) bool
+```
+
+whether an instance gives results, ends nothing, and is neither volatile nor
+kept, so it may stand for another or move
+
+### pure_call
+
+```mach
+pub fun pure_call(m: *Module, b: *Body, d: *InstructionData) bool
+```
+
+whether a call reaches no memory beyond its callee's frame, as the declaration it trusts states
+(`read.call_effects`), so its results depend on its arguments alone: an equal call it dominates gives the same
+results, and returned where it did. a call that may trap or never return keeps the place it runs at, since its
+trap or its endlessness is its arguments' too, so it moves only where it runs on every path it ran on
+
+### row_of
+
+```mach
+pub fun row_of(d: *InstructionData) res[*Row, mirl.pass.refusal.Error]
+```
+
+the row of an instruction's opcode, or why it has none
+
+### past
+
+```mach
+pub fun past(d: *InstructionData, p: Prefix) res[Prefix, mirl.pass.refusal.Error]
+```
+
+the prefix past instruction `d`, which stays, where the prefix before it is `p`
+
