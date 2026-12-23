@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.3] - 2026-12-23
+
+### Fixed
+
+- Jump threading no longer refuses a module with "a pass failed on the module 'thread'" and a value "which still has uses". An edge moved past slot markers goes through a block of its own, which read the parameters of the block the edge leaves, and that block could itself be passed and removed in the same run of the pass. The new block takes what it passes on as parameters.
+
 ## [0.35.2] - 2026-12-23
 
 ### Changed
