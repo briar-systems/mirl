@@ -176,6 +176,8 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `smax` | `lhs`, `rhs` | none | lanewise | propagates |
 | `umin` | `lhs`, `rhs` | none | lanewise | propagates |
 | `umax` | `lhs`, `rhs` | none | lanewise | propagates |
+| `mul.words.u` | `lhs`, `rhs` | none | none | propagates |
+| `mul.words.s` | `lhs`, `rhs` | none | none | propagates |
 
 ### `add`
 
@@ -2631,5 +2633,37 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - effects: speculatable, mergeable
 - secrecy: propagates
 - vector: lanewise
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `mul.words.u`
+
+- operands: `lhs`, `rhs`
+- immediates: none
+- targets: 0
+- typing:
+  - `lhs` is an integer
+  - `lhs` and `rhs` are the same type
+- results:
+  - one result of the type of `lhs`
+  - one result of the type of `lhs`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `mul.words.s`
+
+- operands: `lhs`, `rhs`
+- immediates: none
+- targets: 0
+- typing:
+  - `lhs` is an integer
+  - `lhs` and `rhs` are the same type
+- results:
+  - one result of the type of `lhs`
+  - one result of the type of `lhs`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
 - made: by a pass of mirl only, so a module given to a schedule that holds it is refused
 
