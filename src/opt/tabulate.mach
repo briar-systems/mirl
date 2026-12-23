@@ -1,0 +1,697 @@
+# tables of constants: a multi-way branch or a chain of tests whose every arm only hands one block constants becomes a
+# load of the constants from a read-only table
+#
+# the branch is a `switch`, or a chain of tests of one value against constants as switch recognition reads one
+# (`mirl.opt.switch`). an edge of it is followed through each block that takes no parameter and holds nothing but a
+# `br`. where every case's edge reaches one block, each argument it passes there is one value on every such edge, or an
+# integer constant of at most 64 bits on each. an argument of the second kind is a column of the table: an array of one
+# entry for each value from the least case to the greatest, of the narrowest integer of 8, 16, 32 or 64 bits that gives
+# every entry back by a zero or a sign extension. a value between the two that is no case takes what the first edge
+# hands the block, so a branch with such a gap is taken only where that edge reaches it with arguments of the same kind.
+#
+# the branch becomes a test of the value less the least case, unsigned, against the number of entries, taken to a new
+# block that loads each column's entry at it and goes on to the block the arms reached, and otherwise the first edge as
+# it was. so the first edge may do anything where there is no gap. the load stands behind the test, so it never reads
+# past the table. the blocks only the branch entered are erased. a value passed unchanged was defined above the branch,
+# as the blocks it was followed through define nothing.
+#
+# the rule by which a branch is left alone: the target makes no table of a branch of its cases (`mirl.legal.chain`,
+# `admitted`), whose density the table of constants is held to as well, no column holds two values over the cases, which
+# is one test of the range or of a mask, or more than `COLUMNS` do. a chain is read from its first test as far as the
+# arms agree, and again from the test after.
+#
+# a table is a constant of its module alone, named for its entries, so two branches of the same constants read one.
+#
+# it runs ahead of if-conversion, which would make selects of the last arms of a chain. it costs each block that ends in
+# a branch the edges of the chain or the `switch` it starts and its cases sorted. it reads memory at an address made
+# from the value branched on, so it breaks constant time and every function that requires it is skipped.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str_len;
+use std.types.view.View;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+use std.collections.sort;
+use std.collections.vector;
+use std.crypto.hash.fnv1a;
+
+use mink.base.intern.Name;
+use mink.base.table.Id;
+use mirl.build.builder;
+use mirl.ir.body;
+use mirl.ir.constant.Address;
+use mirl.ir.constant.Aggregate;
+use mirl.ir.constant.ConstantData;
+use mirl.ir.debug.record.Binding;
+use mirl.ir.function.Body;
+use mirl.ir.global.GlobalData;
+use mirl.ir.id.Block;
+use mirl.ir.id.Constant;
+use mirl.ir.id.Global;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Symbol;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.instruction.Edge;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.Place;
+use mirl.ir.instruction.Request;
+use mirl.ir.linkage;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.value.Declaration;
+use mirl.ir.value.Def;
+use mirl.legal.chain.admitted;
+use mirl.legal.helper.table.PREFIX;
+use mirl.legal.pool.POOLED;
+use mirl.opt.switch;
+use mirl.opt.switch.Test;
+use mirl.pass.record.Context;
+use mirl.pass.record.Ground;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.pass.refusal.pushed;
+use mirl.target.capability;
+use mirl.target.steps;
+use mirl.transform.emit;
+use mirl.transform.emit.Lane;
+use mirl.transform.emit.Site;
+
+# the pass: it adds a block and removes blocks and edges, and adds constants to the module
+pub val TABULATE: Pass = Pass{name: "tabulate", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: 0, time: Time.breaks{}, applies: tabled, counts: "tables of constants read"};
+
+# the most columns one branch is given
+val COLUMNS: usize = 4;
+
+# the most blocks an edge is followed through
+val HOPS: u32 = 4;
+
+# whether a target makes tables of a branch's cases at addresses that are numbers
+fun tabled(g: *Ground) bool {
+    ret sel g.t.caps.addressing.physical && sel g.t.caps.tables.dense;
+}
+
+# where an edge comes to past every block that only goes on
+# ---
+# block:     the block
+# arguments: what it is entered with
+rec Landing {
+    block:     Block;
+    arguments: Slice[Value];
+}
+
+# a case and where its edge comes to
+# ---
+# value: the case's bits, read unsigned at the selector's width
+# order: its place among the branch's cases, which keeps the first of equal values
+# to:    the landing
+rec Arm {
+    value: u64;
+    order: usize;
+    to:    Landing;
+}
+
+# a branch whose arms all come to one block
+# ---
+# at:        the `switch`, or the `cbr` of a chain's first test
+# selector:  the value branched on
+# arms:      the cases, by value once `sorted`
+# otherwise: the first edge as it stands
+# gap:       where the first edge comes to
+# passed:    the blocks the edges go on through, in the order each edge meets them
+rec Shape {
+    at:        Instruction;
+    selector:  Value;
+    arms:      vector.Vector[Arm];
+    otherwise: Branch;
+    gap:       Landing;
+    passed:    vector.Vector[Block];
+}
+
+# one argument the arms pass
+# ---
+# value: the one value every arm passes, none for a column of the table
+# table: the constant the column is loaded from, for a column
+# lane:  the type of its entries
+# bits:  that type's width
+# wide:  whether an entry is sign extended to the argument, else zero extended
+rec Column {
+    value: opt[Value];
+    table: Global;
+    lane:  Type;
+    bits:  u32;
+    wide:  bool;
+}
+
+# edge `e`, its arguments copied into the scratch storage
+fun copied(s: *Site, e: *Edge) res[Branch, refusal.Error] {
+    val res_room: res[*Value, allocator.Error] = allocator.zallocate[Value](s.scratch, e.arguments.len + 1);
+    if (sel res_room.err) { ret res[Branch, refusal.Error].err{refusal.Error.alloc{res_room.err}}; }
+    var j: usize = 0;
+    for (j < e.arguments.len) {
+        res_room.ok[j] = e.arguments.data[j];
+        j              = j + 1;
+    }
+    ret res[Branch, refusal.Error].ok{Branch{block: e.block, arguments: Slice[Value]{data: res_room.ok, size: e.arguments.len}}};
+}
+
+# whether block `k` only goes on: it takes no parameter and holds nothing but a `br`
+fun goes_on(b: *Body, k: Block) bool {
+    val i: Instruction = b.blocks.data[k].first;
+    if (k == 0 || i == NO_INSTRUCTION || b.blocks.data[k].parameters.len != 0) { ret false; }
+    ret b.instructions.data[i].opcode == table.BR && b.instructions.data[i].next == NO_INSTRUCTION;
+}
+
+# where edge `e` comes to, each block it goes on through added to `passed`
+fun landing_of(s: *Site, e: *Edge, passed: *vector.Vector[Block]) res[Landing, refusal.Error] {
+    var at:   *Edge = e;
+    var hops: u32   = 0;
+    for (hops < HOPS && goes_on(s.b, at.block)) {
+        val err_pushed: err[refusal.Error] = pushed[Block](passed, at.block);
+        if (sel err_pushed.err) { ret res[Landing, refusal.Error].err{err_pushed.err}; }
+        at   = ?s.b.instructions.data[s.b.blocks.data[at.block].first].edges.data[0];
+        hops = hops + 1;
+    }
+    val res_to: res[Branch, refusal.Error] = copied(s, at);
+    if (sel res_to.err) { ret res[Landing, refusal.Error].err{res_to.err}; }
+    ret res[Landing, refusal.Error].ok{Landing{block: res_to.ok.block, arguments: res_to.ok.arguments}};
+}
+
+# the bits of an integer constant a table may hold, none for any other value
+fun entry_of(s: *Site, v: Value) opt[u64] {
+    val res_lane: res[opt[Lane], refusal.Error] = emit.lane_of(s.m, s.b.values.data[v].type);
+    if (sel res_lane.err)     { ret opt[u64].none{}; }
+    if (sel res_lane.ok.none) { ret opt[u64].none{}; }
+    val lane: Lane = res_lane.ok.some;
+    if (lane.lanes != 0 || lane.bits == 0 || lane.bits > 64) { ret opt[u64].none{}; }
+    val opt_known: opt[u64] = emit.known(s, v);
+    if (sel opt_known.none) { ret opt[u64].none{}; }
+    ret opt[u64].some{steps.wrap(opt_known.some, lane.bits)};
+}
+
+# whether landing `x` agrees with landing `y`: the same block, each argument the same value or both constants
+fun agrees(s: *Site, x: Landing, y: Landing) bool {
+    if (x.block != y.block || x.arguments.size != y.arguments.size) { ret false; }
+    var p: usize = 0;
+    for (p < x.arguments.size) {
+        val a: Value = x.arguments.data[p];
+        val b: Value = y.arguments.data[p];
+        if (a != b) {
+            val opt_a: opt[u64] = entry_of(s, a);
+            val opt_b: opt[u64] = entry_of(s, b);
+            if (sel opt_a.none || sel opt_b.none) { ret false; }
+        }
+        p = p + 1;
+    }
+    ret true;
+}
+
+fun by_value(x: *Arm, y: *Arm) i64 {
+    if (x.value < y.value) { ret -1; }
+    if (x.value > y.value) { ret 1; }
+    if (x.order < y.order) { ret -1; }
+    if (x.order > y.order) { ret 1; }
+    ret 0;
+}
+
+# put the arms in order of value, the first of equal ones kept
+fun sorted(sh: *Shape) {
+    sort.sort_by[Arm](sh.arms.data, sh.arms.len, by_value);
+    var kept: usize = 0;
+    var n:    usize = 0;
+    for (n < sh.arms.len) {
+        if (kept == 0 || sh.arms.data[kept - 1].value != sh.arms.data[n].value) {
+            sh.arms.data[kept] = sh.arms.data[n];
+            kept               = kept + 1;
+        }
+        n = n + 1;
+    }
+    vector.truncate[Arm](?sh.arms, kept);
+}
+
+# the width of a value branched on, 0 for one that is no integer of at most 64 bits
+fun width_of(s: *Site, v: Value) u32 {
+    val res_lane: res[opt[Lane], refusal.Error] = emit.lane_of(s.m, s.b.values.data[v].type);
+    if (sel res_lane.err)                                          { ret 0; }
+    if (sel res_lane.ok.none)                                      { ret 0; }
+    if (res_lane.ok.some.lanes != 0 || res_lane.ok.some.bits > 64) { ret 0; }
+    ret res_lane.ok.some.bits;
+}
+
+# the integer type of `bits`
+fun integer(s: *Site, bits: u32) res[Type, refusal.Error] {
+    val res_made: res[Type, type_table.Error] = type_table.intern(?s.m.types, type_table.Shape.integer{type_table.Integer{width: bits}});
+    if (sel res_made.err) { ret res[Type, refusal.Error].err{refusal.Error.ir{module.Error.types{res_made.err}}}; }
+    ret res[Type, refusal.Error].ok{res_made.ok};
+}
+
+# the narrowest entries that give every number of `xs`, each of `bits` bits, back: their width, and whether by a sign
+# extension
+# ---
+# bits: the width
+# wide: by a sign extension
+rec Narrowest {
+    bits: u32;
+    wide: bool;
+}
+
+fun narrowest(xs: Slice[u64], bits: u32) Narrowest {
+    var n: u32 = 8;
+    for (n < 64) {
+        var zero: bool  = true;
+        var sign: bool  = true;
+        var k:    usize = 0;
+        for (k < xs.size) {
+            val x: u64 = xs.data[k];
+            if (steps.wrap(x, n) != x)                                         { zero = false; }
+            if (steps.wrap(steps.signed(steps.wrap(x, n), n)::u64, bits) != x) { sign = false; }
+            k = k + 1;
+        }
+        if (zero || sign) { ret Narrowest{bits: n, wide: !zero}; }
+        n = n * 2;
+    }
+    ret Narrowest{bits: 64, wide: false};
+}
+
+# the name of a table: the prefix of what mirl adds to a module and a number of 64 bits in hex
+fun name_of(s: *Site, number: u64) res[View, refusal.Error] {
+    val kind:     *u8                       = "table_";
+    val head:     usize                     = str_len(PREFIX);
+    val tail:     usize                     = str_len(kind);
+    val res_room: res[*u8, allocator.Error] = allocator.zallocate[u8](s.scratch, head + tail + 16);
+    if (sel res_room.err) { ret res[View, refusal.Error].err{refusal.Error.alloc{res_room.err}}; }
+    var i: usize = 0;
+    for (i < head + tail) {
+        if (i < head) { res_room.ok[i] = PREFIX[i]; }
+        or            { res_room.ok[i] = kind[i - head]; }
+        i = i + 1;
+    }
+    i = 0;
+    for (i < 16) {
+        val d: u8 = ((number >> ((15 - i) * 4)::u64) & 0xf)::u8;
+        if (d < 10) { res_room.ok[head + tail + i] = '0' + d; }
+        or          { res_room.ok[head + tail + i] = 'a' + (d - 10); }
+        i = i + 1;
+    }
+    ret res[View, refusal.Error].ok{View{data: res_room.ok, len: head + tail + 16}};
+}
+
+# the constant of the module that holds `xs`, each an entry of type `lane` of `bits` bits, added the first time
+fun table_of(s: *Site, xs: Slice[u64], lane: Type, bits: u32) res[Global, refusal.Error] {
+    val res_list: res[*Constant, allocator.Error] = allocator.zallocate[Constant](s.scratch, xs.size);
+    if (sel res_list.err) { ret res[Global, refusal.Error].err{refusal.Error.alloc{res_list.err}}; }
+    var number: u64   = fnv1a.step_u32(fnv1a.FNV_INIT, bits);
+    var k:      usize = 0;
+    for (k < xs.size) {
+        val x:       u64                       = steps.wrap(xs.data[k], bits);
+        val res_one: res[Value, refusal.Error] = emit.word_constant(s, lane, x);
+        if (sel res_one.err) { ret res[Global, refusal.Error].err{res_one.err}; }
+        val def: Def = s.b.values.data[res_one.ok].def;
+        if (!(sel def.constant)) { ret res[Global, refusal.Error].err{refusal.Error.defect{"an entry of a table is no constant"}}; }
+        res_list.ok[k] = def.constant;
+        number         = fnv1a.step_u32(fnv1a.step_u32(number, x::u32), (x >> 32)::u32);
+        k              = k + 1;
+    }
+    val res_type: res[Type, type_table.Error] = type_table.intern(?s.m.types, type_table.Shape.array{type_table.Array{count: xs.size::u64, element: lane, stride: opt[u64].none{}}});
+    if (sel res_type.err) { ret res[Global, refusal.Error].err{refusal.Error.ir{module.Error.types{res_type.err}}}; }
+    val res_held: res[Constant, module.Error] = module.add_constant(s.m, ConstantData.aggregate{Aggregate{type: res_type.ok, elements: Slice[Constant]{data: res_list.ok, size: xs.size}}});
+    if (sel res_held.err) { ret res[Global, refusal.Error].err{refusal.Error.ir{res_held.err}}; }
+
+    # a name taken by anything but this table goes to the next number
+    for {
+        val res_name: res[View, refusal.Error] = name_of(s, number);
+        if (sel res_name.err) { ret res[Global, refusal.Error].err{res_name.err}; }
+        val opt_found: opt[Symbol] = module.find(s.m, res_name.ok);
+        if (sel opt_found.none) {
+            val res_symbol: res[Id[Name], module.Error] = module.intern_name(s.m, res_name.ok);
+            if (sel res_symbol.err) { ret res[Global, refusal.Error].err{refusal.Error.ir{res_symbol.err}}; }
+            val res_made: res[Global, module.Error] = module.add_global(s.m, GlobalData{name: res_symbol.ok, type: res_type.ok, initial: opt[Constant].some{res_held.ok}, linkage: POOLED, constant: true, debug: opt[Binding].none{}});
+            if (sel res_made.err) { ret res[Global, refusal.Error].err{refusal.Error.ir{res_made.err}}; }
+            ret res[Global, refusal.Error].ok{res_made.ok};
+        }
+        if (sel opt_found.some.global) {
+            val res_data: res[GlobalData, module.Error] = module.global_data(s.m, opt_found.some.global);
+            if (sel res_data.err) { ret res[Global, refusal.Error].err{refusal.Error.ir{res_data.err}}; }
+            val d: GlobalData = res_data.ok;
+            if (d.constant && type_table.same(d.type, res_type.ok) && linkage.same(d.linkage, POOLED)) {
+                if (sel d.initial.some && d.initial.some == res_held.ok) { ret res[Global, refusal.Error].ok{opt_found.some.global}; }
+            }
+        }
+        number = number + 1;
+    }
+}
+
+# what argument `p` of every arm is made of over the values from the least case on, none where the arms leave a gap the
+# first edge does not fill with its like
+fun column_of(s: *Site, sh: *Shape, p: usize, entries: usize) res[opt[Column], refusal.Error] {
+    val no:    res[opt[Column], refusal.Error] = res[opt[Column], refusal.Error].ok{opt[Column].none{}};
+    val first: Value                           = sh.arms.data[0].to.arguments.data[p];
+    val gaps:  bool                            = entries != sh.arms.len;
+    var one:   bool                            = !gaps || sh.gap.arguments.data[p] == first;
+    var n:     usize                           = 0;
+    for (n < sh.arms.len) {
+        if (sh.arms.data[n].to.arguments.data[p] != first) { one = false; }
+        n = n + 1;
+    }
+    if (one) { ret res[opt[Column], refusal.Error].ok{opt[Column].some{Column{value: opt[Value].some{first}}}}; }
+
+    val res_xs: res[*u64, allocator.Error] = allocator.zallocate[u64](s.scratch, entries);
+    if (sel res_xs.err) { ret res[opt[Column], refusal.Error].err{refusal.Error.alloc{res_xs.err}}; }
+    val xs:    Slice[u64] = Slice[u64]{data: res_xs.ok, size: entries};
+    var other: u64        = 0;
+    if (gaps) {
+        val opt_gap: opt[u64] = entry_of(s, sh.gap.arguments.data[p]);
+        if (sel opt_gap.none) { ret no; }
+        other = opt_gap.some;
+    }
+    n = 0;
+    for (n < entries) {
+        xs.data[n] = other;
+        n          = n + 1;
+    }
+    n = 0;
+    for (n < sh.arms.len) {
+        val opt_entry: opt[u64] = entry_of(s, sh.arms.data[n].to.arguments.data[p]);
+        if (sel opt_entry.none) { ret no; }
+        xs.data[(sh.arms.data[n].value - sh.arms.data[0].value)::usize] = opt_entry.some;
+        n                                                               = n + 1;
+    }
+
+    val fit:      Narrowest                = narrowest(xs, width_of(s, first));
+    val res_lane: res[Type, refusal.Error] = integer(s, fit.bits);
+    if (sel res_lane.err) { ret res[opt[Column], refusal.Error].err{res_lane.err}; }
+    val res_table: res[Global, refusal.Error] = table_of(s, xs, res_lane.ok, fit.bits);
+    if (sel res_table.err) { ret res[opt[Column], refusal.Error].err{res_table.err}; }
+    ret res[opt[Column], refusal.Error].ok{opt[Column].some{Column{value: opt[Value].none{}, table: res_table.ok, lane: res_lane.ok, bits: fit.bits, wide: fit.wide}}};
+}
+
+# whether the arms of a sorted shape make a table worth reading: the target takes a table of the cases, some argument
+# differs between two cases, no more than `COLUMNS` are no one value, and the first edge fills what gap there is
+fun worth(s: *Site, c: *Context, sh: *Shape, entries: u64) res[bool, refusal.Error] {
+    val no:         res[bool, refusal.Error]   = res[bool, refusal.Error].ok{false};
+    val res_values: res[*u64, allocator.Error] = allocator.zallocate[u64](s.scratch, sh.arms.len);
+    if (sel res_values.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_values.err}}; }
+    var n: usize = 0;
+    for (n < sh.arms.len) {
+        res_values.ok[n] = sh.arms.data[n].value;
+        n                = n + 1;
+    }
+    if (!admitted(c.t, Slice[u64]{data: res_values.ok, size: sh.arms.len})) { ret no; }
+    val first: Landing = sh.arms.data[0].to;
+    val gaps:  bool    = entries != sh.arms.len::u64;
+    if (gaps && !agrees(s, sh.gap, first)) { ret no; }
+
+    var split:   bool  = false;
+    var columns: usize = 0;
+    var p:       usize = 0;
+    for (p < first.arguments.size) {
+        var differs: bool = gaps && sh.gap.arguments.data[p] != first.arguments.data[p];
+        n = 1;
+        for (n < sh.arms.len) {
+            if (sh.arms.data[n].to.arguments.data[p] != first.arguments.data[p]) {
+                differs = true;
+                split   = true;
+            }
+            n = n + 1;
+        }
+        if (differs) { columns = columns + 1; }
+        p = p + 1;
+    }
+    ret res[bool, refusal.Error].ok{split && columns <= COLUMNS};
+}
+
+# the entry of column `n` at `index`, a number of type `word` below the table's count, as a value of type `ty`
+fun loaded(s: *Site, n: *Column, index: Value, word: Type, address: Type, ty: Type) res[Value, refusal.Error] {
+    var at: Value = index;
+    if (n.bits > 8) {
+        var shift: u64 = 1;
+        for ((8::u32 << shift::u32) < n.bits) { shift = shift + 1; }
+        val res_shift: res[Value, refusal.Error] = emit.word_constant(s, word, shift);
+        if (sel res_shift.err) { ret res_shift; }
+        at = emit.binary(s, table.SHL, index, res_shift.ok);
+    }
+    val base:  Constant     = builder.constant(?s.bld, ConstantData.address{Address{type: address, symbol: Symbol.global{n.table}, offset: 0, minus: opt[Symbol].none{}}});
+    var ops:   [1]Value     = [1]Value{emit.binary(s, table.PTR_ADD, builder.use_constant(?s.bld, base), at)};
+    var imm:   [2]Immediate = [2]Immediate{Immediate.ty{n.lane}, Immediate.alignment{(n.bits / 8)::u64}};
+    val load:  Instruction  = emit.emit(s, table.LOAD, Slice[Value]{data: ?ops[0], size: $length_of(ops)}, Slice[Immediate]{data: ?imm[0], size: $length_of(imm)});
+    val entry: Value        = emit.result(s, load, 0);
+    val bits:  u32          = type_table.integer_bits(?s.m.types, ty);
+    if (bits == n.bits) { ret res[Value, refusal.Error].ok{entry}; }
+    if (bits < n.bits)  { ret res[Value, refusal.Error].ok{emit.convert(s, table.TRUNC, entry, ty)}; }
+    if (n.wide)         { ret res[Value, refusal.Error].ok{emit.convert(s, table.EXT_S, entry, ty)}; }
+    ret res[Value, refusal.Error].ok{emit.convert(s, table.EXT_U, entry, ty)};
+}
+
+# replace the branch of shape `sh` by a load of its table, answering whether it did. the blocks it leaves unreached stay
+fun tabulated(s: *Site, c: *Context, sh: *Shape) res[bool, refusal.Error] {
+    val no: res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    if (sh.arms.len == 0) { ret no; }
+    sorted(sh);
+    val least:     u64                      = sh.arms.data[0].value;
+    val entries:   u64                      = sh.arms.data[sh.arms.len - 1].value - least + 1;
+    val res_worth: res[bool, refusal.Error] = worth(s, c, sh, entries);
+    if (sel res_worth.err) { ret res_worth; }
+    if (!res_worth.ok)     { ret no; }
+
+    val to:       Landing                       = sh.arms.data[0].to;
+    val count:    usize                         = to.arguments.size;
+    val res_cols: res[*Column, allocator.Error] = allocator.zallocate[Column](s.scratch, count);
+    if (sel res_cols.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_cols.err}}; }
+    val res_args: res[*Value, allocator.Error] = allocator.zallocate[Value](s.scratch, count);
+    if (sel res_args.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_args.err}}; }
+    var p: usize = 0;
+    for (p < count) {
+        val res_column: res[opt[Column], refusal.Error] = column_of(s, sh, p, entries::usize);
+        if (sel res_column.err)     { ret res[bool, refusal.Error].err{res_column.err}; }
+        if (sel res_column.ok.none) { ret no; }
+        res_cols.ok[p] = res_column.ok.some;
+        p              = p + 1;
+    }
+
+    # the test of the value less the least case, in the branch's place
+    val ty:        Type                      = s.b.values.data[sh.selector].type;
+    val width:     u32                       = width_of(s, sh.selector);
+    val res_least: res[Value, refusal.Error] = emit.word_constant(s, ty, least);
+    if (sel res_least.err) { ret res[bool, refusal.Error].err{res_least.err}; }
+    val res_most: res[Value, refusal.Error] = emit.word_constant(s, ty, entries - 1);
+    if (sel res_most.err) { ret res[bool, refusal.Error].err{res_most.err}; }
+    val reading: Block = builder.block(?s.bld, Slice[Declaration]{data: nil, size: 0});
+    emit.begin(s, sh.at);
+    var at: Value = sh.selector;
+    if (least != 0) { at = emit.binary(s, table.SUB, at, res_least.ok); }
+    var ops: [1]Value  = [1]Value{emit.binary(s, table.LE_U, at, res_most.ok)};
+    var way: [2]Branch = [2]Branch{Branch{block: reading, arguments: Slice[Value]{data: nil, size: 0}}, sh.otherwise};
+    emit.end(s, sh.at);
+    builder.emit(?s.bld, Request{opcode: table.CBR, operands: Slice[Value]{data: ?ops[0], size: $length_of(ops)}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?way[0], size: $length_of(way)}});
+
+    # the block that reads the table, whose index the test holds within a register
+    val reg:      u32                      = capability.register_bits(?c.t.caps);
+    val res_word: res[Type, refusal.Error] = integer(s, reg);
+    if (sel res_word.err) { ret res[bool, refusal.Error].err{res_word.err}; }
+    val res_address: res[Type, type_table.Error] = type_table.intern(?s.m.types, type_table.Shape.pointer{type_table.Pointer{space: 0}});
+    if (sel res_address.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.types{res_address.err}}}; }
+    builder.at_end(?s.bld, reading);
+    if (width < reg) { at = emit.convert(s, table.EXT_U, at, res_word.ok); }
+    or (width > reg) { at = emit.convert(s, table.TRUNC, at, res_word.ok); }
+    p = 0;
+    for (p < count) {
+        if (sel res_cols.ok[p].value.some) { res_args.ok[p] = res_cols.ok[p].value.some; }
+        or {
+            val res_entry: res[Value, refusal.Error] = loaded(s, ?res_cols.ok[p], at, res_word.ok, res_address.ok, s.b.values.data[to.arguments.data[p]].type);
+            if (sel res_entry.err) { ret res[bool, refusal.Error].err{res_entry.err}; }
+            res_args.ok[p] = res_entry.ok;
+        }
+        p = p + 1;
+    }
+    var on: [1]Branch = [1]Branch{Branch{block: to.block, arguments: Slice[Value]{data: res_args.ok, size: count}}};
+    builder.emit(?s.bld, Request{opcode: table.BR, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?on[0], size: $length_of(on)}});
+    val err_built: err[refusal.Error] = emit.done(s);
+    if (sel err_built.err) { ret res[bool, refusal.Error].err{err_built.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# erase the tests of a chain past its first, which nothing enters any more but each other, and every block a branch's
+# edges went on through that nothing but an erased block enters
+fun swept(s: *Site, gone: *vector.Vector[Block], passed: *vector.Vector[Block]) err[refusal.Error] {
+    var more: bool = true;
+    for (more) {
+        more = false;
+        var n: usize = 0;
+        for (n < passed.len) {
+            val k: Block = passed.data[n];
+            if (!listed(gone, k) && left(s, k, gone)) {
+                val err_pushed: err[refusal.Error] = pushed[Block](gone, k);
+                if (sel err_pushed.err) { ret err_pushed; }
+                more = true;
+            }
+            n = n + 1;
+        }
+    }
+    if (gone.len == 0) { ret err[refusal.Error].ok{}; }
+    ret edit(body.erase_unreached(s.m, s.f, Slice[Block]{data: gone.data, size: gone.len}));
+}
+
+fun listed(all: *vector.Vector[Block], k: Block) bool {
+    var n: usize = 0;
+    for (n < all.len) {
+        if (all.data[n] == k) { ret true; }
+        n = n + 1;
+    }
+    ret false;
+}
+
+# whether no edge enters block `k` but from a block of `all`
+fun left(s: *Site, k: Block, all: *vector.Vector[Block]) bool {
+    var n: usize = 0;
+    for (n < s.b.blocks.data[k].predecessors.len) {
+        val from: *InstructionData = ?s.b.instructions.data[s.b.blocks.data[k].predecessors.data[n].instruction];
+        if (!(sel from.place.placed))        { ret false; }
+        if (!listed(all, from.place.placed)) { ret false; }
+        n = n + 1;
+    }
+    ret true;
+}
+
+# read a table in place of the `switch` instruction `i` where its arms make one, answering whether it did
+fun from_switch(s: *Site, c: *Context, i: Instruction) res[bool, refusal.Error] {
+    val no:       res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    val d:        *InstructionData         = ?s.b.instructions.data[i];
+    val selector: Value                    = d.operands.data[0];
+    if (width_of(s, selector) == 0 || d.immediates.len == 0) { ret no; }
+    if (!(sel d.immediates.data[0].cases))                   { ret no; }
+    val cases: Slice[u64] = d.immediates.data[0].cases;
+    if (cases.size + 1 != d.edges.len) { ret no; }
+
+    var sh: Shape = Shape{at: i, selector: selector, arms: vector.init[Arm](s.scratch), passed: vector.init[Block](s.scratch)};
+    var n:  usize = 0;
+    for (n < cases.size) {
+        val res_to: res[Landing, refusal.Error] = landing_of(s, ?d.edges.data[n + 1], ?sh.passed);
+        if (sel res_to.err)                                     { ret res[bool, refusal.Error].err{res_to.err}; }
+        if (n > 0 && !agrees(s, res_to.ok, sh.arms.data[0].to)) { ret no; }
+        val err_pushed: err[refusal.Error] = pushed[Arm](?sh.arms, Arm{value: cases.data[n], order: n, to: res_to.ok});
+        if (sel err_pushed.err) { ret res[bool, refusal.Error].err{err_pushed.err}; }
+        n = n + 1;
+    }
+    val res_made: res[bool, refusal.Error] = finished(s, c, ?sh, ?d.edges.data[0]);
+    if (sel res_made.err) { ret res_made; }
+    if (!res_made.ok)     { ret no; }
+    var gone:      vector.Vector[Block] = vector.init[Block](s.scratch);
+    val err_swept: err[refusal.Error]   = swept(s, ?gone, ?sh.passed);
+    if (sel err_swept.err) { ret res[bool, refusal.Error].err{err_swept.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# read the table of a shape whose first edge is `e` where it is worth it
+fun finished(s: *Site, c: *Context, sh: *Shape, e: *Edge) res[bool, refusal.Error] {
+    val res_otherwise: res[Branch, refusal.Error] = copied(s, e);
+    if (sel res_otherwise.err) { ret res[bool, refusal.Error].err{res_otherwise.err}; }
+    val res_gap: res[Landing, refusal.Error] = landing_of(s, e, ?sh.passed);
+    if (sel res_gap.err) { ret res[bool, refusal.Error].err{res_gap.err}; }
+    sh.otherwise = res_otherwise.ok;
+    sh.gap       = res_gap.ok;
+    ret tabulated(s, c, sh);
+}
+
+# read tables in place of the runs of a chain's tests whose arms agree, answering how many
+fun from_chain(s: *Site, c: *Context, tests: *vector.Vector[Test]) res[u64, refusal.Error] {
+    var made: u64   = 0;
+    var from: usize = 0;
+    for (from + 1 < tests.len) {
+        var sh:   Shape = Shape{at: tests.data[from].branch, selector: tests.data[from].selector, arms: vector.init[Arm](s.scratch), passed: vector.init[Block](s.scratch)};
+        var past: usize = from;
+        for (past < tests.len) {
+            val t:      Test                        = tests.data[past];
+            val res_to: res[Landing, refusal.Error] = landing_of(s, ?s.b.instructions.data[t.branch].edges.data[0], ?sh.passed);
+            if (sel res_to.err)                                           { ret res[u64, refusal.Error].err{res_to.err}; }
+            if (past > from && !agrees(s, res_to.ok, sh.arms.data[0].to)) { brk; }
+            var v: u64 = 0;
+            for (v < t.count) {
+                val err_pushed: err[refusal.Error] = pushed[Arm](?sh.arms, Arm{value: t.low + v, order: past, to: res_to.ok});
+                if (sel err_pushed.err) { ret res[u64, refusal.Error].err{err_pushed.err}; }
+                v = v + 1;
+            }
+            past = past + 1;
+        }
+
+        val res_made: res[bool, refusal.Error] = finished(s, c, ?sh, ?s.b.instructions.data[tests.data[past - 1].branch].edges.data[1]);
+        if (sel res_made.err) { ret res[u64, refusal.Error].err{res_made.err}; }
+        if (res_made.ok) {
+            made = made + 1;
+            var gone: vector.Vector[Block] = vector.init[Block](s.scratch);
+            var n:    usize                = from + 1;
+            for (n < past) {
+                val place: Place = s.b.instructions.data[tests.data[n].branch].place;
+                if (!(sel place.placed)) { ret res[u64, refusal.Error].err{refusal.Error.defect{"a test of a chain stands in no block"}}; }
+                val err_pushed: err[refusal.Error] = pushed[Block](?gone, place.placed);
+                if (sel err_pushed.err) { ret res[u64, refusal.Error].err{err_pushed.err}; }
+                n = n + 1;
+            }
+            val err_swept: err[refusal.Error] = swept(s, ?gone, ?sh.passed);
+            if (sel err_swept.err) { ret res[u64, refusal.Error].err{err_swept.err}; }
+        }
+        from = past;
+    }
+    ret res[u64, refusal.Error].ok{made};
+}
+
+# read a table in place of each branch of one function whose arms make one
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val b: *Body = res_body.ok;
+
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+    var s: Site = emit.init(c.m, u.f, b, ?scratch);
+    fin { emit.dnit(?s); }
+
+    # a block a table makes ends in no branch, so the walk ends at the blocks there were
+    var made:  u64   = 0;
+    val count: usize = b.blocks.len;
+    var k:     usize = 0;
+    for (k < count) {
+        if (!b.blocks.data[k].erased && b.blocks.data[k].last != NO_INSTRUCTION) {
+            arena.reset(?ar);
+            val last: Instruction = b.blocks.data[k].last;
+            if (b.instructions.data[last].opcode == table.SWITCH) {
+                val res_one: res[bool, refusal.Error] = from_switch(?s, c, last);
+                if (sel res_one.err) { ret res_one; }
+                if (res_one.ok)      { made = made + 1; }
+            }
+            or {
+                var tests:     vector.Vector[Test] = vector.init[Test](?scratch);
+                val err_tests: err[refusal.Error]  = switch.chain_at(?s, k::Block, ?tests);
+                if (sel err_tests.err) { ret res[bool, refusal.Error].err{err_tests.err}; }
+                val res_some: res[u64, refusal.Error] = from_chain(?s, c, ?tests);
+                if (sel res_some.err) { ret res[bool, refusal.Error].err{res_some.err}; }
+                made = made + res_some.ok;
+            }
+        }
+        k = k + 1;
+    }
+    did(c, u.f, made);
+    ret res[bool, refusal.Error].ok{made != 0};
+}
