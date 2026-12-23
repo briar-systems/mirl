@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.2] - 2026-12-23
+
+### Changed
+
+- The released programs are built with mach 8.24.0. The source is that of 0.35.1.
+
 ## [0.35.1] - 2026-12-22
 
 ### Changed
