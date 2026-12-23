@@ -9,6 +9,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-22
+
+### Changed
+
+- masc 0.10.1, whose constant-time walk no longer refuses correct AArch64 functions that return secret and public fields by reference and make a call.
+
+### Fixed
+
+- The same module now compiles to the same bytes on every host. Storing a large aggregate value read whether it is secret from a record of the function after the list that holds the records had moved, so what it read depended on the host's memory pages, and a host with 16 KiB pages, as Apple silicon has, could mark public words secret and leave a slot in memory that every other host promoted. The code was correct, and slower. The alignment of a loaded aggregate and the variable piece of a result returned in place were read the same way.
+- `mirl.machine.function.carry` takes a record of the function it appends to, as its documentation says, even where the append moves that function's records.
+
 ## [0.35.0] - 2026-12-22
 
 An audit of the back end. It fixes wrong code that released versions produce (under `Fixed`, each entry starting `Wrong code`), gives debug information block scopes, lets shaders use tags, takes many more loops into vectors, and changes the library API and the IR text. Some values now pass to and from C differently, so rebuild objects that exchange them. mirl takes mach-std `^11.0.0`, mink `^0.11.0` and masc `^0.10.0`, and a project that depends on mirl and on any of them moves with it.
