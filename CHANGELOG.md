@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Changed
+
+- The vectoriser takes a loop that declassifies what it stores, as a cipher's xor of a secret key stream into public output does, where it left every such loop scalar. A loop that only copies and declassifies becomes a copy outside constant-time functions (#1507).
+
 ## [0.35.5] - 2026-12-23
 
 ### Changed

@@ -78,36 +78,36 @@ as far apart as the streams do, and for a copy the trips, and is made ahead of t
 taken that defines none of them, so a nest tests once where its operands are fixed and not on every entry of the
 inner loop.
 
-A copy loop loads one element of a source and stores it to the same element of a destination. a fill loop stores
-one value the loop does not define whose bytes are all one byte: any byte, or a constant integer or float whose
-encoding is as wide as its type's size and is one byte repeated (a float zero among them), so that its store writes
-that byte to every byte of the element in any byte order. ahead of
-the header the loop is entered through new blocks: where the loop runs at least one trip (its own compare of the
-start against the bound), a copy of `trip * size` bytes from the start of the source to the start of the
-destination, or a fill of them, stands for the loop, unless the destination lies past the source by between one
-byte and the length less one, where the forward element loop would read an element an earlier trip wrote and so
-differs from a copy. after it the header is entered with the bound as its stepping parameter, so the loop runs no
-trip and every reader after it reads what it read before. otherwise the header is entered as before. a copy is
-stated `ascending` (`mirl.ir.metadata.Flags`): with the destination at or below the source, or apart from it, an
-upward copy gives what the loop gave. a fill over a run whose start and bound are constants states its length as the
-constant they make, so it is a fill of a known length to the bulk legalisation, and so is a copy on a target that
-states no copy instruction. on one that does, a copy's length stays the product the code makes, so it stays a packed
-loop until mirl#751 settles how a large copy moves. how the bytes move is the
-bulk legalisation's.
+A copy loop loads one element of a source and stores it, itself or declassified, to the same element of a destination.
+a fill loop stores one value the loop does not define whose bytes are all one byte: any byte, or a constant integer or
+float whose encoding is as wide as its type's size and is one byte repeated (a float zero among them), so that its
+store writes that byte to every byte of the element in any byte order. ahead of the header the loop is entered through
+new blocks: where the loop runs at least one trip (its own compare of the start against the bound), a copy of `trip *
+size` bytes from the start of the source to the start of the destination, or a fill of them, stands for the loop,
+unless the destination lies past the source by between one byte and the length less one, where the forward element
+loop would read an element an earlier trip wrote and so differs from a copy. after it the header is entered with the
+bound as its stepping parameter, so the loop runs no trip and every reader after it reads what it read before.
+otherwise the header is entered as before. a copy is stated `ascending` (`mirl.ir.metadata.Flags`): with the
+destination at or below the source, or apart from it, an upward copy gives what the loop gave. a fill over a run whose
+start and bound are constants states its length as the constant they make, so it is a fill of a known length to the
+bulk legalisation, and so is a copy on a target that states no copy instruction. on one that does, a copy's length
+stays the product the code makes, so it stays a packed loop until mirl#751 settles how a large copy moves. how the
+bytes move is the bulk legalisation's.
 
 A lanewise loop loads elements of its streams, computes operations of the latch over them and values the loop does not
 define, and stores one element to each of any number of streams. each operation gives each lane from the same lane of
 its operands, never traps and reads no memory: a lanewise one (`lanewise`), a conversion keeping each lane's value (a
 zero or sign extension, an integer's conversion to a float), a narrowing that need not (a truncation, the rounding of
-a float to a narrower one, a float's saturating conversion to an integer), a comparison or a combination of two, whose
-condition only a select, an extension or an exit reads (`reads_mask`), or a select. a condition stands as its mask,
-all ones in each lane where it holds and zero where it does not, taken to the lanes of its reader by a sign extension
-or a truncation (`fitted`), which either keeps. a select is formed as `e ^ ((e ^ t) & m)` of the two it chooses
-between and the mask, or as an `and` of the one with the mask or its complement where the other is zero (`picked`),
-over the integers of their encodings where they are floats, and a target states its own blends as patterns of it. an
-extension of a condition is its mask, or the mask's low bit for a zero extension (`spread`), and a sum of zero
-extended conditions subtracts the mask itself (`tallied`). a loop that loads nothing and stores a value it does not
-define that no fill writes is one too: each vector stores the splat of that value, every lane the bytes a trip stored.
+a float to a narrower one, a float's saturating conversion to an integer), a declassification, a comparison or a
+combination of two, whose condition only a select, an extension or an exit reads (`reads_mask`), or a select. a
+condition stands as its mask, all ones in each lane where it holds and zero where it does not, taken to the lanes of
+its reader by a sign extension or a truncation (`fitted`), which either keeps. a select is formed as `e ^ ((e ^ t) &
+m)` of the two it chooses between and the mask, or as an `and` of the one with the mask or its complement where the
+other is zero (`picked`), over the integers of their encodings where they are floats, and a target states its own
+blends as patterns of it. an extension of a condition is its mask, or the mask's low bit for a zero extension
+(`spread`), and a sum of zero extended conditions subtracts the mask itself (`tallied`). a loop that loads nothing and
+stores a value it does not define that no fill writes is one too: each vector stores the splat of that value, every
+lane the bytes a trip stored.
 
 Every vector of the loop holds the trip's lanes, one lane per trip: the most lanes of the loop's narrowest lane type
 the function's code holds on its widest unit (`mirl.target.vector.split_for`), a power of two of at least two, halved
@@ -275,6 +275,9 @@ access statements, the frame's extents, the public ranges of slots and the calle
   time on a value is never formed. every rule that serves an operation it forms must besides depend on no value at
   all (`mirl.target.vector.untimed`), since a reduction forms lane moves the loop held none of and selection may
   take any rule whose guard holds, or the loop stays scalar on that target.
+- a declassification is a step of the loop, a copy of its operand's lanes (`revealed`), so the vectors are secret up to
+  it and public after it as the scalars were. a loop with an exit is left scalar where it holds one, since the lanes
+  past the exit would be made public and the program never made them so.
 - each vector access states what the scalar access it stands for stated (`as_origin`), covering exactly the bytes
   of its trips, so the access statements stay true, and with them every public range of a slot the trips wrote.
   the pass makes no slot and no call, so the frame's extents and the callees' declarations do not change.
