@@ -9,9 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.6] - 2026-12-24
+
 ### Changed
 
 - The vectoriser takes a loop that declassifies what it stores, as a cipher's xor of a secret key stream into public output does, where it left every such loop scalar. A loop that only copies and declassifies becomes a copy outside constant-time functions (#1507).
+- mirl requires std `^11.6.0`, mink `^0.11.3` and masc `^0.10.4`.
+
+### Fixed
+
+- A constant-time function with a call or a declassify on a side a branch on constants never takes is no longer refused on riscv64 without optimisation (#1509).
 
 ## [0.35.5] - 2026-12-23
 
