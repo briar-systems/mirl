@@ -38,11 +38,12 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | [`operand_32`](#operand_32) | the root reads a vector of 32 bytes |
 | [`operand_64`](#operand_64) | the root reads a vector of 64 bytes |
 | [`half_taken`](#half_taken) | the half of a vector a shuffle of it with itself takes in order into a vector of half its lanes, 0 for the low half and 1 for the high, none for any other shuffle |
+| [`low_half_at_1`](#low_half_at_1) | the second node takes the low half of a vector an xmm register holds in order (`low_half`) |
 | [`half_32`](#half_32) | the root is a shuffle of a vector of 32 bytes with itself taking its low or its high half in order, which vextracti128 and vextractf128 take out |
 | [`taken_half`](#taken_half) | the immediate of vextracti128 and vextractf128 naming the half a shuffle takes (`half_32`) |
 | [`half_64`](#half_64) | the root is a shuffle of a vector of 64 bytes with itself taking its low or its high half in order, which vextracti64x4 and vextractf64x4 take out |
 | [`taken_half_64`](#taken_half_64) | the immediate of vextracti64x4 and vextractf64x4 naming the half a shuffle takes (`half_64`) |
-| [`low_half`](#low_half) | the root is a shuffle of a vector an xmm register holds with itself taking its low half in order, which stands in the register's low bytes as it is |
+| [`low_half`](#low_half) | the root is a shuffle of a vector with itself taking its low half in order, which stands in the register's low bytes as it is, whatever register holds the vector |
 | [`high_half`](#high_half) | the root is a shuffle of a vector an xmm register holds with itself taking its high half in order, which psrldq moves to the register's low bytes |
 | [`half_bytes`](#half_bytes) | the immediate of psrldq that moves the high half of operand 0 of the root to the bottom (`high_half`) |
 | [`uniform_count`](#uniform_count) | the root is a shift whose count is one value in every lane, which sse2's shifts by a register take from the count's low quadword |
@@ -543,6 +544,14 @@ the half of a vector a shuffle of it with itself takes in order into a vector of
 | `mt` | the match the guard or source reads |
 | **returns** | the half the root takes, 0 or 1 |
 
+### low_half_at_1
+
+```mach
+pub fun low_half_at_1(mt: *Match) bool
+```
+
+the second node takes the low half of a vector an xmm register holds in order (`low_half`)
+
 ### half_32
 
 ```mach
@@ -583,8 +592,8 @@ the immediate of vextracti64x4 and vextractf64x4 naming the half a shuffle takes
 pub fun low_half(mt: *Match) bool
 ```
 
-the root is a shuffle of a vector an xmm register holds with itself taking its low half in order, which stands in the
-register's low bytes as it is
+the root is a shuffle of a vector with itself taking its low half in order, which stands in the register's low bytes
+as it is, whatever register holds the vector
 
 ### high_half
 

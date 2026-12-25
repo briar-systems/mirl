@@ -7,9 +7,9 @@ the 256 bit emits of the x86-64 table: avx2's integer lanes and avx's float lane
 every rule over them reads and writes a vector of 32 bytes (`mirl.target.register.x86.hook.bytes_32`,
 `lanes.operand_32`) through the vex encoded rows, three operands and none tied but fma's addend. a lane is extracted or
 inserted through the xmm half holding it, moved out by vextract and back by vinsert, the half and the
-lane within it computed from the root's lane (`lanes.upper`, `lanes.within`). a shuffle taking a half of a ymm
-register in order is the vextract of that half (`lanes.half_32`), vextracti128 of integer lanes and vextractf128 of
-float ones. a comparison gives its
+lane within it computed from the root's lane (`lanes.upper`, `lanes.within`). a shuffle taking the high half of a
+ymm register in order is the vextract of that half (`lanes.half_32`), vextracti128 of integer lanes and vextractf128
+of float ones, and the low half is the register as it lies (`lanes.low_half`). a comparison gives its
 mask widened, an unsigned one of bytes, words or doublewords by the unsigned minimum or maximum, of
 quadwords by flipping the sign of both before the signed compare. a row no one instruction serves is a
 sequence: bytes multiply through words and quadwords through vpmuludq, bytes shift one bit of the count at
@@ -153,6 +153,7 @@ Source: [`src/target/register/x86/wide.mach`](../../../../../src/target/register
 | `E_SHR_U_W8` | `[39]Emit` | `[39]Emit{...}` |  |
 | `E_SHR_S_W8` | `[43]Emit` | `[43]Emit{...}` |  |
 | `E_ITOF_S_W32_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FPROMOTE_FS_FD` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FTOI_S_FS_W32` | `[8]Emit` | `[8]Emit{...}` |  |
 | `E_ITOF_U_W32_FS` | `[10]Emit` | `[10]Emit{...}` |  |
 | `E_FTOI_U_FS_W32` | `[16]Emit` | `[16]Emit{...}` |  |

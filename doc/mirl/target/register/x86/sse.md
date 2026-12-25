@@ -32,6 +32,8 @@ Source: [`src/target/register/x86/sse.mach`](../../../../../src/target/register/
 | `E_ITOF_U_W32_FS` | `[12]Emit` | `[12]Emit{...}` |  |
 | `E_FTOI_U_FS_W32` | `[18]Emit` | `[18]Emit{...}` |  |
 | `E_ITOF_S_W32_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FPROMOTE_FS_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FPROMOTE_FS_FD_LOW` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FTOI_S_FD_W32` | `[11]Emit` | `[11]Emit{...}` |  |
 | `E_GT_S_W64` | `[15]Emit` | `[15]Emit{...}` |  |
 | `E_GE_S_W64` | `[17]Emit` | `[17]Emit{...}` |  |

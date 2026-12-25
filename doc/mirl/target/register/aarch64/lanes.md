@@ -60,6 +60,9 @@ Source: [`src/target/register/aarch64/lanes.mach`](../../../../../src/target/reg
 | [`dup_b_16`](#dup_b_16) | a broadcast of a lane of the second operand into a result of 16 bytes |
 | [`dup_lane_a`](#dup_lane_a) | the lane dup broadcasts |
 | [`dup_lane_b`](#dup_lane_b) | the lane of the second operand dup broadcasts |
+| [`low_a`](#low_a) | a run of the first operand's lanes from its lane 0, which stands at the bottom of the register as it is |
+| [`low_at_1`](#low_at_1) | the second node takes the low half of a vector of 16 bytes |
+| [`high_at_1`](#high_at_1) | the second node takes the high half of a vector of 16 bytes |
 | [`ext_a_8`](#ext_a_8) | a run of the first operand's lanes moved to the bottom by ext, the operand of at most 8 bytes |
 | [`ext_a_16`](#ext_a_16) | a run of the first operand's lanes moved to the bottom by ext, the operand of 16 bytes |
 | [`ext_b_8`](#ext_b_8) | a run of the second operand's lanes moved to the bottom by ext, the operand of at most 8 bytes |
@@ -163,6 +166,7 @@ Source: [`src/target/register/aarch64/lanes.mach`](../../../../../src/target/reg
 | `N_EXT_HIGH_U` | `[2]Node` | `[2]Node{...}` |  |
 | `N_EXT_LOW_S` | `[2]Node` | `[2]Node{...}` |  |
 | `N_EXT_HIGH_S` | `[2]Node` | `[2]Node{...}` |  |
+| `N_FPROMOTE_HALF` | `[2]Node` | `[2]Node{...}` |  |
 | `N_EXT_SUM_U` | `[1]Node` | `[1]Node{...}` |  |
 | `N_EXT_SUM_S` | `[1]Node` | `[1]Node{...}` |  |
 | `N_MUL_EXT_U` | `[1]Node` | `[1]Node{...}` |  |
@@ -216,6 +220,8 @@ Source: [`src/target/register/aarch64/lanes.mach`](../../../../../src/target/reg
 | `E_HIGH_S_W32_8` | `[2]Emit` | `[2]Emit{...}` |  |
 | `E_HIGH_S_W32_4` | `[2]Emit` | `[2]Emit{...}` |  |
 | `E_HIGH_S_W32_2` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_LOW_FPROMOTE` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_HIGH_FPROMOTE` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_SUM_S_W32_16` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_SUM_S_W32` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_EXT_U_W16` | `[1]Emit` | `[1]Emit{...}` |  |
@@ -818,6 +824,45 @@ the lane of the second operand dup broadcasts
 | :--- | :--- |
 | `mt` | the match the immediate is computed from |
 | **returns** | the lane, none when the shuffle is no broadcast of one lane of operand 1 |
+
+### low_a
+
+```mach
+pub fun low_a(mt: *Match) bool
+```
+
+a run of the first operand's lanes from its lane 0, which stands at the bottom of the register as it is
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the guard reads |
+| **returns** | whether the result is the first lanes of operand 0 in order |
+
+### low_at_1
+
+```mach
+pub fun low_at_1(mt: *Match) bool
+```
+
+the second node takes the low half of a vector of 16 bytes
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the guard reads |
+| **returns** | whether node 1 is the lower 8 bytes of its operand 0 in order |
+
+### high_at_1
+
+```mach
+pub fun high_at_1(mt: *Match) bool
+```
+
+the second node takes the high half of a vector of 16 bytes
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the guard reads |
+| **returns** | whether node 1 is the upper 8 bytes of its operand 0 in order |
 
 ### ext_a_8
 

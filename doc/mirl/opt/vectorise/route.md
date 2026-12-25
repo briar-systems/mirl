@@ -15,7 +15,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`integer_type`](#integer_type) | the integer type of a width |
 | [`served_step`](#served_step) | whether the function's code computes a step of the vector loop packed, as the vector legalisation takes it at `c` lanes: over the runs of its widest lane type, each run a whole piece of its result, or for a narrowing a part of one the runs are joined into (`joined`), each operand's run cut from the piece holding it by a packed shuffle where that piece is wider, and a unit computing the operation over the run by a row that is not expanded, but for a saturating conversion, whose scalar form is as many instructions a lane wherever its row is expanded |
 | [`compare_served`](#compare_served) | whether the function's code computes a comparison of `c` lanes of `compared` and the sign extension of its mask to `wide`, integer lanes as wide, packed: as one operation where a unit widens its masks (`fused_any`), and otherwise the comparison giving a vector of conditions and its extension, each a step `served_step` answers |
-| [`conversion`](#conversion) | whether an operation converts each lane exactly: a zero or sign extension, or an integer's conversion to a float |
+| [`conversion`](#conversion) | whether an operation widens each lane or converts it from an integer: a zero or sign extension, an integer's conversion to a float, or a float's to a wider one |
 | [`narrowing`](#narrowing) | whether an operation converts each lane to one that need not hold its value: a truncation of an integer, the rounding of a float to a narrower one, or a float's saturating conversion to an integer |
 | [`comparison`](#comparison) | whether an operation compares two values lane by lane, giving a condition of each lane |
 | [`signed_of`](#signed_of) | the signed comparison an unsigned one is of its operands with their sign bits flipped, none for any other, since flipping the sign bit maps the unsigned order onto the signed one |
@@ -92,7 +92,8 @@ the comparison giving a vector of conditions and its extension, each a step `ser
 pub fun conversion(op: Opcode) bool
 ```
 
-whether an operation converts each lane exactly: a zero or sign extension, or an integer's conversion to a float
+whether an operation widens each lane or converts it from an integer: a zero or sign extension, an integer's
+conversion to a float, or a float's to a wider one
 
 ### narrowing
 

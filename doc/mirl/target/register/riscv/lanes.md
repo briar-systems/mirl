@@ -87,6 +87,9 @@ Uses types from [`mirl.machine.vstate`](../../../machine/vstate.md).
 | [`built_count`](#built_count) | the state a vector constant a materialisation rule builds is made under: its lanes' width, from e8 to e64, and their count, none for a lane of any other width |
 | [`slide_down`](#slide_down) | the lanes a slide moves its first operand down by, the offset of its vslidedown |
 | [`slide_up`](#slide_up) | the lanes left of a slide's first operand once moved, the offset of the vslideup that puts the second above them |
+| [`low_run`](#low_run) | a shuffle taking the first lanes of its first operand in order, which stand at the bottom of the register as they are |
+| [`low_run_at_1`](#low_run_at_1) | the second node is a shuffle taking the first lanes of its first operand in order (`low_run`) |
+| [`high_run`](#high_run) | a shuffle taking lanes of its first operand in order from one vslidedown.vi moves to the bottom, whose offset holds five bits |
 | [`gathers_w8`](#gathers_w8) | a shuffle of byte lanes |
 | [`gathers_w8_single`](#gathers_w8_single) | a shuffle of byte lanes taking every lane from its first operand |
 | [`gathers_w16`](#gathers_w16) | a shuffle of 16 bit lanes |
@@ -123,6 +126,8 @@ Uses types from [`mirl.machine.vstate`](../../../machine/vstate.md).
 | `N_FNEG` | `[1]Node` | `[1]Node{...}` |  |
 | `N_FSQRT` | `[1]Node` | `[1]Node{...}` |  |
 | `N_FDEMOTE` | `[1]Node` | `[1]Node{...}` |  |
+| `N_FPROMOTE` | `[1]Node` | `[1]Node{...}` |  |
+| `N_FPROMOTE_LOW` | `[2]Node` | `[2]Node{...}` |  |
 | `N_FTOI_U` | `[1]Node` | `[1]Node{...}` |  |
 | `N_FTOI_S` | `[1]Node` | `[1]Node{...}` |  |
 | `N_ITOF_U` | `[1]Node` | `[1]Node{...}` |  |
@@ -279,6 +284,7 @@ Uses types from [`mirl.machine.vstate`](../../../machine/vstate.md).
 | `T_O0LFS_X0LW32` | `[2]Test` | `[2]Test{...}` |  |
 | `T_O0LW64_X0LFD` | `[2]Test` | `[2]Test{...}` |  |
 | `T_O0LFD_X0LFS` | `[2]Test` | `[2]Test{...}` |  |
+| `T_O0LFS_X0LFD` | `[2]Test` | `[2]Test{...}` |  |
 | `T_O0LFD_X0LW64` | `[2]Test` | `[2]Test{...}` |  |
 | `E_ITOF_S_W32_FS` | `[1]Emit` | `[1]Emit{...}` | the conversions between integer and float lanes of one width |
 | `E_ITOF_U_W32_FS` | `[1]Emit` | `[1]Emit{...}` |  |
@@ -287,6 +293,8 @@ Uses types from [`mirl.machine.vstate`](../../../machine/vstate.md).
 | `E_ITOF_S_W64_FD` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_ITOF_U_W64_FD` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FDEMOTE_FD_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FPROMOTE_FS_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FPROMOTE_FS_FD_LOW` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FTOI_S_FD_W64` | `[10]Emit` | `[10]Emit{...}` |  |
 | `E_FTOI_U_FD_W64` | `[10]Emit` | `[10]Emit{...}` |  |
 | `E_FNEG_FS` | `[1]Emit` | `[1]Emit{...}` |  |
@@ -657,6 +665,7 @@ Uses types from [`mirl.machine.vstate`](../../../machine/vstate.md).
 | `E_VFMAX_FD` | `[15]Emit` | `[15]Emit{...}` |  |
 | `N_SLIDE` | `[1]Node` | `[1]Node{...}` | the patterns, tests and emits of a slide |
 | `N_VSHUFFLE` | `[1]Node` | `[1]Node{...}` |  |
+| `E_RUN` | `[1]Emit` | `[1]Emit{...}` | what a run of one operand's lanes emits |
 | `E_SHUFFLE_W8` | `[12]Emit` | `[12]Emit{...}` | what a shuffle emits, its lane numbers read from a datum |
 | `E_SHUFFLE_SINGLE_W8` | `[4]Emit` | `[4]Emit{...}` |  |
 | `E_SHUFFLE_W16` | `[12]Emit` | `[12]Emit{...}` |  |
@@ -821,6 +830,31 @@ pub fun slide_up(mt: *Match) opt[i64]
 ```
 
 the lanes left of a slide's first operand once moved, the offset of the vslideup that puts the second above them
+
+### low_run
+
+```mach
+pub fun low_run(mt: *Match) bool
+```
+
+a shuffle taking the first lanes of its first operand in order, which stand at the bottom of the register as they are
+
+### low_run_at_1
+
+```mach
+pub fun low_run_at_1(mt: *Match) bool
+```
+
+the second node is a shuffle taking the first lanes of its first operand in order (`low_run`)
+
+### high_run
+
+```mach
+pub fun high_run(mt: *Match) bool
+```
+
+a shuffle taking lanes of its first operand in order from one vslidedown.vi moves to the bottom, whose offset holds
+five bits
 
 ### gathers_w8
 
