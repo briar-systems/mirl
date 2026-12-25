@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.8] - 2026-12-25
+
+### Changed
+
+- A cast of binary32 lanes to binary64 is one instruction for each vector it gives, `cvtps2pd` on x86-64, `fcvtl` on AArch64 and `vfwcvt.f.f.v` on RISC-V, where it was one scalar conversion a lane. The vectoriser takes a loop that widens `f32` to `f64` (#1472).
+- Taking the low half of a vector emits no shuffle or extract on AVX2, AVX-512, AArch64 and RISC-V, and RISC-V takes any other run of a vector's lanes by one `vslidedown.vi` where the run starts below lane 32 (#1472).
+
 ## [0.35.7] - 2026-12-25
 
 ### Changed
