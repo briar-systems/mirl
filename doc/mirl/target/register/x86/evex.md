@@ -185,6 +185,7 @@ Source: [`src/target/register/x86/evex.mach`](../../../../../src/target/register
 | `E_MUL_SUM_U_DQ` | `[5]Emit` | `[5]Emit{...}` |  |
 | `E_MUL_SUM_S_DQ` | `[5]Emit` | `[5]Emit{...}` |  |
 | `E_ITOF_S_W32_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FPROMOTE_FS_FD` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_ITOF_U_W32_FS` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FTOI_S_FS_W32` | `[7]Emit` | `[7]Emit{...}` |  |
 | `E_FTOI_U_FS_W32` | `[3]Emit` | `[3]Emit{...}` |  |
