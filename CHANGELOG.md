@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.7] - 2026-12-25
+
+### Changed
+
+- mirl requires std `^11.10.0`, mink `^0.11.4` and masc `^0.10.5`.
+
 ## [0.35.6] - 2026-12-24
 
 ### Changed
