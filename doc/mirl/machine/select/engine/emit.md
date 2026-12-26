@@ -25,7 +25,7 @@ Uses types from [`mirl.ir.id`](../../../ir/id.md), [`mirl.machine.function`](../
 | [`imply`](#imply) | state the implicit locations gathered in `st.implied` on an instruction |
 | [`note`](#note) | gather an implicit location of the instruction being made in `st.implied` |
 | [`copy`](#copy) | append a copy of virtual register `source` into `dest` to block `b`, secret where the source is |
-| [`slot_address`](#slot_address) | the alloca whose result `v` is, where the slot's address is formed again at each use: an alloca's result no variable is bound to |
+| [`slot_address`](#slot_address) | the alloca whose result `v` is, whose slot's address is formed again at each use |
 | [`lay_table`](#lay_table) | a jump table at the end of block `b`: the machine blocks of the current root's edges after the first, in order |
 | [`slot_for`](#slot_for) | the frame slot an alloca asks for: its type's size, in the space the target states for its frame slots, at its alignment, addressed since the alloca's result is its address, and public where the alloca states its local's type holds no secret |
 | [`lookup`](#lookup) | the module's function the target's general dynamic thread-local access calls |
@@ -161,8 +161,7 @@ append a copy of virtual register `source` into `dest` to block `b`, secret wher
 pub fun slot_address(st: *State, v: mirl.ir.id.Value) opt[mirl.ir.id.Instruction]
 ```
 
-the alloca whose result `v` is, where the slot's address is formed again at each use: an
-alloca's result no variable is bound to. no register then holds the address between two
+the alloca whose result `v` is, whose slot's address is formed again at each use. no register then holds the address between two
 uses, which across a call would be a register the function saves and restores
 
 ### lay_table

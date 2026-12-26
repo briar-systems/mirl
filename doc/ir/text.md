@@ -446,7 +446,8 @@ functions
   a binding is a value binding record: from its point on, the variable is
   the operand, read through each step, innermost first. a step is a salvage
   step row's name, then the type it gives for a row that takes one, or its
-  constant for a row that takes one: `bind v0 = ext.s[i64](add(x, 4));`.
+  constant for a row that takes one: `bind v0 = ext.s[i64](add(x, 4));`,
+  or `bind v0 = at[t0](p);` for a variable in the memory `p` addresses.
   the bracketed pair is the piece of the variable the record gives, the
   offset of its lowest bit and its size, the whole variable when left out.
   `unavailable` gives the variable no value from the point on. a record

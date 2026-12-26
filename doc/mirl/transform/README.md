@@ -5,6 +5,7 @@
 | Module | |
 | :--- | :--- |
 | [`aggregate`](aggregate.md) | size limits for aggregate decomposition |
+| [`described`](described.md) | keeping a variable described when what held it goes |
 | [`emit`](emit.md) | emit replacement instructions with the original source and value metadata |
 | [`handover`](handover.md) | transfer of aggregate ownership through a slot |
 | [`helper`](helper.md) | cost queries for helper expansion |
