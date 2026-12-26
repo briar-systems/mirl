@@ -9,6 +9,19 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.10] - 2026-12-26
+
+### Changed
+
+- mirl requires mink `^0.11.5` and masc `^0.10.6`.
+
+### Fixed
+
+- A body has the same code with and without debug records, optimised or not (#1521). Passes read a record or a variable's storage as a use, so asking for debug information changed the instructions of an optimised build.
+- A record passed by value and only read keeps its variable in the debugger, which reads it in the caller's memory (#1521).
+- A variable in `rbx`, or on Windows in `xmm6` and up, stays in the debugger past the first call (#1521).
+- A variable whose location DWARF cannot state is left out, where the debugger showed a wrong value (#1521).
+
 ## [0.35.9] - 2026-12-26
 
 ### Fixed
