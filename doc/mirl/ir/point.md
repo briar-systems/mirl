@@ -59,6 +59,7 @@ Source: [`src/ir/point.mach`](../../../src/ir/point.mach)
 | `EXT_U` | `Kind` | `2` | a zero extension to the type |
 | `EXT_S` | `Kind` | `3` | a sign extension to the type |
 | `TRUNC` | `Kind` | `4` | a truncation to the type, keeping the low bits |
+| `AT` | `Kind` | `5` | what the memory at the address holds, whenever it is asked |
 
 ## Types
 
@@ -95,6 +96,7 @@ pub tag Width: u8 {
     same;
     wider;
     narrower;
+    held;
 }
 ```
 
@@ -105,6 +107,7 @@ how a step's result type follows from what it reads
 | `same` |  | the type it reads |
 | `wider` |  | its argument, an integer type wider than the one it reads |
 | `narrower` |  | its argument, an integer type narrower than the one it reads |
+| `held` |  | its argument, the type of what the memory at the pointer it reads holds |
 
 ### Row
 
@@ -113,7 +116,7 @@ pub rec Row {
     name:   str;
     takes:  Takes;
     width:  Width;
-    opcode: Opcode;
+    opcode: opt[Opcode];
     swaps:  bool;
 }
 ```
@@ -130,7 +133,7 @@ rewrites the records reading it as a step over the operand.
 | `name` | `str` | its name in the text form |
 | `takes` | `Takes` | what its argument is |
 | `width` | `Width` | how its result type follows from what it reads |
-| `opcode` | `Opcode` | the operation whose result it gives from that operation's first operand: a constant step's argument is the operation's second operand, and a type step's argument its result type |
+| `opcode` | `opt[Opcode]` | the operation whose result it gives from that operation's first operand: a constant step's argument is the operation's second operand, and a type step's argument its result type. none for a step no removed result is recovered by |
 | `swaps` | `bool` | the operation's constant may stand first as well |
 
 ### Kind

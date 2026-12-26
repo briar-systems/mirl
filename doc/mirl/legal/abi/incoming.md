@@ -133,7 +133,7 @@ value is a copy between memories with no aggregate held across the body. a
 slot the value is stored to and only read from otherwise is that memory
 (`read_in_place`), with no copy, and a member the value is taken apart for
 by `extract` is a load of that member alone (`member_read`). the load at the
-entry goes once unused, unless a variable is bound to it. `held` is what the
+entry goes once unused, and a variable bound to it is described in the memory. `held` is what the
 declaration states of the parameter's bytes
 
 | Parameter | |

@@ -22,10 +22,11 @@ format with an info row.
 
 a location dwarf cannot state is left out of a variable's ranges, and a
 piece of one is nowhere: a frame slot whose offset scales or that steps
-read, a webassembly location with steps over it, a constant wider than a
-word, and a global or ssa location. the steps over a location stop at the
-first one dwarf cannot state, an add or subtract of something that is not a
-one-word constant, and a step that names no width is passed over.
+which give a value read, a webassembly location with steps over it, a
+constant wider than a word, a global or ssa location, and one with a step
+dwarf cannot state, an add or subtract of something that is not a one-word
+constant or any step past the address of the variable. a step that names no
+width is passed over.
 
 Source: [`src/debug/records.mach`](../../../src/debug/records.mach)
 

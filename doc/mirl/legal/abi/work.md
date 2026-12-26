@@ -71,7 +71,6 @@ pub rec Work {
     unused:     Vector[Instruction];
     apart:      Vector[Value];
     carrier:    opt[Value];
-    storage:    opt[Instruction];
     graph:      opt[Graph];
 }
 ```
@@ -97,7 +96,6 @@ one function's lowering
 | `unused` | `Vector[Instruction]` | aggregate loads the pass read pieces from, which go once unused |
 | `apart` | `Vector[Value]` | the slots whose address no use lets out, noted before a call is rewritten (`slots_apart`) |
 | `carrier` | `opt[Value]` | the parameter the caller's result address arrives in, when a result travels by reference |
-| `storage` | `opt[Instruction]` | the instruction that addresses the result's memory through the carrier, made once a variable is bound to that memory |
 | `graph` | `opt[Graph]` | the graph of the function's blocks, none until one is asked for |
 
 ## Functions

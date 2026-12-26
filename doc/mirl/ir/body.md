@@ -82,6 +82,7 @@ Uses types from [`mirl.ir.opcode.row`](opcode/row.md).
 | [`retype`](#retype) | give a value a new type, as a legalisation does that holds every value of a type the target lacks in one it has, with the records that read it |
 | [`append`](#append) | place a detached instruction at the end of a block, after the records there |
 | [`insert`](#insert) | place a detached instruction just before a placed one, after the records standing before it, which stand before the new one from then on |
+| [`forget`](#forget) | leave bits of a variable unavailable where a block begins, but those a record already there gives, as a pass does that lets an edge into the block pass by records the other ways into it run |
 | [`hand`](#hand) | move the records standing before one placed instruction to stand before a later one of its block, ahead of the records already there, as a pass that builds a value at the head of a block makes its variables read it from where it is built |
 | [`store_binding`](#store_binding) | turn a value binding record into the storage form: its variable is bound to the storage an instruction's result addresses, which describes it at every point, and the record stands nowhere from then on, so no point reads it as unavailable |
 | [`relocate`](#relocate) | move a placed instruction to just before another placed one, which must stand where the first one's operands already do: the edit checks no dominance, and the verifier refuses a body where it does not hold |
@@ -658,6 +659,24 @@ pub fun insert(m: *Module, f: Function, before: Instruction, i: Instruction) err
 
 place a detached instruction just before a placed one, after the records
 standing before it, which stand before the new one from then on
+
+### forget
+
+```mach
+pub fun forget(m: *Module, f: Function, k: Block, binding: Binding, piece: Bits) err[Error]
+```
+
+leave bits of a variable unavailable where a block begins, but those a record already there gives, as a pass does
+that lets an edge into the block pass by records the other ways into it run
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `f` | the function |
+| `k` | the block |
+| `binding` | the variable, an entry of the module's debug table |
+| `piece` | its bits, point.WHOLE for all of them |
+| **returns** | ok, or why it was refused |
 
 ### hand
 

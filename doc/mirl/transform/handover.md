@@ -6,8 +6,6 @@ transfer of aggregate ownership through a slot
 
 Source: [`src/transform/handover.mach`](../../../src/transform/handover.mach)
 
-Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
-
 | Functions | |
 | :--- | :--- |
 | [`touches`](#touches) | whether an instruction reads or writes memory, as its opcode row states, an opcode with no row taken to do both |
@@ -18,10 +16,10 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | [`dies_past`](#dies_past) | whether nothing reads the memory of the slot whose alloca is `root` past instruction `at` while it holds what it held there: on every path on from `at`, the loop back to it too, a marker of the slot's storage or a return comes before any instruction that may read the slot (`meeting`) |
 | [`loaded`](#loaded) | the load a value is the result of, placed and neither volatile nor kept, none for another value |
 | [`home`](#home) | the stack slot every return of a body hands back whole as its operand `at`: each return's operand is a load of the slot's address in the return's block, with nothing touching memory between the two, of the type the slot holds |
-| [`stored`](#stored) | the store a call's result `at` is stored whole by: its one use, unbound, a store of it whole, neither volatile nor kept, with nothing touching memory between the call and the store, at an address that stands before the call |
+| [`stored`](#stored) | the store a call's result `at` is stored whole by: its one use, a store of it whole, neither volatile nor kept, with nothing touching memory between the call and the store, at an address that stands before the call |
 | [`destination`](#destination) | the store a call's result `at` is handed to: the store it is stored whole by (`stored`), stating an alignment of at least `align`, into memory the callee cannot name by any other route (`unreached`) |
 | [`stored_whole`](#stored_whole) | the stack slot use `u` of value `v` stores it whole into: a store of `v` alone, neither volatile nor kept, at the address of a slot that is not kept and holds `v`'s type |
-| [`lent`](#lent) | the stack slot a parameter is lent in: the slot use `u` stores parameter `v` whole into (`stored_whole`), which nothing else writes (`overlap.read_only`), aligned no higher than `align`, the alignment of the memory read in its place, and bound to no variable, since the debug information states no location in that memory |
+| [`lent`](#lent) | the stack slot a parameter is lent in: the slot use `u` stores parameter `v` whole into (`stored_whole`), which nothing else writes (`overlap.read_only`), aligned no higher than `align`, the alignment of the memory read in its place |
 | [`own_before`](#own_before) | whether every instruction ahead of `u` in its block writes no memory but the body's own stack slots (`own_write`), so memory of a caller holds at `u` the bytes it held where the block was entered |
 | [`unwritten`](#unwritten) | whether the memory at `source` of caller body `fb` holds the same bytes for as long as a copy of callee body `gb` runs: it is memory the callee cannot name by any route (`unreached`), or the callee writes no memory but its own stack slots (`own_write`) |
 
@@ -131,7 +129,7 @@ return or no such slot
 pub fun stored(b: *Body, c: Instruction, at: usize) opt[Instruction]
 ```
 
-the store a call's result `at` is stored whole by: its one use, unbound, a store of it whole, neither volatile nor
+the store a call's result `at` is stored whole by: its one use, a store of it whole, neither volatile nor
 kept, with nothing touching memory between the call and the store, at an address that stands before the call. none
 for any other use
 
@@ -173,17 +171,15 @@ address of a slot that is not kept and holds `v`'s type. none for any other use
 ### lent
 
 ```mach
-pub fun lent(m: *Module, b: *Body, u: Instruction, v: Value, align: u64) res[opt[Instruction], mirl.pass.refusal.Error]
+pub fun lent(b: *Body, u: Instruction, v: Value, align: u64) opt[Instruction]
 ```
 
 the stack slot a parameter is lent in: the slot use `u` stores parameter `v` whole into (`stored_whole`), which
 nothing else writes (`overlap.read_only`), aligned no higher than `align`, the alignment of the memory read in its
-place, and bound to no variable, since the debug information states no location in that memory. none keeps the
-slot and the store
+place. none keeps the slot and the store
 
 | Parameter | |
 | :--- | :--- |
-| `m` | the module |
 | `b` | the body |
 | `u` | the use of the parameter |
 | `v` | the parameter |

@@ -24,6 +24,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | [`dnit`](#dnit) | give back what the scopes hold, the entries of the debug table made for them staying in it |
 | [`scope`](#scope) | the scope the copy of code standing in a scope of the function stands in |
 | [`variable`](#variable) | the copy's own variable of a variable of the function, or why it was refused |
+| [`listed`](#listed) | the list of the copy's own variables of a list of the function's, or why it was refused |
 | [`restate`](#restate) | give a copied instruction the copy's own scope and variables, in place of the function's its record was copied with |
 | [`retie`](#retie) | give every value binding record of a copied block the copy's own variable, in place of the function's |
 
@@ -99,6 +100,14 @@ pub fun variable(x: *Scopes, b: Binding) res[Binding, mirl.pass.refusal.Error]
 ```
 
 the copy's own variable of a variable of the function, or why it was refused
+
+### listed
+
+```mach
+pub fun listed(x: *Scopes, list: Bindings) res[Bindings, mirl.pass.refusal.Error]
+```
+
+the list of the copy's own variables of a list of the function's, or why it was refused
 
 ### restate
 
