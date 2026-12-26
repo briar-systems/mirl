@@ -15,7 +15,7 @@ such instruction that reads registers holding values built so (`formed.built`), 
 the registers standing for them as the walk reaches it, so two that read one value build one.
 
 a value built inside a loop is then moved to the end of the block that immediately dominates the header of the
-outermost loop holding it, ahead of what closes that block, where every register it reads is written by then, so it
+outermost loop holding it, ahead of what leaves that block, where every register it reads is written by then, so it
 is built once before the loop and not on every trip. it reads only constants, so it may run where the loop is not
 entered.
 
