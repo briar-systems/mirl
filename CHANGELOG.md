@@ -9,6 +9,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.9] - 2026-12-26
+
+### Fixed
+
+- Wrong code: on RISC-V a constant moved out of a loop could land between the `auipc` and the `jalr` of a call ahead of the loop, and the call went to a wrong address (#1516).
+- Wrong code: a loop entered by the default edge of a switch that became a jump table could read a constant's register before it was set (#1516).
+- A constant-time function on AArch64 that returns a large record with public bytes after its secret ones is no longer refused for leaving a secret in the public ones (#1517).
+
 ## [0.35.8] - 2026-12-25
 
 ### Changed
