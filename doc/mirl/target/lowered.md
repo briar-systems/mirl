@@ -13,7 +13,8 @@ ahead of the legalisation asks here (`packed`, `mask_lanes`), so what it packs t
 an operation on lanes of such a format is packed where
 
 - a sign operation, integer code on the encodings, is packed on integer lanes of the format's width
-- a splat, build, shuffle, extract, insert or select, which moves encodings, is packed on those lanes too
+- a splat, build, shuffle, extract, insert or select, which moves encodings, is packed where the vectors it moves are
+  held whole and it is packed on those lanes too, as the form it is
 - an arithmetic operation widens its operands, computes and narrows its result, each packed. so a fused multiply-add
   of binary16, which computes in binary64, is packed only where one instruction narrows binary64 lanes to binary16
 - a comparison or a conversion to an integer or to another format widens its operand and computes, each packed. a
