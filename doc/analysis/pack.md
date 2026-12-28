@@ -64,7 +64,7 @@ vector load would read and not all of them makes it wait for memory, while the l
 store's value. The other way round, a lane read out of what a vector store wrote, forwards. The lanes are then a gather
 of their loads, which the cost weighs as any other, so a computed group may still pay and a move, which is nothing but
 its loads, is left. The walk goes back from the run's first load over the blocks control comes from, the `WINDOW` stores
-nearest and as many blocks:
+nearest, `REACH` instructions and `WINDOW` blocks at most:
 - of the loop whose trips move the load's address it reads the trip the load is in and then leaves by the loop's entry,
   since an earlier trip reads other bytes. a loop that holds the load and does not move it is not left, since only the
   first of its trips could wait.
@@ -75,10 +75,13 @@ nearest and as many blocks:
   of them come to no more than `WINDOW`. an array of unknown or of many elements has left for memory by then.
 The stores of a group that will be taken write as one, and whether one is taken may rest on another, as two bodies of a
 loop's trip each write what the other's next trip loads. so the groups that store are judged before any is made
-(`pack.judge`): each is taken first as though no load waited, then judged by what the stores would write were all of them
-made, again until none is dropped. the first judging cuts each run anew, so one lane that would wait leaves the lanes
-past it a group of their own, and a later one takes only the groups the one before it took, or parts of them, so it
-ends.
+(`pack.judge`), and the plan (`mirl.opt.pack.plan`) holds what each store will write once they are: each is taken first as
+though no load waited, then each run is cut anew by what the plan has the stores write, so one lane that would wait
+leaves the lanes past it a group of their own. a store that comes to write less, since its group was dropped or cut
+smaller, has the groups whose loads read it judged again and no others, and one judged again is only cut into parts of
+itself, so a store changes no more often than its group can be halved. what is left is a set no load of which waits, and a
+group whose stores stay narrow drops those that load them in turn. the groups are then made as they were judged, with
+no walk of their own.
 
 The pass runs after the vectoriser, which takes the loops it can take whole, and ahead of unrolling, which then copies
 the packed body, and of contraction, which fuses only what a unit packs. It runs again over the functions unrolling changed
@@ -113,7 +116,10 @@ the lanes into one value is a kind a member may add, under the reassociation rul
 (`mirl.transform.reduction`).
 
 Cost: per block a compare of each candidate store with those within `WINDOW` of it, again at each judging of a block that
-holds a group, and per group a tree of at most `NODES` nodes and a walk of the instructions between the group's first
-access and its last root. the instructions of a block that holds two candidates are numbered once, which tells a group's
-first and last members. a load run's walk reads at most `WINDOW` stores and as many blocks, and a loop with a long
-operation is read once for the length of its trip.
+holds a group and at the making, and per group a tree of at most `NODES` nodes and a walk of the instructions between
+the group's first access and its last root. the count tried first is the widest the function's code holds (`widest`). a
+long operation is tried at `APART` spacings of that many lanes, the first root and the last within `REACH` instructions.
+the instructions of a block that holds two candidates are numbered once at each of these, which tells a group's first
+and last members, and a group that moves others past its last root numbers those between its roots anew. a load run's
+walk reads at most `WINDOW` stores, `REACH` instructions and `WINDOW` blocks, a group is judged again at most once for
+each change of a store its loads read, and a loop with a long operation is read once for the length of its trip.

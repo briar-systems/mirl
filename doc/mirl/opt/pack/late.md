@@ -11,7 +11,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | Functions | |
 | :--- | :--- |
 | [`mark`](#mark) | mark what goes past the last root of a group whose lanes are read: each instruction between the first root and the last that reads a root's value or a marked one's, and each that must stay behind a marked one, since the two touch one byte or neither may be passed over by the other (`quiet`) |
-| [`pass`](#pass) | move the marked instructions just past the last root, in their order |
+| [`pass`](#pass) | move the marked instructions just past the last root, in their order, the ranks from the first root on given anew to the instructions that held them |
 
 ---
 
@@ -38,14 +38,16 @@ byte or neither may be passed over by the other (`quiet`)
 ### pass
 
 ```mach
-pub fun pass(w: *Work, last: Instruction, late: *std.collections.vector.Vector[Instruction]) err[mirl.pass.refusal.Error]
+pub fun pass(w: *Work, first: Instruction, last: Instruction, late: *std.collections.vector.Vector[Instruction]) err[mirl.pass.refusal.Error]
 ```
 
-move the marked instructions just past the last root, in their order
+move the marked instructions just past the last root, in their order, the ranks from the first root on given anew to
+the instructions that held them
 
 | Parameter | |
 | :--- | :--- |
 | `w` | the visit |
+| `first` | the root that stands first in the block |
 | `last` | the root that stands last |
 | `late` | what `mark` gave |
 | **returns** | ok, or why an edit was refused |

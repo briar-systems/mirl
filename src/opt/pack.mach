@@ -7,6 +7,7 @@ use mirl.ir.function.Body;
 use mirl.ir.function.FunctionData;
 use mirl.ir.id.Block;
 use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.InstructionData;
 use mirl.ir.metadata;
@@ -16,19 +17,23 @@ use type_table: mirl.ir.type.table;
 use mirl.ir.type.table.Type;
 use mirl.opt.pack.cost.LONG;
 use mirl.opt.pack.cost.served;
+use mirl.opt.pack.cost.widest;
 use mirl.opt.pack.late.mark;
 use mirl.opt.pack.late.pass;
 use mirl.opt.pack.make.make;
 use mirl.opt.pack.make.vector_align;
 use mirl.opt.pack.model.Node;
+use mirl.opt.pack.model.REACH;
 use mirl.opt.pack.model.Seat;
-use mirl.opt.pack.model.Share;
 use mirl.opt.pack.model.Stage;
 use mirl.opt.pack.model.Work;
 use mirl.opt.pack.model.alloc;
 use mirl.opt.pack.order.last_of;
 use mirl.opt.pack.order.movable;
 use mirl.opt.pack.order.rank;
+use mirl.opt.pack.plan;
+use mirl.opt.pack.plan.Group;
+use mirl.opt.pack.plan.noted;
 use mirl.opt.pack.seat.APART;
 use mirl.opt.pack.seat.alike;
 use mirl.opt.pack.seat.beside;
@@ -52,6 +57,7 @@ use mirl.transform.emit;
 use mirl.transform.packs;
 use std.allocator;
 use std.allocator.arena;
+use std.collections.slice.Slice;
 use std.collections.vector;
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -84,7 +90,7 @@ fun physical(g: *Ground) bool {
 # roots: the roots
 # count: how many, a power of two of at least two
 # ret:   whether it was taken, its stores erased and its long operations read out of a vector where the visit makes its
-#        groups and noted (`Work.judged`) where it judges them, or why the pass was refused
+#        groups and noted in the plan where it judges them, or why the pass was refused
 fun group(w: *Work, at: Block, roots: *Instruction, count: u32) res[bool, refusal.Error] {
     val no: res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
     val b:  *Body                    = w.site.b;
@@ -94,9 +100,10 @@ fun group(w: *Work, at: Block, roots: *Instruction, count: u32) res[bool, refusa
     w.mark  = w.mark + 1;
     vector.truncate[Node](?w.nodes, 0);
     vector.truncate[Instruction](?w.taken, 0);
+    vector.truncate[Instruction](?w.plan.met, 0);
 
     val stores: bool = d0.opcode == table.STORE;
-    if (stores && (sel w.stage.judge || sel w.stage.make) && !noted(w, roots, count)) { ret no; }
+    if (sel w.stage.make && !noted(?w.plan, roots, count::usize)) { ret no; }
 
     # the lanes: what the stores write or the long operations give
     val c:         usize                        = count::usize;
@@ -139,6 +146,7 @@ fun group(w: *Work, at: Block, roots: *Instruction, count: u32) res[bool, refusa
         if (w.ranks.data[roots[k]] > w.ranks.data[last])  { last = roots[k]; }
         k = k + 1;
     }
+    if (!stores && w.ranks.data[last] - w.ranks.data[first] >= REACH::u32) { ret no; }
     var loaded: Instruction = last;
     if (w.moves) { loaded = last_of(w, table.LOAD); }
 
@@ -172,16 +180,12 @@ fun group(w: *Work, at: Block, roots: *Instruction, count: u32) res[bool, refusa
         store_align = res_align.ok.some;
     }
 
-    if (!(sel w.stage.make)) {
-        k = 0;
-        for (k < c) {
-            w.judged.data[roots[k]] = Share{lane: k::u32, count: count};
-            k                       = k + 1;
-        }
-        w.groups = w.groups + 1;
+    if (sel w.stage.hope || sel w.stage.judge) {
+        val err_noted: err[allocator.Error] = plan.note(?w.plan, at, roots, c);
+        if (sel err_noted.err) { ret res[bool, refusal.Error].err{alloc(err_noted.err)}; }
         ret res[bool, refusal.Error].ok{true};
     }
-    val err_passed: err[refusal.Error] = pass(w, last, ?late);
+    val err_passed: err[refusal.Error] = pass(w, first, last, ?late);
     if (sel err_passed.err) { ret res[bool, refusal.Error].err{err_passed.err}; }
     val err_made: err[refusal.Error] = make(w, res_vec.ok, loaded, last, res_aligns.ok, store_align);
     if (sel err_made.err) { ret res[bool, refusal.Error].err{err_made.err}; }
@@ -190,8 +194,45 @@ fun group(w: *Work, at: Block, roots: *Instruction, count: u32) res[bool, refusa
     ret res[bool, refusal.Error].ok{true};
 }
 
-# take the groups of block `at` that store: from each candidate store no other within `WINDOW` lies one element below,
-# the run of stores at the elements past it, at the most lanes a group of it takes, again from where a group stopped
+# take the groups a run of stores at adjacent elements holds, at the most lanes a group of it takes, again from where a
+# group stopped
+# ---
+# w:   the visit, the block numbered
+# ar:  the arena of `w.a`
+# at:  the block
+# run: the stores, lane order, each one taken made NO_INSTRUCTION
+# ret: ok, or why the pass was refused
+fun cut(w: *Work, ar: *arena.Arena, at: Block, run: *vector.Vector[Instruction]) err[refusal.Error] {
+    val b:        *Body                     = w.site.b;
+    val stored:   Value                     = b.instructions.data[run.data[0]].operands.data[1];
+    val res_most: res[usize, refusal.Error] = widest(w, b.values.data[stored].type, run.len);
+    if (sel res_most.err) { ret err[refusal.Error].err{res_most.err}; }
+
+    var from: usize = 0;
+    for (from + 1 < run.len) {
+        var count: usize = res_most.ok;
+        for (count > run.len - from) { count = count / 2; }
+        var taken: bool = false;
+        for (!taken && count >= 2) {
+            arena.reset(ar);
+            val res_taken: res[bool, refusal.Error] = group(w, at, ?run.data[from], count::u32);
+            if (sel res_taken.err) { ret err[refusal.Error].err{res_taken.err}; }
+            taken = res_taken.ok;
+            if (!taken) { count = count / 2; }
+        }
+        if (!taken) { count = 1; }
+        var k: usize = 0;
+        for (taken && k < count) {
+            run.data[from + k] = NO_INSTRUCTION;
+            k                  = k + 1;
+        }
+        from = from + count;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# take the groups of block `at` that store, of the run of stores past each candidate store no other within `WINDOW` lies
+# one element below
 fun stored(w: *Work, ar: *arena.Arena, at: Block) err[refusal.Error] {
     var seats: vector.Vector[Seat] = vector.init[Seat](w.site.m.a);
     fin { vector.dnit[Seat](?seats); }
@@ -201,57 +242,43 @@ fun stored(w: *Work, ar: *arena.Arena, at: Block) err[refusal.Error] {
     val err_ranked: err[refusal.Error] = rank(w, at);
     if (sel err_ranked.err) { ret err_ranked; }
 
-    var run: vector.Vector[usize] = vector.init[usize](w.site.m.a);
-    fin { vector.dnit[usize](?run); }
-    var s: usize = 0;
-    for (s < seats.len) {
-        val head: usize = s;
-        s = s + 1;
-        if (seats.data[head].taken) { cnt; }
+    # the candidates of a run, and their stores
+    var run:  vector.Vector[usize]       = vector.init[usize](w.site.m.a);
+    var held: vector.Vector[Instruction] = vector.init[Instruction](w.site.m.a);
+    fin {
+        vector.dnit[usize](?run);
+        vector.dnit[Instruction](?held);
+    }
+    var head: usize = 0;
+    for (head < seats.len) {
         # a run starts where no store lies one element below it
         val opt_below: opt[usize] = beside(?seats, head, -1);
-        if (sel opt_below.some) { cnt; }
+        if (seats.data[head].taken || sel opt_below.some) {
+            head = head + 1;
+            cnt;
+        }
 
         vector.truncate[usize](?run, 0);
-        val res_first: res[usize, allocator.Error] = vector.push[usize](?run, head);
-        if (sel res_first.err) { ret err[refusal.Error].err{alloc(res_first.err)}; }
-        var more: bool = true;
-        for (more) {
+        vector.truncate[Instruction](?held, 0);
+        var next: usize = head;
+        for {
+            val res_pushed: res[usize, allocator.Error] = vector.push[usize](?run, next);
+            if (sel res_pushed.err) { ret err[refusal.Error].err{alloc(res_pushed.err)}; }
+            val res_held: res[usize, allocator.Error] = vector.push[Instruction](?held, seats.data[next].at);
+            if (sel res_held.err) { ret err[refusal.Error].err{alloc(res_held.err)}; }
             val opt_next: opt[usize] = beside(?seats, head, run.len::i64);
-            if (sel opt_next.none) { more = false; }
-            or {
-                val res_pushed: res[usize, allocator.Error] = vector.push[usize](?run, opt_next.some);
-                if (sel res_pushed.err) { ret err[refusal.Error].err{alloc(res_pushed.err)}; }
-            }
+            if (sel opt_next.none) { brk; }
+            next = opt_next.some;
         }
 
-        var from: usize = 0;
-        for (from + 1 < run.len) {
-            var count: usize = 1;
-            for (count * 2 <= run.len - from) { count = count * 2; }
-            var taken: bool = false;
-            for (!taken && count >= 2) {
-                arena.reset(ar);
-                val res_roots: res[*Instruction, allocator.Error] = allocator.zallocate[Instruction](w.a, count);
-                if (sel res_roots.err) { ret err[refusal.Error].err{alloc(res_roots.err)}; }
-                var k: usize = 0;
-                for (k < count) {
-                    res_roots.ok[k] = seats.data[run.data[from + k]].at;
-                    k               = k + 1;
-                }
-                val res_taken: res[bool, refusal.Error] = group(w, at, res_roots.ok, count::u32);
-                if (sel res_taken.err) { ret err[refusal.Error].err{res_taken.err}; }
-                taken = res_taken.ok;
-                if (!taken) { count = count / 2; }
-            }
-            if (!taken) { count = 1; }
-            var k: usize = 0;
-            for (taken && k < count) {
-                seats.data[run.data[from + k]].taken = true;
-                k                                    = k + 1;
-            }
-            from = from + count;
+        val err_cut: err[refusal.Error] = cut(w, ar, at, ?held);
+        if (sel err_cut.err) { ret err_cut; }
+        var k: usize = 0;
+        for (k < run.len) {
+            seats.data[run.data[k]].taken = held.data[k] == NO_INSTRUCTION;
+            k                             = k + 1;
         }
+        head = head + 1;
     }
     ret err[refusal.Error].ok{};
 }
@@ -266,16 +293,22 @@ fun computed(w: *Work, ar: *arena.Arena, at: Block) err[refusal.Error] {
     if (sel err_found.err) { ret err_found; }
     if (found.len < 2)     { ret err[refusal.Error].ok{}; }
 
+    val err_ranked: err[refusal.Error] = rank(w, at);
+    if (sel err_ranked.err) { ret err_ranked; }
+
     var end: usize = found.len;
     for (end >= 2) {
         end = end - 1;
+        val given:    Value                     = w.site.b.instructions.data[found.data[end]].results.data[0];
+        val res_most: res[usize, refusal.Error] = widest(w, w.site.b.values.data[given].type, found.len);
+        if (sel res_most.err) { ret err[refusal.Error].err{res_most.err}; }
         var taken: bool  = false;
         var apart: usize = 1;
         for (!taken && apart <= end && apart <= APART) {
-            var count: usize = alike(w, ?found, end, apart);
+            val run:   usize = alike(w, ?found, end, apart, res_most.ok);
+            var count: usize = res_most.ok;
+            for (count > run) { count = count / 2; }
             for (!taken && count >= 2) {
-                val err_ranked: err[refusal.Error] = rank(w, at);
-                if (sel err_ranked.err) { ret err_ranked; }
                 arena.reset(ar);
                 val res_roots: res[*Instruction, allocator.Error] = allocator.zallocate[Instruction](w.a, count);
                 if (sel res_roots.err) { ret err[refusal.Error].err{alloc(res_roots.err)}; }
@@ -295,71 +328,77 @@ fun computed(w: *Work, ar: *arena.Arena, at: Block) err[refusal.Error] {
     ret err[refusal.Error].ok{};
 }
 
-# whether the stores at `count` roots lie side by side in one group of those noted last
-fun noted(w: *Work, roots: *Instruction, count: u32) bool {
-    val head: Share = w.shares.data[roots[0]];
-    var k:    u32   = 0;
-    for (k < count) {
-        val s: Share = w.shares.data[roots[k]];
-        if (s.count != head.count || s.lane != head.lane + k || s.lane >= s.count) { ret false; }
-        k = k + 1;
-    }
-    ret true;
-}
-
 # judge the groups that store together, before any is made: a vector load waits for the narrower stores ahead of it,
 # which are none where a group takes them, whose own loads may wait for stores the first group takes. so every group is
-# first taken as though no load waited, and then judged by what the others would write, until none is dropped. the first
-# judging cuts each run anew, around a lane that would wait, and a later one takes no group but those the one before
-# noted and parts of them (`noted`), so it ends
+# first taken as though no load waited, then each run is cut anew by what the plan then has the stores write, around a
+# lane that would wait, and from then on a store that comes to write less has the groups that read it judged again,
+# each cut only into parts of itself. so a store changes no more often than its group can be halved, and it ends
 # ---
-# w:   the visit, which holds what the stores that stay write (`Work.shares`) once this is done
+# w:   the visit, whose plan holds the groups once this is done
 # ar:  the arena of `w.a`
 # at:  the blocks that hold a group are added to it
 # ret: ok, or why the pass was refused
 fun judge(w: *Work, ar: *arena.Arena, at: *vector.Vector[Block]) err[refusal.Error] {
-    val b:          *Body                       = w.site.b;
-    val res_shares: res[usize, allocator.Error] = vector.extend_zero[Share](?w.shares, b.instructions.len);
-    if (sel res_shares.err) { ret err[refusal.Error].err{alloc(res_shares.err)}; }
-    val res_judged: res[usize, allocator.Error] = vector.extend_zero[Share](?w.judged, b.instructions.len);
-    if (sel res_judged.err) { ret err[refusal.Error].err{alloc(res_judged.err)}; }
+    val b:         *Body                = w.site.b;
+    val err_sized: err[allocator.Error] = plan.size(?w.plan, b.instructions.len);
+    if (sel err_sized.err) { ret err[refusal.Error].err{alloc(err_sized.err)}; }
 
     w.stage = Stage.hope{};
     var k: usize = 0;
     for (k < b.blocks.len) {
-        val had: u32 = w.groups;
+        val had: usize = w.plan.groups.len;
         if (!b.blocks.data[k].erased) {
             val err_stored: err[refusal.Error] = stored(w, ar, k::Block);
             if (sel err_stored.err) { ret err_stored; }
         }
-        if (w.groups != had) {
+        if (w.plan.groups.len != had) {
             val res_pushed: res[usize, allocator.Error] = vector.push[Block](at, k::Block);
             if (sel res_pushed.err) { ret err[refusal.Error].err{alloc(res_pushed.err)}; }
         }
         k = k + 1;
     }
+    if (at.len == 0) { ret err[refusal.Error].ok{}; }
+    val err_hoped: err[refusal.Error] = settled(w);
+    if (sel err_hoped.err) { ret err_hoped; }
 
-    w.stage = Stage.cut{};
-    var more: bool = at.len != 0;
-    for (more) {
-        more = false;
-        k    = 0;
-        for (k < w.shares.len) {
-            val was: Share = w.shares.data[k];
-            val now: Share = w.judged.data[k];
-            if (was.lane != now.lane || was.count != now.count) { more = true; }
-            w.shares.data[k] = now;
-            w.judged.data[k] = Share{};
-            k                = k + 1;
-        }
+    w.stage = Stage.judge{};
+    k       = 0;
+    for (k < at.len) {
+        val err_stored: err[refusal.Error] = stored(w, ar, at.data[k]);
+        if (sel err_stored.err) { ret err_stored; }
+        k = k + 1;
+    }
+    val err_settled: err[refusal.Error] = settled(w);
+    if (sel err_settled.err) { ret err_settled; }
+
+    var run: vector.Vector[Instruction] = vector.init[Instruction](w.site.m.a);
+    fin { vector.dnit[Instruction](?run); }
+    for {
+        val opt_group: opt[Group] = plan.next(?w.plan);
+        if (sel opt_group.none) { ret err[refusal.Error].ok{}; }
+        val g: Group = opt_group.some;
+        vector.truncate[Instruction](?run, 0);
+        val res_run: res[usize, allocator.Error] = vector.extend[Instruction](?run, Slice[Instruction]{data: ?w.plan.members.data[g.from], size: g.count});
+        if (sel res_run.err) { ret err[refusal.Error].err{alloc(res_run.err)}; }
+        val err_cut: err[refusal.Error] = cut(w, ar, g.at, ?run);
+        if (sel err_cut.err) { ret err_cut; }
 
         k = 0;
-        for (more && k < at.len) {
-            val err_stored: err[refusal.Error] = stored(w, ar, at.data[k]);
-            if (sel err_stored.err) { ret err_stored; }
+        for (k < g.count) {
+            val err_store: err[allocator.Error] = plan.settle(?w.plan, w.plan.members.data[g.from + k]);
+            if (sel err_store.err) { ret err[refusal.Error].err{alloc(err_store.err)}; }
             k = k + 1;
         }
-        w.stage = Stage.judge{};
+    }
+}
+
+# settle every store of the function
+fun settled(w: *Work) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < w.plan.shares.len) {
+        val err_store: err[allocator.Error] = plan.settle(?w.plan, k::Instruction);
+        if (sel err_store.err) { ret err[refusal.Error].err{alloc(err_store.err)}; }
+        k = k + 1;
     }
     ret err[refusal.Error].ok{};
 }
@@ -392,8 +431,8 @@ fun take(u: *Unit, moves: bool) res[bool, refusal.Error] {
     if (!found) { ret res[bool, refusal.Error].ok{false}; }
     val res_memory_of: res[*Memory, refusal.Error] = analysis.memory_of(c.cache, u.f);
     if (sel res_memory_of.err) { ret res[bool, refusal.Error].err{res_memory_of.err}; }
-    # each group adds and erases instructions of its own block alone and changes no edge, and the walk asks only of
-    # stores and loads that stood before the pass, so the pass reads the memory as of its start
+    # each group adds and erases instructions of its own block alone and changes no edge, and where an access a group made
+    # reads or writes is read off the access itself, so the pass reads the memory as of its start
     val res_graph_of: res[*Graph, refusal.Error] = analysis.graph_of(c.cache, u.f);
     if (sel res_graph_of.err) { ret res[bool, refusal.Error].err{res_graph_of.err}; }
     val res_loops_of: res[*Loops, refusal.Error] = analysis.loops_of(c.cache, u.f);
@@ -409,15 +448,14 @@ fun take(u: *Unit, moves: bool) res[bool, refusal.Error] {
     var scratch: allocator.Allocator;
     arena.allocator(?scratch, ?ar);
 
-    var w: Work = Work{c: c, f: u.f, moves: moves, site: emit.init(c.m, u.f, b, c.m.a), mem: res_memory_of.ok, graph: res_graph_of.ok, loops: res_loops_of.ok, a: ?scratch, nodes: vector.init[Node](c.m.a), roots: nil, count: 0, lane: 0, taken: vector.init[Instruction](c.m.a), ranks: vector.init[u32](c.m.a), marks: vector.init[u32](c.m.a), mark: 0, stage: Stage.hope{}, shares: vector.init[Share](c.m.a), judged: vector.init[Share](c.m.a), groups: 0, changed: false};
+    var w: Work = Work{c: c, f: u.f, moves: moves, site: emit.init(c.m, u.f, b, c.m.a), mem: res_memory_of.ok, graph: res_graph_of.ok, loops: res_loops_of.ok, a: ?scratch, nodes: vector.init[Node](c.m.a), roots: nil, count: 0, lane: 0, taken: vector.init[Instruction](c.m.a), ranks: vector.init[u32](c.m.a), marks: vector.init[u32](c.m.a), mark: 0, stage: Stage.hope{}, plan: plan.make(c.m.a), changed: false};
     fin {
         emit.dnit(?w.site);
         vector.dnit[Node](?w.nodes);
         vector.dnit[Instruction](?w.taken);
         vector.dnit[u32](?w.ranks);
         vector.dnit[u32](?w.marks);
-        vector.dnit[Share](?w.shares);
-        vector.dnit[Share](?w.judged);
+        plan.dnit(?w.plan);
     }
 
     var at: vector.Vector[Block] = vector.init[Block](c.m.a);
@@ -432,7 +470,8 @@ fun take(u: *Unit, moves: bool) res[bool, refusal.Error] {
         if (sel err_stored.err) { ret res[bool, refusal.Error].err{err_stored.err}; }
         k = k + 1;
     }
-    k = 0;
+    w.stage = Stage.alone{};
+    k       = 0;
     for (!moves && k < b.blocks.len) {
         if (!b.blocks.data[k].erased) {
             val err_computed: err[refusal.Error] = computed(?w, ?ar, k::Block);

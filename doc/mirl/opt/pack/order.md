@@ -11,7 +11,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | Functions | |
 | :--- | :--- |
 | [`quiet`](#quiet) | whether instruction `i` neither traps nor leaves its block another way, so a store moved past it happens wherever it happened: an operation that may run anywhere, or a plain load, which faults on no address a program reads |
-| [`rank`](#rank) | number the instructions of block `at` in its order, which the groups taken of it keep among those left where none of them moved another instruction |
+| [`rank`](#rank) | number the instructions of block `at` in its order, which a group taken of it keeps among those left, the numbers of what it moves with it (`mirl.opt.pack.late.pass`) |
 | [`first_of`](#first_of) | the instruction of the group that stands first in its block of opcode `code`, NO_INSTRUCTION where it holds none |
 | [`last_of`](#last_of) | the instruction of the group that stands last in its block of opcode `code`, NO_INSTRUCTION where it holds none |
 | [`marked`](#marked) | whether an instruction goes past the group's last root (`mirl.opt.pack.late`) |
@@ -42,8 +42,8 @@ happened: an operation that may run anywhere, or a plain load, which faults on n
 pub fun rank(w: *Work, at: Block) err[mirl.pass.refusal.Error]
 ```
 
-number the instructions of block `at` in its order, which the groups taken of it keep among those left where none of
-them moved another instruction
+number the instructions of block `at` in its order, which a group taken of it keeps among those left, the numbers of
+what it moves with it (`mirl.opt.pack.late.pass`)
 
 | Parameter | |
 | :--- | :--- |
@@ -86,12 +86,6 @@ pub fun marked(w: *Work, i: Instruction) bool
 ```
 
 whether an instruction goes past the group's last root (`mirl.opt.pack.late`)
-
-| Parameter | |
-| :--- | :--- |
-| `w` | the visit |
-| `i` | the instruction |
-| **returns** | whether it does, false for one the visit made since `rank` |
 
 ### movable
 

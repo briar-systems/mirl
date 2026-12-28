@@ -25,7 +25,8 @@ pub fun stalls(w: *Work, head: Instruction, run: Place) res[bool, mirl.pass.refu
 whether a vector load of a run of loads would wait: a store on a way back from the run's first load, one of the
 `WINDOW` nearest, writes some of the bytes it reads and not all of them. a processor gives a load what a store still on
 its way to memory writes only where that one store holds every byte of it, so each lane loaded alone is given what was
-written to it, and the vector load waits for every one of the stores
+written to it, and the vector load waits for every one of the stores. where the group is judged, the stores met are
+noted as those it read
 
 | Parameter | |
 | :--- | :--- |

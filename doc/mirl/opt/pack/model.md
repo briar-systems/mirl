@@ -13,8 +13,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`Seat`](#seat) | `rec` | a store a group may take |
 | [`Form`](#form) | `tag` | how a node makes its lanes |
 | [`Node`](#node) | `rec` | one node of a tree |
-| [`Share`](#share) | `rec` | what a store writes as a lane of a group |
-| [`Stage`](#stage) | `tag` | how a visit takes the groups that store |
+| [`Stage`](#stage) | `tag` | how a visit takes a group |
 | [`Pace`](#pace) | `rec` | what is known of the length of a loop's trip |
 | [`Work`](#work) | `rec` | one visit |
 
@@ -33,6 +32,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `WINDOW` | `usize` | `64` | how far apart in a block's list of candidate stores two stores of one group may stand, and how many stores ahead of a load are taken to be on their way to memory still |
+| `REACH` | `usize` | `512` | how many instructions a processor is taken to hold at once, so a store further ahead of a load has gone to memory, and two long operations further apart are never both under way |
 | `NODES` | `usize` | `32` | the most nodes one tree holds |
 
 ## Types
@@ -103,41 +103,25 @@ one node of a tree
 | `made` | `Value` | the vector made of it, once `held` |
 | `held` | `bool` | it was made |
 
-### Share
-
-```mach
-pub rec Share {
-    lane:  u32;
-    count: u32;
-}
-```
-
-what a store writes as a lane of a group
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `lane` | `u32` | its lane |
-| `count` | `u32` | the group's lanes, zero for a store no group takes |
-
 ### Stage
 
 ```mach
 pub tag Stage: u8 {
     hope;
-    cut;
     judge;
     make;
+    alone;
 }
 ```
 
-how a visit takes the groups that store
+how a visit takes a group
 
 | Case | Payload | |
 | :--- | :--- | :--- |
-| `hope` |  | noted, as though no vector load waited for a store |
-| `cut` |  | noted, each run cut anew into groups whose loads wait for nothing the groups noted before would write |
-| `judge` |  | noted, those of the groups noted before, or parts of them, whose loads wait for nothing those would write |
-| `make` |  | made |
+| `hope` |  | one that stores is noted in the plan, as though no vector load waited for a store |
+| `judge` |  | one that stores is noted, no vector load of it waiting for what the plan has the stores write |
+| `make` |  | one that stores is made as it was noted |
+| `alone` |  | one is judged by the stores as they stand and made, those that store all made |
 
 ### Pace
 
@@ -177,9 +161,7 @@ pub rec Work {
     mark:    u32;
     paced:   opt[Pace];
     stage:   Stage;
-    shares:  std.collections.vector.Vector[Share];
-    judged:  std.collections.vector.Vector[Share];
-    groups:  u32;
+    plan:    Plan;
     changed: bool;
 }
 ```
@@ -201,14 +183,12 @@ one visit
 | `count` | `u32` | the group's lanes |
 | `lane` | `Type` | their type |
 | `taken` | `std.collections.vector.Vector[Instruction]` | the instructions the group stands for |
-| `ranks` | `std.collections.vector.Vector[u32]` | by instruction, its place in the order of the block being visited |
+| `ranks` | `std.collections.vector.Vector[u32]` | by instruction, its place in the order of its block, once `rank` numbered the block. what the visit makes has none |
 | `marks` | `std.collections.vector.Vector[u32]` | by instruction, `mark` for one that goes past the group's last root (`mirl.opt.pack.late`) |
 | `mark` | `u32` | the group's, no other group's |
 | `paced` | `opt[Pace]` | the loop asked of last, none before any is |
 | `stage` | `Stage` | how it takes groups |
-| `shares` | `std.collections.vector.Vector[Share]` | by instruction, what each store writes once the groups noted last are made |
-| `judged` | `std.collections.vector.Vector[Share]` | by instruction, what each store writes by the groups noted since |
-| `groups` | `u32` | how many groups were noted |
+| `plan` | `Plan` | the groups that store, until they are made |
 | `changed` | `bool` | a group was made |
 
 ## Functions
