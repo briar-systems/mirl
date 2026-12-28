@@ -84,7 +84,7 @@ how an instruction of a block is made
 | `marker` |  | a marker of where a slot's storage begins or ends, as the pseudo of its slot |
 | `timing` |  | a timing switch opcode, as the steps the set's switch states for it |
 | `copy` |  | a declassify that declassifies nothing in its function, as a copy |
-| `renamed` |  | a pointer read as the integer it is or an integer as the pointer, held in its operand's register, as no code |
+| `renamed` |  | a pointer read as the integer it is or an integer as the pointer, or an extension none of whose made bits is read, held in its operand's register, as no code |
 | `address` | `Inside` | an address a constant number of bytes past an alloca's, as the address of its slot at that displacement |
 | `assembly` |  | an inline assembly item, as the row masc read it as |
 

@@ -271,6 +271,8 @@ The traps are
 - a call whose callee traps,
 - `unreachable`, which traps every time it is executed, where the target declares that it does.
 
+What the program wrote before a trap is in memory when it is taken, so no pass moves a write past an instruction that may trap, or past a call that may never return, or removes a write before one for a write after it. The fault of an access is the exception: a pass may move or remove a plain write across another plain access, whatever address that one is of. A write into a stack slot whose address never escapes may go either way, since nothing reads it once the program has stopped.
+
 Nothing else traps. In particular integer addition, subtraction, multiplication and shifts wrap or saturate as stated below, and float arithmetic never traps.
 
 ### 6.2 Integers

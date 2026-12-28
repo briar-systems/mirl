@@ -19,6 +19,7 @@ Source: [`src/target/register/riscv/hook.mach`](../../../../../src/target/regist
 | [`bounded`](#bounded) | the shift's count is below its operand's width, which the bounding marks |
 | [`narrow0`](#narrow0) | the register holds an integer operand 0 of 1 to 64 bits at most as wide as itself |
 | [`narrow1`](#narrow1) | operand 0 of node 1 is an integer of 1 bit up to the register's width |
+| [`cleared`](#cleared) | the result and operand 0 of node 1 are integers the register holds, so the bits an extension keeps of a truncation are read from what is truncated |
 | [`narrow1_zero`](#narrow1_zero) | operand 0 of node 1 is an integer the register holds and operand 1 of node 1 the constant zero, which a branch reads as the zero register |
 | [`narrow_word0`](#narrow_word0) | operand 0 is an integer of 2 bits or more that the register holds, which excludes a condition |
 | [`narrow_word1`](#narrow_word1) | operand 0 of node 1 is an integer of 2 bits or more that the register holds |
@@ -126,6 +127,20 @@ pub fun narrow1(mt: *Match) bool
 ```
 
 operand 0 of node 1 is an integer of 1 bit up to the register's width
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the guard reads |
+| **returns** | whether the guard holds |
+
+### cleared
+
+```mach
+pub fun cleared(mt: *Match) bool
+```
+
+the result and operand 0 of node 1 are integers the register holds, so the bits an extension keeps of a truncation
+are read from what is truncated
 
 | Parameter | |
 | :--- | :--- |

@@ -17,7 +17,8 @@ vectors split to what the build holds, binary16 computed in binary32, helpers,
 the bounding of a conversion of a float to an integer the target's conversion
 does not saturate, the abi's pieces, the aggregates and vectors they place
 taken apart, the slots those leave loaded and stored leaf by leaf split and
-promoted, the reinterpretations through binary16 they make taken out, and the
+promoted, the stores left of a member and of the padding zeroed beside it
+joined, the reinterpretations through binary16 they make taken out, and the
 binary16 values passed by reference made encodings, the float stand ins,
 narrow arithmetic widened and wide integers split, in the other order from the
 register family's, as the conditions the splitting joins are held as an i32's

@@ -200,6 +200,7 @@ Source: [`src/pass/rows.mach`](../../../src/pass/rows.mach)
 | `RETYPE_ROW` | `Row` | `Row{...}` | the typing of a load as its one reader reinterprets it, which a family runs past its last rows that compare loads by their types |
 | `PRODUCT_ROW` | `Row` | `Row{...}` | the taking of both halves of a product from one multiply, which a family runs past its last common subexpression elimination, which makes the operands of the two halves one value |
 | `MOVES_ROW` | `Row` | `Row{...}` | the joining of the word moves the aggregate and abi legalisations made of a record into vector ones, which a family runs once its slots are out of memory where they can be, since a slot read by words is one promotion takes apart |
+| `REMERGE_ROW` | `Row` | `Row{...}` | the joining of a member and the padding the aggregate and abi legalisations zeroed beside it into one store, which a family runs where it runs the joining of their word moves |
 | `BASED_ROW` | `Row` | `Row{...}` | the forming of an address computed as an integer as steps from a base, which a family runs over the legal ir past its last common subexpression elimination, ahead of dead code removal, which takes out the sums it replaced |
 | `SINK_ROW` | `Row` | `Row{...}` | the forming of an address step again at each access of another block that reads it, which a family runs past its last common subexpression elimination, which would merge the copies back |
 
