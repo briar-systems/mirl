@@ -18,7 +18,9 @@ the calls, so every legalisation of types after it sees only the vectors a
 unit holds and computes and the scalars of the rest. the slots those four
 leave loaded and stored leaf by leaf, as the whole loads and stores of an
 aggregate became, are split and promoted after them, as the prefix promotes
-the front end's, so no leaf moves through a slot promotion can take out. a
+the front end's, so no leaf moves through a slot promotion can take out, and
+the stores left of a member and of the padding zeroed beside it are joined
+(`mirl.opt.merge`), as are the word moves (`mirl.opt.pack`). a
 float of a format the build holds no unit for is computed in a wider one it
 holds first, so the helpers and every legalisation after see only the formats
 the build holds and the integers of the encodings. what the target has no
@@ -60,7 +62,8 @@ whose count is below its width and rebuilds every other around a count that
 is, both ahead of the optimisations so those fold, share and take out what the
 two make. the neutral optimisations run again next over the legal ir, each the
 row of the neutral schedule named here, in its order: folding, algebraic
-simplification, the call effects, common subexpression elimination, the
+simplification, the bits no reader demands, the call effects,
+common subexpression elimination, the
 forming of an address computed as an integer as steps from a base
 (`mirl.opt.based`) and dead code removal, which takes out what they and the
 legalisations replaced, then the

@@ -50,7 +50,7 @@ the alignment an access at an offset from an aligned address may assume
 ### count
 
 ```mach
-pub fun count(size: u64, align: u64, word: u64) u64
+pub fun count(size: u64, align: u64, at: u64, word: u64) u64
 ```
 
 how many accesses a run of bytes takes in word moves
@@ -58,13 +58,14 @@ how many accesses a run of bytes takes in word moves
 | Parameter | |
 | :--- | :--- |
 | `size` | the bytes |
-| `align` | the alignment of its start |
+| `align` | the alignment of the address the run is an offset from |
+| `at` | the run's start past that address, so a run that starts at an odd byte is moved in whole words past it |
 | `word` | the widest access, in bytes |
 
 ### in_words
 
 ```mach
-pub fun in_words(caps: *Capabilities, size: u64, align: u64, word: u64) bool
+pub fun in_words(caps: *Capabilities, size: u64, align: u64, at: u64, word: u64) bool
 ```
 
 whether a copy or fill of a run is made in word moves rather than as one
@@ -74,7 +75,8 @@ bulk operation
 | :--- | :--- |
 | `caps` | the target's capabilities |
 | `size` | the bytes |
-| `align` | the alignment of its start |
+| `align` | the alignment of the address the run is an offset from |
+| `at` | the run's start past that address |
 | `word` | the widest access, in bytes |
 
 ### overlaps
