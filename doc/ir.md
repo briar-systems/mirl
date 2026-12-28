@@ -565,7 +565,7 @@ SPIR-V also holds `core`, its core instructions, each the instruction its row of
 
 Limits:
 
-- Legalisation does not rewrite a target op's operands or results, so one of a format or width the target computes through lowering, as a binary16 value without `Float16` or a bfloat16 one on SPIR-V, is refused after it where the op computes in floats. An op that only moves it takes the integer of its bits.
+- Legalisation does not rewrite a target op's operands or results, so one of a format or width the target computes through lowering, as a binary16 value without `Float16` or a bfloat16 one on SPIR-V, is refused where the op gives one or computes in floats. An op that only moves it takes the integer of its bits.
 
 
 ## 11. Where the rest is
