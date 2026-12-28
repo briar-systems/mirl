@@ -9,6 +9,31 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.13] - 2026-12-28
+
+### Added
+
+- The remark of a loop left scalar names what stops it, and the instruction with its source place, in the new field `by` of `remark.Shape` (#1533).
+- The pass `byte swaps`, which replaces a byte swap of 8-bit integers by its operand ahead of every family's legalisations (#1547).
+
+### Changed
+
+- mirl requires mink `^0.11.10` and masc `^0.10.9`.
+- The vectoriser takes any operation the opcode table states as lanewise where the loop as a whole pays, by the measured length of each operation. New are square roots, roundings, minimums and maximums, `fcopysign`, `fma` and shifts (#1533).
+- Shuffles in any order: the indices are read from read-only data, a shuffle no unit holds is split into shuffles of its halves, one vector named twice is one operand, and a build of lanes taken from one or two vectors is their shuffle. 16 words of a `ymm` register in a mixed order took 89 instructions on average on x86-64-v3 and take 13 (#1534).
+- x86-64 rounds and bounds float lanes in `ymm` and `zmm` registers, where it took them lane by lane (#1534).
+- RISC-V loads and stores a half in one instruction under Zfhmin or Zfbfmin (#1534).
+- A load of a global at an index the ranges bound moves out of its loop (#1533), and a load of bytes a zero fill wrote is a zero (#1533).
+- x86-64: a returned case and the overflow of an unsigned sum or difference are branched on in the carry flag at more places, without a copy to a register (#1561).
+- In a function that requires constant time, a register of a rule's expansion that holds only constants is public. A secret build of lanes from one or two vectors is a shuffle there too (#1555).
+
+### Fixed
+
+- A byte swap of 8-bit integers did not compile on AArch64 (#1547).
+- x86-64: minimums and maximums of 64-bit lanes, rotates and mask extensions did not compile for a target with AVX-512F and without VL or BW (#1533).
+- RISC-V: a shuffle of secret lanes was refused in a function that requires constant time, although its indices are constants (#1555).
+- SPIR-V: a select of a structure or of a cooperative matrix before version 1.4 was an invalid module. It is refused with the rule (briar-systems/masc#842).
+
 ## [0.35.12] - 2026-12-28
 
 ### Changed
