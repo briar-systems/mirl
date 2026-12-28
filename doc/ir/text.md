@@ -539,7 +539,7 @@ debug table
               | "type" ident "=" string string "outside" ( "structure" | "union" | "tagged" ) "(" type ")" ";"
               | "var" ident "=" string ":" ident "at" ident [ "parameter" uint ]
                 [ "in" ident ] [ "from" ident ] ";" ;
-  shape       = "base" "(" encoding "," uint ")"
+  shape       = "base" "(" encoding "," uint [ "," string ] ")"
               | ( "structure" | "union" ) "(" type ")" members
               | "tagged" "(" type ")" ( "open" | "discriminant" dmember
                 "{" [ case { "," case } ] "}" )
@@ -564,7 +564,9 @@ debug table
   declares it when one does and the location of the call when it states one.
   each is followed by the scope around it, left out for the function's own
   body, and a block by the block it is the copy of. a type is its key, its source name
-  ("" when anonymous) and its shape: a structure or union is the ir type it
+  ("" when anonymous) and its shape: a base type is its encoding, its width
+  in bits and the name debuggers know it by, left out where that is its
+  source name, a structure or union is the ir type it
   is laid out as and its members, each a source name, a debug type and the
   field of the layout it is laid out as, a tagged union its layout,
   discriminant and cases, each case's payload the field of the layout that

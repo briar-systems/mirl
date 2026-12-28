@@ -271,6 +271,7 @@ how a base type's bits are read
 pub rec Base {
     encoding: Encoding;
     width:    u32;
+    known_as: opt[View];
 }
 ```
 
@@ -280,6 +281,7 @@ a scalar source type
 | :--- | :--- | :--- |
 | `encoding` | `Encoding` | how its bits are read |
 | `width` | `u32` | its width in bits, at least one |
+| `known_as` | `opt[View]` | the name debuggers know it by where that is not its source name, as some tell a format by name alone, none where it is |
 
 ### Member
 
