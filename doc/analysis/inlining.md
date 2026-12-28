@@ -56,20 +56,22 @@ relaxation, the caller keeping its own. an op of the target's own counts as one 
 pointers, since nothing here states what it computes. a callee that holds one is expanded only where it states
 `always`, and the caller then gives that relaxation up (`surrendered`).
 
-a function's own expansions leave some calls in it because of what it states itself: the callee names an extension it
-does not, or would take a relaxation from it. a copy of the function stands in a caller that may state otherwise, so
-each such call the copy brings, and each it brings of a callee that states `always`, is asked of again there, by the
-rules and sizes above, in rounds until a round's copies bring none. so an `always` function reaches a final caller that
-names its extensions through any run of functions that name none, and is never placed in one that does not. a call
-within a recursion is not asked of again, so each round's calls stand strictly further down the call graph and the
-rounds end. a call brought so is no longer the unit's one reference to its callee, nor one of those SPREAD counts, so
-neither of those rules is asked of it.
+a function's own expansions leave in it a call of a callee that states `always` where the callee names an extension the
+function does not. a copy of the function stands in a caller that may name it, so each call of an `always` callee a
+copy brings is asked of again there, by the rules above, in rounds until a round's copies bring none. so an `always`
+function reaches a final caller that names its extensions through any run of functions that name none, and is never
+placed in one that does not. a call within a recursion is not asked of again, so each round's calls stand strictly
+further down the call graph and the rounds end. a call of any other callee is decided once, in the function that holds
+it, whatever kept it there: that function's size counts it as the one call its copies bring, so the sizes bound what an
+expansion adds, and only what states `always` adds code past them.
 
 a call left of a callee that states `always` is given to the client as a warning
 (`mirl.target.warning.Unexpanded`), with the rule that keeps it: a recursion, an extension the caller does not name, a
 statement on either function's loops or branches, constant time, a kept or volatile call, a body that cannot be copied
-or what the call passes. it is given for a call in a function the build emits, never in one that is erased since every
-call of it was expanded (`mirl.opt.prune.unkept`), nor in another module's body.
+or what the call passes. the driver keeps one only where the call still stands once the schedule has run
+(`mirl.pass.driver`), so none is given for a call a later pass found never runs, one in a function erased since every
+call of it was expanded (`mirl.opt.prune`), or one in another module's body. a recursion is warned of in its own
+functions and not in each copy of one, which holds the recursion's call by its nature.
 
 the expansion splits the call's block after the call (`body.split_block`): the instructions after it go to a new block
 whose parameters take the call's results. every reachable block of the callee is copied in reverse postorder with its

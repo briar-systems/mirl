@@ -112,8 +112,8 @@ pub rec Unexpanded {
 
 a call the inliner left (`mirl.opt.inline`) of a function whose declaration states its calls are expanded in place
 (`mirl.ir.function.Inlining.always`), given in a build that runs the inliner. one is given per caller, callee and
-source position, of a caller the build emits: one erased with its last call, and another module's body read to inline
-it, give none
+source position, of a call that still stands once the schedule has run (`mirl.pass.driver`): one a later pass found
+never runs, one in a function erased with its last call and one in another module's body read to inline it give none
 
 | Field | Type | |
 | :--- | :--- | :--- |
