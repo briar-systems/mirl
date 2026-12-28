@@ -75,11 +75,12 @@ reads the bounds motion and carrying made values of the loop's outside, ahead
 of every row that reads an access as a step of its counter, then the
 unswitching of a loop that branches on a value defined outside it, which
 reads the tests motion moved out and leaves a version of the loop per way
-with folding over the functions it changed, ahead of every row that reads a
-loop's body whole, then the removal of each loop that ends, has no effect and
-computes nothing read after it (`mirl.opt.idle`), as dead stores, carrying and
-unswitching leave one, with dead code removal over the functions it changed,
-past the rows that empty a loop and ahead of the rows that copy one, then the
+with folding, algebraic simplification and dead code removal over the
+functions it changed, ahead of every row that reads a loop's body whole, then
+the removal of each loop that ends, has no effect and computes nothing read
+after it (`mirl.opt.idle`), as dead stores, carrying and unswitching leave
+one, with dead code removal over the functions it changed, past the rows that
+empty a loop and ahead of the rows that copy one, then the
 vectorisation of a counted loop over arrays, which reads the loop as licm
 left it and before unrolling copies its body, then the copying of a
 counted loop as many times as make each offset into a slot it moves a

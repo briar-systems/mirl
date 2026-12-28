@@ -13,7 +13,10 @@ access covers ends that access's place in it, as the memory analysis places both
 call that may write, ends every one but those of a slot whose address never escapes, and an ordered access ends every
 one). a copy (`mem.copy`) between two places at constant offsets of frame slots, of one stated size, holds after it
 what the list held of the bytes it reads at the bytes it writes, each at the same distance into the copy (`through`),
-since it moves those bytes unchanged. a load is taken when a listed access's place is exactly its own (`must`), the
+since it moves those bytes unchanged. a copy whose every byte one listed access holds, of a scalar with no bit of its
+bytes left out, becomes a store of that value (`carried`), so a value stored in one slot and copied to another place
+goes there from its register, and the slot it came through is often read no more, which dead store elimination then
+takes out. a load is taken when a listed access's place is exactly its own (`must`), the
 value held is of the load's type and of its secrecy, and the type is a scalar: an integer, a float, a pointer or a
 vector. a load no such access gives, whose bytes lie inside a listed store of an aggregate value, of no join, of a
 secrecy the load's admits and of at most the bytes the function's row carries in registers (`call.reach`), is the
