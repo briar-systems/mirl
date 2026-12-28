@@ -11,6 +11,7 @@
 | [`available`](available.md) | the end of available bodies: each function whose body is a copy of another module's definition (`FunctionData.available`) becomes the declaration it stands for |
 | [`bridge`](bridge.md) | the thunks and checks a convention whose code shares an image with code of another needs, as arm64ec's shares x64's |
 | [`bulk`](bulk.md) | a copy or fill the target cannot do as it stands, made of what it can |
+| [`byteswap`](byteswap.md) | byte swaps of a single byte, taken out |
 | [`chain`](chain.md) | multi-way branches as compare chains or indexed tables: a branch on a selector's cases becomes a test of each run of cases in turn, or a branch on the selector's distance from its least case where the target's tables admit it |
 | [`floats`](floats.md) | float forms: the float operations a held format computes no native form of, built from the ones every held format has |
 | [`half`](half.md) | formats the build holds no unit for, computed in a wider one it holds, or on their encodings by helpers where none it holds admits them |
