@@ -37,6 +37,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`distance`](#distance) | how many bytes past the first byte of access `a` the first byte of access `b` lies, both of one base and one offset form, none where that is not known |
 | [`moving`](#moving-1) | how access `b` lies past access `a` whatever the values their offsets read, both of one base, as two loops walk one array of records |
 | [`at_offset`](#at_offset) | whether a place's bytes are the offsets themselves, at a constant offset: two such places of one base and no common byte never alias (`alias`), so a table of accesses may be indexed by offset |
+| [`reached`](#reached) | the bytes access `b` may reach, as offsets from the base it shares with access `a`: the least, and one past the greatest, none where the two are of different bases, no range bounds where `b` starts, or its bytes may wrap |
 | [`object_size`](#object_size) | the bytes of the object a base is (`object`), so no access from it reaches past them, none for a base of no object or of a type with no size |
 | [`global_align`](#global_align) | the alignment the address of a global is known to have: its stated alignment, else its type's, or 1 where a definition elsewhere may replace it or its type has none here |
 | [`place_align`](#place_align) | the alignment a place's address is known to have from its base and offset form, 1 where nothing is known: a slot's stated alignment, or a global's that no definition elsewhere may replace, its stated one or its type's, lowered by the greatest power of two each term of the offset is a multiple of |
@@ -484,6 +485,15 @@ pub fun at_offset(p: Place) bool
 whether a place's bytes are the offsets themselves, at a constant offset: two
 such places of one base and no common byte never alias (`alias`), so a table
 of accesses may be indexed by offset
+
+### reached
+
+```mach
+pub fun reached(a: Place, b: Place) opt[Span]
+```
+
+the bytes access `b` may reach, as offsets from the base it shares with access `a`: the least, and one past the
+greatest, none where the two are of different bases, no range bounds where `b` starts, or its bytes may wrap
 
 ### object_size
 
