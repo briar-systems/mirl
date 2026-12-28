@@ -21,9 +21,13 @@ reads the register tested, or nothing changes. the read and the keeps go too
 where nothing left reads what they write: no row between them and the
 branch, nor the branch as it is written anew, as a `cmovb` of the register
 the read wrote, and it is dead after the branch. the rows of the read before
-its last go with it where they stand whole right before it. a turn that
-names no test, as x86's store of the read register's byte turned into `setb`
-of the byte in memory, is taken only where the read goes with it.
+its last go with it, each the nearest instruction before the next that
+writes the register, as x86's zero stands ahead of the `add` whose carry its
+`setb` reads. a turn whose test reads more of the register than the last row
+writes, as `test eax, eax` after `setb al`, is taken only where they all
+stand there, as the rest of the register is theirs. a turn that names no
+test, as x86's store of the read register's byte turned into `setb` of the
+byte in memory, is taken only where the read goes with it.
 
 a copy into the flag of a register nothing reads after it, whose flag
 reaches its block's return alone, and whose nearest write before it on
