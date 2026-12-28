@@ -131,7 +131,11 @@ through memory at an offset it computes, a chain of store and load forwarding on
 the rule by which a loop is left alone: it holds another loop, it holds more than SIZE instructions, a slot
 (`alloca`) or an inline assembly item (whose text may define a label once), its exits leave to more than one block
 and it takes no full form, a value of it is read after it while it has no exit, or its header is the function's
-entry. a loop the pair form would take is left alone too where every edge into it enters it fewer trips from its bound
+entry. a loop headed by a dispatch, a multi-way branch or the chain of tests one is made from that the target takes
+through a table (`mirl.opt.switch.selector`), is left alone too where it takes no full form: every trip runs the
+dispatch, so a copy drops no test, and layout ends each arm in a dispatch of its own (`mirl.machine.layout.dispatch`),
+which it does for the dispatch at the loop's head alone, so a copy would double the arms and leave half of them
+sharing one jump. a full form's trips are known, and the trip may decide the case. a loop the pair form would take is left alone too where every edge into it enters it fewer trips from its bound
 than a pass runs (`few`), since no pass would ever run: the start the edge passes is where the trips were rounded down
 to a multiple of a power of two, or the edge is taken where they round down to none or where the loop's own test
 leaves. so the loop for the rest that a loop over vectors of four lanes leaves stays the one trip at a time it is.

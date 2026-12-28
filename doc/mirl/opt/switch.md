@@ -44,7 +44,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
-| [`selector`](#selector) | the value a multi-way branch, or the chain of tests one is made from, branches on |
+| [`selector`](#selector) | the value a dispatch branches on: a multi-way branch, or the chain of tests one is made from, whose cases enter more than one block and that the target takes through a table |
 | [`chain_at`](#chain_at) | the tests of the chain that starts at block `k`, each the false edge of the one before enters |
 
 ---
@@ -86,17 +86,18 @@ one test of a block's end: its compare, its branch and the values it holds at th
 ### selector
 
 ```mach
-pub fun selector(s: *Site, k: Block, least: u64) res[opt[Value], mirl.pass.refusal.Error]
+pub fun selector(s: *Site, t: *Target, k: Block) res[opt[Value], mirl.pass.refusal.Error]
 ```
 
-the value a multi-way branch, or the chain of tests one is made from, branches on
+the value a dispatch branches on: a multi-way branch, or the chain of tests one is made from, whose cases enter more
+than one block and that the target takes through a table
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the site |
+| `s` | the site, whose scratch storage holds the cases while they are read |
+| `t` | the target |
 | `k` | the block whose end is asked of |
-| `least` | the fewest values it tells apart |
-| **returns** | the value, none where the block ends in neither or in one of fewer values |
+| **returns** | the value, none where the block ends in no dispatch or stands inside a chain |
 
 ### chain_at
 
