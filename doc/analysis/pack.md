@@ -11,7 +11,8 @@ its stores are found within the same. the values the stores write are the lanes 
 run of one value per lane (`Form`):
 - a splat: one value in every lane, made once.
 - a load run: plain loads of the lanes' type, each read by its lane alone, standing in the block, lane `k` loading the
-  element `k` elements past lane 0's, which one vector load at lane 0's address reads in their place.
+  element `k` elements past lane 0's, which one vector load at lane 0's address reads in their place without waiting for
+  a store (below).
 - an operation: the same operation in every lane, each read by its lane alone and standing in the block, whose row
   states it lanewise, never trapping, reading and writing no memory and taking no immediate, every operand of it and
   its result of the lanes' type, every lane with the same flags. its operands at each position are the lanes of a node
@@ -43,6 +44,24 @@ at lane 0's address, states the flags every lane stated alike, and the alignment
 where the target carries out a misaligned access, as the vectoriser requires. the instructions the group took are
 erased once nothing reads them, since dead code removal keeps a load.
 
+A load run is no node where its vector load would wait (`mirl.opt.pack.stall`): a processor forwards a store still on
+its way to memory to a load only where the one store holds every byte the load reads, so a store of some of the bytes the
+vector load would read and not all of them makes it wait for memory, while the lanes' own loads are each given their own
+store's value. The other way round, a lane read out of what a vector store wrote, forwards. The lanes are then a gather
+of their loads, which the cost weighs as any other, so a computed group may still pay and a move, which is nothing but
+its loads, is left. The walk goes back from the run's first load over the blocks control comes from, the `WINDOW` stores
+nearest and as many blocks:
+- of the loop whose trips move the load's address it reads the trip the load is in and then leaves by the loop's entry,
+  since an earlier trip reads other bytes. a loop that holds the load and does not move it is not left, since only the
+  first of its trips could wait.
+- a store at the load's base and offset form lies a known distance from it (`memory.distance`).
+- two that values move apart, as one loop over an array of records writes a field the next loop reads, meet where the
+  narrower store lies, modulo the stride both move by, in the bytes the load reads (`memory.moving`). they are taken to
+  be on their way still where the ranges bound the places the two move over, and as many stores as lie between for each
+  of them come to no more than `WINDOW`. an array of unknown or of many elements has left for memory by then.
+The blocks are taken in their order, so a store of a later block the walk meets around a loop is read as it stands ahead
+of its own packing.
+
 The pass runs after the vectoriser, which takes the loops it can take whole, and ahead of unrolling, which then copies
 the packed body, and of contraction, which fuses only what a unit packs. a function that states `vectorise(never)` is
 left alone.
@@ -53,12 +72,7 @@ of loads stored as they were, and a second pass of the same groups, `mirl.opt.pa
 once its slots are promoted, takes those and no other: the most lanes a unit holds in one piece, and the words past
 them as they stood. Its vector load is made where the group's last load stands, not at its last store, since the
 stores of the record's other groups lie between and may write the bytes read where source and destination may overlap.
-So every load of a record still stands ahead of every store of it. The pass leaves a group whose first load follows, in
-its block, a store that writes some of the bytes the vector load would read and not all of them (`stalls`): a processor
-forwards a store to a load only where the one store holds every byte the load reads, so the words, each given its own
-store's value, are sooner read than the vector. The other way round, a word read out of what a vector store wrote,
-forwards. The `WINDOW` stores nearest ahead of the load are looked at, and one further back or of another block is
-not. The pass declares `Time.breaks`, so a function that requires constant time keeps its word moves, and a volatile
+So every load of a record still stands ahead of every store of it. The pass declares `Time.breaks`, so a function that requires constant time keeps its word moves, and a volatile
 move is of no group.
 
 Rules: the pass over the groups that compute changes how long the code takes, so it declares `Time.guards` and decides
@@ -80,4 +94,5 @@ the other seed a member may add, under the reassociation rules the vectoriser's 
 
 Cost: per block a compare of each candidate store with those within `WINDOW` of it, and per group a tree of at most
 `NODES` nodes and a walk of the instructions between the group's first access and its last store. the instructions of a
-block that holds two candidates are numbered once, which tells a group's first and last members.
+block that holds two candidates are numbered once, which tells a group's first and last members. a load run's walk reads
+at most `WINDOW` stores and as many blocks.
