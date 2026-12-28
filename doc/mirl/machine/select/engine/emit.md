@@ -15,7 +15,8 @@ Uses types from [`mirl.ir.id`](../../../ir/id.md), [`mirl.machine.function`](../
 | [`virtual_in`](#virtual_in) | a new virtual register of a class of width `w` (`mf.virtual`) |
 | [`type_bits`](#type_bits) | the bits of a scalar or vector type, a vector's its lanes', 0 for any other and for a vector of lanes under a byte, as a mask of one bit a lane, which no register holds at that width |
 | [`virtual`](#virtual) | a new virtual register for a value of a type |
-| [`renamed`](#renamed) | the value whose register holds the result of instruction `at` as well, none where the result takes its own: the operand of an `inttoptr` or a `ptrtoint`, whose bits it is unchanged, where a register holds the two alike and the operand is not formed where it is read, as a constant and a stack slot's address are |
+| [`unextended`](#unextended) | whether every reader of the result of extension `d` reads only bits its operand holds (`mirl.transform.demand`), so none reads a bit the extension makes, as a shift left that drops them all |
+| [`renamed`](#renamed) | the value whose register holds the result of instruction `at` as well, none where the result takes its own: the operand of an `inttoptr` or a `ptrtoint`, whose bits it is unchanged, where a register holds the two alike, and of an extension whose readers read none of the bits it makes (`unextended`), which the register then holds as anything |
 | [`renames`](#renames) | whether instruction `at` makes no code since a register holds its result already (`renamed`) |
 | [`named`](#named) | settle the register of the result of an instruction `renames` names, which a variable bound to it is read in |
 | [`register`](#register) | the virtual register a value is held in, made when first asked for, the operand's for a `renamed` value |
@@ -71,6 +72,15 @@ pub fun virtual(st: *State, ty: Type, secret: bool) res[u32, *Error]
 
 a new virtual register for a value of a type
 
+### unextended
+
+```mach
+pub fun unextended(st: *State, d: *InstructionData) bool
+```
+
+whether every reader of the result of extension `d` reads only bits its operand holds (`mirl.transform.demand`), so
+none reads a bit the extension makes, as a shift left that drops them all
+
 ### renamed
 
 ```mach
@@ -78,9 +88,10 @@ pub fun renamed(st: *State, at: mirl.ir.id.Instruction) opt[mirl.ir.id.Value]
 ```
 
 the value whose register holds the result of instruction `at` as well, none where the result takes its own: the
-operand of an `inttoptr` or a `ptrtoint`, whose bits it is unchanged, where a register holds the two alike and the
-operand is not formed where it is read, as a constant and a stack slot's address are. no code is made for such an
-instruction, so an address computed as an integer costs no copy
+operand of an `inttoptr` or a `ptrtoint`, whose bits it is unchanged, where a register holds the two alike, and of an
+extension whose readers read none of the bits it makes (`unextended`), which the register then holds as anything. an
+operand formed where it is read, as a constant and a stack slot's address are, has no register to share. no code is
+made for such an instruction, so an address computed as an integer and an extension a shift drops cost nothing
 
 ### renames
 

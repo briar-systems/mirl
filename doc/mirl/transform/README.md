@@ -5,6 +5,7 @@
 | Module | |
 | :--- | :--- |
 | [`aggregate`](aggregate.md) | size limits for aggregate decomposition |
+| [`demand`](demand.md) | the bits of an operand a reader's result takes, given the bits taken of that result |
 | [`described`](described.md) | keeping a variable described when what held it goes |
 | [`emit`](emit.md) | emit replacement instructions with the original source and value metadata |
 | [`handover`](handover.md) | transfer of aggregate ownership through a slot |

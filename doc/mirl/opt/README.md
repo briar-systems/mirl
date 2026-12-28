@@ -12,7 +12,7 @@
 | [`contract`](contract.md) | float contraction: a float add or subtract of a product becomes one fused multiply-add where the visited function permits float contraction |
 | [`cse`](cse.md) | common subexpression elimination: a computation that repeats an earlier one is replaced by the earlier result |
 | [`dce`](dce.md) | dead code removal: blocks the entry cannot reach, then every instruction and block parameter nothing live reads |
-| [`demanded`](demanded.md) | demanded bits: an `and`, `or` or `xor` with a constant that changes no bit any reader of its result reads becomes its other operand |
+| [`demanded`](demanded.md) | demanded bits: an operation that changes no bit any reader of its result reads becomes its operand |
 | [`dse`](dse.md) | dead store elimination: a store whose bytes a later store of its block writes again, with nothing between that may read them, is removed, and so is one into a slot whose address never escapes that nothing reads on any path before the slot's storage ends or the function returns |
 | [`effects`](effects.md) | infer call effects from bodies and their direct call graph |
 | [`fields`](fields.md) | loop versioning for invariant field loads, the pass `FIELDS`: a loop that reloads what a record holds on every trip, since a store of it might land there, is entered on a test that the bytes its stores reach share none with the bytes it reads that way, and the loads the test holds apart run once ahead of it |
