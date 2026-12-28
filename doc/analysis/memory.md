@@ -77,7 +77,12 @@ An offset is a sum of one value, scaled, and a constant. `alias` compares two
 accesses, the same value meaning the same number on both sides. where that
 leaves them overlapping or apart by no known amount, the value ranges where
 each access runs bound the bytes it may start at (`Place.starts`), and two
-accesses whose bytes those bounds keep apart never alias. the bounds hold
+accesses whose bytes those bounds keep apart never alias. two accesses that
+move by strides lie apart whatever their values where the stride both share
+keeps the bytes of one clear of the other's (`moving`, `staggered`), as two
+fields of the records of one array do at any two indices. an offset no range
+bounds may wrap at the pointer's width, which keeps only the power of two in
+that stride. the bounds hold
 only what the ranges prove, so an index no range bounds bounds nothing: the
 analysis never takes an index to stay within its array. an access at a
 constant offset inside a global the module defines cannot fault
