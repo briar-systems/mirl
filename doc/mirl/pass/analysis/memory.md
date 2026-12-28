@@ -45,6 +45,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`stream_region`](#stream_region) | resolve a stream once at its original access, before transforming the loop |
 | [`independent`](#independent) | whether a store and another access cannot interfere, even on different trips |
 | [`contained`](#contained) | whether an instruction cannot fault wherever it runs: every access it makes lies, at a constant offset and of a stated size, inside a global the module defines or declares, that no definition elsewhere replaces, that is not thread-local and that states no section |
+| [`contained_at`](#contained_at) | whether every byte an instruction reaches lies inside globals as `contained` asks, where the instruction runs at the end of block `at` instead of its own |
 | [`contains`](#contains) | whether every byte of a place, at a constant offset from its base, lies inside a global an access to which cannot fault wherever it runs, as `contained` asks of each place of an instruction |
 | [`framed`](#framed) | whether every byte of a place, at a constant offset from its base, lies inside a slot of the function, whose storage the frame holds from entry to return, so a read of it cannot fault wherever it runs |
 | [`live_from`](#live_from) | whether a place lies inside a private slot (`framed`, `Place.private`) whose storage is the slot's own at every point block `at` reaches: no marker ends it, and none begins it or one that begins it dominates `at` |
@@ -610,6 +611,23 @@ fixed offset places, which may be memory that needs setup before it is read
 | :--- | :--- |
 | `mem` | the analysis |
 | `i` | the instruction |
+| **returns** | whether it stays inside such globals, or why the query was refused |
+
+### contained_at
+
+```mach
+pub fun contained_at(mem: *Memory, i: Instruction, at: Block) res[bool, mirl.pass.refusal.Error]
+```
+
+whether every byte an instruction reaches lies inside globals as `contained` asks, where the instruction runs at the end
+of block `at` instead of its own. the offset of a value is followed and bounded there, by the ranges of the values it is
+computed from as they hold at that block, so a bound a test of the loop puts on an index is none
+
+| Parameter | |
+| :--- | :--- |
+| `mem` | the analysis |
+| `i` | the instruction, the values its addresses are computed from the same wherever it runs |
+| `at` | the block |
 | **returns** | whether it stays inside such globals, or why the query was refused |
 
 ### contains

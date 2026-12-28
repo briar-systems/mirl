@@ -86,7 +86,9 @@ that stride. the bounds hold
 only what the ranges prove, so an index no range bounds bounds nothing: the
 analysis never takes an index to stay within its array. an access at a
 constant offset inside a global the module defines cannot fault
-(`contained`).
+(`contained`). one at the offset of a value cannot where the ranges keep the
+whole of it inside, asked of the block it would move to and not of its own
+(`contained_at`), since a test between the two bounds the value only past it.
 
 What an instruction does to memory is read from its opcode row alone: the row
 says whether it reads or writes, its operands' roles say which addresses it
