@@ -20,6 +20,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`Span`](#span) | `rec` | the bounds a number takes, both inclusive |
 | [`Class`](#class) | `rec` | the base of a place, for a table that keeps the accesses of each base together |
 | [`Owned`](#owned) | `rec` | what the call holds of the bytes of a place from entry to return, ahead of any test the code makes |
+| [`Moving`](#moving) | `rec` | how two accesses of one base lie whose offsets move apart: where one lies past the other in the bytes both step over, and over how many steps |
 | [`Region`](#region) | `rec` | facts that hold across every execution of a memory access |
 | [`Barriers`](#barriers) | `rec` | the instructions of a set of blocks that write or order an access, by the group of each place they touch, which a load is asked against |
 
@@ -34,6 +35,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`alias`](#alias-1) | whether two accesses may touch the same bytes |
 | [`lies_in`](#lies_in) | where access `b` lies in access `a`: the offset of its first byte past `a`'s where every byte `b` touches is one `a` touches, none where that is not known |
 | [`distance`](#distance) | how many bytes past the first byte of access `a` the first byte of access `b` lies, both of one base and one offset form, none where that is not known |
+| [`moving`](#moving-1) | how access `b` lies past access `a` whatever the values their offsets read, both of one base, as two loops walk one array of records |
 | [`at_offset`](#at_offset) | whether a place's bytes are the offsets themselves, at a constant offset: two such places of one base and no common byte never alias (`alias`), so a table of accesses may be indexed by offset |
 | [`object_size`](#object_size) | the bytes of the object a base is (`object`), so no access from it reaches past them, none for a base of no object or of a type with no size |
 | [`global_align`](#global_align) | the alignment the address of a global is known to have: its stated alignment, else its type's, or 1 where a definition elsewhere may replace it or its type has none here |
@@ -299,6 +301,25 @@ what the call holds of the bytes of a place from entry to return, ahead of any t
 | `apart` | `bool` | no access through another base touches them, so no test need hold them apart |
 | `writable` | `bool` | they may be written at any point of the call, so a write of what they hold changes nothing a reader sees |
 
+### Moving
+
+```mach
+pub rec Moving {
+    past:   u64;
+    stride: u64;
+    places: opt[u64];
+}
+```
+
+how two accesses of one base lie whose offsets move apart: where one lies past the other in the bytes both step over,
+and over how many steps
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `past` | `u64` | how many bytes past the first access's first byte the second's lies, modulo the stride |
+| `stride` | `u64` | the bytes every step of either moves it by a multiple of |
+| `places` | `opt[u64]` | the steps from the least offset either starts at to the greatest, none where no range bounds them |
+
 ### Region
 
 ```mach
@@ -435,6 +456,23 @@ pub fun distance(a: Place, b: Place) opt[i64]
 
 how many bytes past the first byte of access `a` the first byte of access `b` lies, both of one base and one offset
 form, none where that is not known
+
+### moving
+
+```mach
+pub fun moving(a: Place, b: Place) opt[Moving]
+```
+
+how access `b` lies past access `a` whatever the values their offsets read, both of one base, as two loops walk one
+array of records. offsets no range bounds may wrap at the pointer's width, which keeps only what a power of two
+divides, so the stride is then the power of two in the one the two share. it states where the two may meet and not
+that they do
+
+| Parameter | |
+| :--- | :--- |
+| `a` | one access |
+| `b` | the other |
+| **returns** | how they lie, none where that is not known or neither moves |
 
 ### at_offset
 
