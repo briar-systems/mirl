@@ -10,7 +10,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
-| [`offered`](#offered) | whether another module's inliner may read the body of `f` (`mirl.opt.offer`): `f` is defined here and is no available copy, its binding is seen by other objects and stands alone (not overridable, replaceable, merged or exported), no loader runs it, it names no extension, it does not state never, is not scalar or branching and is expanded where it promises a fact of its result or is cold, its body can be copied (`movable`) and holds no assembly, whose text may name a symbol, and it states always or measures under SMALL |
+| [`offered`](#offered) | whether another module's inliner may read the body of `f` (`mirl.opt.offer`): `f` is defined here and is no available copy, its binding is seen by other objects and stands alone (not overridable, replaceable, merged or exported), no loader runs it, it does not state never, is not scalar or branching and is expanded where it promises a fact of its result or is cold, its body can be copied (`movable`) and holds no assembly, whose text may name a symbol, and it states always or measures under SMALL |
 
 ---
 
@@ -34,8 +34,8 @@ pub fun offered(m: *Module, f: Function) res[bool, mirl.pass.refusal.Error]
 
 whether another module's inliner may read the body of `f` (`mirl.opt.offer`): `f` is defined here and is no available
 copy, its binding is seen by other objects and stands alone (not overridable, replaceable, merged or exported), no
-loader runs it, it names no extension, it does not state never, is not scalar or branching and is expanded where it promises a
-fact of its result or is cold, its body can be copied (`movable`) and holds no
-assembly, whose text may name a symbol, and it states always or measures under SMALL. what its body names is the
-offer's rule
+loader runs it, it does not state never, is not scalar or branching and is expanded where it promises a fact of its
+result or is cold, its body can be copied (`movable`) and holds no assembly, whose text may name a symbol, and it
+states always or measures under SMALL. what its body names is the offer's rule. the extensions it names are written with
+its body, and the importer's inliner holds each caller to them (`unnamed`) as this module's does
 

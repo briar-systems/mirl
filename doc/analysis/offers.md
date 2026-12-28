@@ -9,6 +9,10 @@ the bind mode of `mirl.ir.text.parse`), so the bodies are available copies (`Fun
 reads and the `available` legalisation drops. a symbol hidden from other images is offered, since the modules of one
 build link into one image.
 
+a body is written with the extensions its function names. the importer's function takes them with the body, whatever
+its declaration states, so the importer's inliner expands the body only into a caller that names them all, by the rule
+the offering module's follows (doc/analysis/inlining.md).
+
 an offered function is a strong definition other objects see, neither weak, replaceable, merged nor exported, so
 the link binds every reference to its name in another object to it or refuses a second definition of the name. an
 importer's declaration of the name is therefore bound to this body at link time, whichever module the importer's
