@@ -85,6 +85,7 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 | [`shuffle_of`](#shuffle_of) | a vector of type ty of the lanes a list names of two vectors, by the ir's shuffle |
 | [`build`](#build) | a vector of type ty of scalar lanes, by the ir's build |
 | [`at_offset`](#at_offset) | the address at a byte offset from an address |
+| [`encoding`](#encoding) | the integer a scalar float of a format the build holds no unit for is accessed as, none for any other type |
 | [`load`](#load) | a load of a type at an address, with the flags of the access it stands for, a float no unit holds loaded as its encoding and reinterpreted |
 | [`as_stored`](#as_stored) | the value a store of x writes: a float no unit holds as its encoding, the integer it was made from where it was made from one, and x otherwise |
 | [`store`](#store) | a store of a value at an address, with the flags of the access it stands for, the value as `as_stored` gives it |
@@ -530,6 +531,16 @@ pub fun at_offset(w: *Work, address: Value, offset: u64) Value
 ```
 
 the address at a byte offset from an address
+
+### encoding
+
+```mach
+pub fun encoding(w: *Work, ty: Type) opt[Type]
+```
+
+the integer a scalar float of a format the build holds no unit for is
+accessed as, none for any other type. the half precision legalisation has
+run, so no later rule reads or writes such a float, only its encoding
 
 ### load
 
