@@ -9,6 +9,23 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.12] - 2026-12-28
+
+### Changed
+
+- mirl requires mink `^0.11.7` and masc `^0.10.8`.
+- A function that names extensions is offered to other modules, where a caller that names them all can expand it. Any other caller keeps the call, and one of an `inline(always)` function gives the `Unexpanded` warning (#1536).
+- SPIR-V: a build that holds `DenormPreserve` states that mode at every float width it computes in, and then promotes a half in one instruction. With `RoundingModeRTE` it demotes in one too (#1535).
+- SPIR-V: without `Float16`, a half is held as its 16 bits in private, workgroup, function and aggregate memory (#1535) and as a member of a structure, array or union value (#1542). `holding.unheld` no longer asks for the extension.
+- SPIR-V: a refused operand or result of an instruction carries the rule masc quotes for it, in the new field `why` of `Error.signature` and `Error.result` (#1535).
+- `fcopysign` is one of the operations of `mirl.target.capability.OPTIONAL`, which a target's rows state where it is native (#1542).
+
+### Fixed
+
+- SPIR-V: a subnormal could become zero where a half was loaded, stored or promoted, or an `f32` promoted (#1535), and in `fneg`, `fabs` and `fcopysign` of any float (#1542). A build without `DenormPreserve` now makes these of integers. A sign operation that was one instruction is three, and a promotion takes about ten more. A stage's inputs and outputs without `Float16` still go through a conversion that may lose one.
+- SPIR-V: a remainder of halves with `Float16` and without `Int16` was an invalid module (#1542).
+- x86-64: irregular vector shuffles that narrow their result, or whose half is widened, failed to compile with AVX2 (#1532).
+
 ## [0.35.11] - 2026-12-28
 
 ### Added
