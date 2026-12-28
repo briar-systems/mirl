@@ -25,6 +25,7 @@ Source: [`src/opt/prune.mach`](../../../src/opt/prune.mach)
 | Functions | |
 | :--- | :--- |
 | [`erasable`](#erasable) | whether `f` of module m may be erased once nothing names it: a function with a body of its own that only its own object's references keep (`linkage.object_kept`) |
+| [`unkept`](#unkept) | push onto `out`, empty, the functions of module m nothing keeps, as the module stands: each erasable one no reference names, and each one only those before it name |
 
 ---
 
@@ -44,4 +45,15 @@ pub fun erasable(m: *Module, f: Function) bool
 
 whether `f` of module m may be erased once nothing names it: a function with a body of its own that only its own
 object's references keep (`linkage.object_kept`)
+
+### unkept
+
+```mach
+pub fun unkept(m: *Module, out: *std.collections.vector.Vector[Function]) err[std.allocator.Error]
+```
+
+push onto `out`, empty, the functions of module m nothing keeps, as the module stands: each erasable one no reference
+names, and each one only those before it name. a body that is a copy of another module's definition
+(`FunctionData.available`) names nothing, since it is dropped before this pass runs, so a reader ahead of that finds
+what this pass will erase
 
