@@ -2,9 +2,9 @@
 
 # mirl.opt.unroll.counted
 
-what every form of the unroller and the lane pass reads of a counted loop (`mirl.pass.analysis.induction`): the
-relation it stays under, its bound as the loop stands, and a number at the width of its stepping parameter
-(doc/analysis/unroll.md)
+what the forms of the unroller, the lane pass and the removal of idle loops read of a counted loop
+(`mirl.pass.analysis.induction`): the relation it stays under, whether its test leaves at a value, its bound as the
+loop stands, and a number at the width of its stepping parameter (doc/analysis/unroll.md)
 
 Source: [`src/opt/unroll/counted.mach`](../../../../src/opt/unroll/counted.mach)
 
@@ -17,6 +17,7 @@ Uses types from [`mirl.transform.region`](../../transform/region.md).
 | Functions | |
 | :--- | :--- |
 | [`stay_of`](#stay_of) | the relation a counted loop stays under: its compare read with the stepping parameter on the left, and negated when the loop leaves on it |
+| [`leaves`](#leaves) | whether a counted loop's test leaves it where the stepping operand and the bound are these numbers |
 | [`standing`](#standing) | a loop's count with its bound read off the compare its header branches on as the loop stands |
 | [`steps`](#steps) | a constant step taken a number of times, as one constant of the step's type |
 | [`wrapped`](#wrapped) | a number at a width, the bits above it clear |
@@ -58,6 +59,22 @@ the loop leaves on it
 | :--- | :--- |
 | `ct` | the loop's count |
 | **returns** | the relation, none for a compare that states none of them |
+
+### leaves
+
+```mach
+pub fun leaves(ct: Counted, at: u64, bound: u64, w: u32) bool
+```
+
+whether a counted loop's test leaves it where the stepping operand and the bound are these numbers
+
+| Parameter | |
+| :--- | :--- |
+| `ct` | the loop's count |
+| `at` | the stepping operand |
+| `bound` | the bound |
+| `w` | the width of both, at most 64 |
+| **returns** | whether it does |
 
 ### standing
 
