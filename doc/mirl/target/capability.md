@@ -175,7 +175,7 @@ Uses types from [`mirl.ir.form`](../ir/form.md).
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `OPTIONAL` | `Optional` | `[11]Opcode{...}` | each operation of `Optional` |
+| `OPTIONAL` | `Optional` | `[12]Opcode{...}` | each operation of `Optional` |
 | `SIGNS` | `Signs` | `[3]Sign{...}` | each sign a form may state |
 
 ## Types
@@ -1114,14 +1114,14 @@ a number format the target computes in natively where its condition holds
 | `natives` | `Natives` | the operations of `OPTIONAL` it computes natively, and when. every other float operation on it is native |
 | `constants` | `Constants` | how a constant of it comes to be in a register |
 | `rounds` | `Rounds` | how a result it does not hold exactly is rounded, where no mode governs it |
-| `flushes` | `bool` | whether a subnormal value of it an operation reads or gives may be zero, so a conversion to it that can give one, one from it and a sign operation of it are made of integers instead (`mirl.legal.half`), where no mode governs it |
+| `flushes` | `bool` | whether a subnormal value of it an operation reads or gives may be zero, so a conversion to it that can give one, one from it (`mirl.legal.half`) and a sign operation of it (`mirl.legal.floats`) are made of integers instead, where no mode governs it |
 | `modes` | `Slice[Mode]` | the modes a build may set for it, no two of one property, read through `mirl.target.basis.nans_of`, `rounds_of` and `flushes_of`. none where omitted |
 | `masks` | `bool` | whether a select of it by a comparison of two values of it is computed in its registers, as by the mask the comparison leaves there, where `natives` holds no select by any condition |
 
 ### Optional
 
 ```mach
-pub def Optional: [11]Opcode
+pub def Optional: [12]Opcode
 ```
 
 the float operations a held format may lack a native form of. a target's

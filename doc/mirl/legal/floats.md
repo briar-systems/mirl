@@ -12,7 +12,7 @@ target's name, and stands in for an operation of a format whose row holds no
 native form of it, when the operations its stand in reads are native. one it
 has no stand in for is left, and selection refuses it by name. a vector is
 taken lane by lane by the vector legalisation before the pass where no unit
-computes it, and a packed one is left.
+computes it, and a packed one is left but for a sign operation.
 
 every stand in below is exact under ieee 754-2019 for every operand, nans and
 signed zeros included, given the rounding to nearest with ties to even the
@@ -43,6 +43,12 @@ payload, as the ir states for float arithmetic:
   every bit. one by a comparison of two floats of its own format is left on a
   target that makes the choice where the comparison left its answer
   (`mirl.target.capability.Held.masks`).
+- fneg, fabs and fcopysign are integer code on the 32-bit words that hold the
+  value, which changes the sign bit alone and needs no integer of the format's
+  width. fcopysign is made so where the row has none, and all three where the row
+  and the modes the build sets for it state that a subnormal an operation reads or
+  gives may be zero (`mirl.target.capability.Held.flushes`), as the ir states that
+  they keep every other bit. a vector is taken whole.
 
 nothing made branches or reads memory, so the pass keeps constant time, and
 every value made reads as the instruction it stands in for, its secrecy
