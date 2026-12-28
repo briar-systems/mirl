@@ -41,8 +41,8 @@ row says it may:
   where the slot is begun (the ir spec's storage rule), which the preheader need not be.
 - a row that only reads memory states a fault, so it follows the header rule
   above, unless the memory analysis holds every byte it reads inside a
-  global the module defines or declares, at a constant offset (`memory.contained`),
-  where it cannot fault, or every byte it reads, at an alignment that read
+  global the module defines or declares, at any index the ranges at the end of every
+  block that enters the loop allow (`memory.contained_at`), where it cannot fault, or every byte it reads, at an alignment that read
   states, was read by an instruction chosen to move before it
   (`memory.covered`), which runs ahead of it in the preheader on every entry
   and would fault there first. a load that unrolling copied past the header
