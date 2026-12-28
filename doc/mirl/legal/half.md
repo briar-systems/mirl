@@ -37,13 +37,16 @@ admits, which `mirl.target.basis.through` states and argues:
   own encoding, one rounding.
 
 a format the build holds is computed in as it is but for one thing. where its
-row states that the consumer chooses the direction a result of it is rounded in,
-or may take a subnormal one as zero (`mirl.target.capability.Rounds`), a
-conversion to it that this may change is made on encodings, to nearest even: one
-from a wider format narrows its encoding, and one from an integer the format does
-not hold is built from the integer's leading bits (`assembled`). a conversion
-that is exact stays the target's own, as it gives the one result in every
-direction, as one of an integer whose range says so does.
+row and the modes the build sets for it state that the consumer chooses the direction
+a result of it is rounded in (`mirl.target.capability.Rounds`), or may take a
+subnormal of it as zero, a conversion this may change is made to give the one result
+the ir states. one to it from a wider format narrows its encoding, and one from an
+integer the format does not hold is built from the integer's leading bits
+(`assembled`). one from it to a wider format chooses, for a subnormal alone, the
+product of the integer its encoding is and the least subnormal's power of two over the
+target's own (`raised`). any other conversion that is exact stays the target's own, as
+it gives the one result in every direction, as one of an integer whose range says so
+does.
 
 where the target's row of the format states an instruction that converts it
 to or from a format the build holds, as x86-64's f16c does binary16 to and from

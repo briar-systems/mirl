@@ -36,14 +36,10 @@ that type decorated Coherent and reaches the type through the member.
 a `mem.fill` through one is refused as a reinterpretation, and mach's
 zeroing reaches one only as whole stores.
 
-an f16 or a vector of them in memory a host shares, where the build holds
-no Float16, is read and written as the encoding the function keeps it as
-(mirl.legal.half), and the 16-bit storage capabilities reach it through a
-width-only conversion alone, never a reinterpretation (spir-v 2.16.1, "data
-rules"): a load converts it to binary32 and takes each lane's encoding with
-PackHalf2x16, and a store makes binary32 of each lane's encoding with
-UnpackHalf2x16 and converts it. both are exact, since binary32 holds every
-binary16 value.
+an f16 or a vector of them, where the build holds no Float16, is in memory the
+integer of its bits, as the function keeps it (mirl.legal.half), so an access
+moves every bit of it, a subnormal's among them. in a stage's interface it is
+a float, which an access converts (`emitter.rewidened`).
 
 Source: [`src/target/spirv/access.mach`](../../../../src/target/spirv/access.mach)
 
