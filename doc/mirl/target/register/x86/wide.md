@@ -195,7 +195,7 @@ Source: [`src/target/register/x86/wide.mach`](../../../../../src/target/register
 | `E_SHUFFLE_QUADS` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_SHUFFLE_QUADS_A` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_SHUFFLE_QUADS_B` | `[1]Emit` | `[1]Emit{...}` |  |
-| `E_SHUFFLE_DWORDS` | `[6]Emit` | `[6]Emit{...}` |  |
-| `E_SHUFFLE_DWORDS_A` | `[4]Emit` | `[4]Emit{...}` |  |
-| `E_SHUFFLE_DWORDS_B` | `[4]Emit` | `[4]Emit{...}` |  |
+| `E_SHUFFLE_DWORDS` | `[4]Emit` | `[4]Emit{...}` |  |
+| `E_SHUFFLE_DWORDS_A` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SHUFFLE_DWORDS_B` | `[2]Emit` | `[2]Emit{...}` |  |
 

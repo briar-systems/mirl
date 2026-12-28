@@ -235,6 +235,6 @@ Source: [`src/target/register/x86/evex.mach`](../../../../../src/target/register
 | `E_SLIDE_NEAR` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_SLIDE_FIRST` | `[2]Emit` | `[2]Emit{...}` |  |
 | `E_SLIDE_TOP` | `[2]Emit` | `[2]Emit{...}` |  |
-| `E_SHUFFLE_DWORDS` | `[6]Emit` | `[6]Emit{...}` |  |
-| `E_SHUFFLE_QWORDS` | `[4]Emit` | `[4]Emit{...}` |  |
+| `E_SHUFFLE_DWORDS` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SHUFFLE_QWORDS` | `[2]Emit` | `[2]Emit{...}` |  |
 
