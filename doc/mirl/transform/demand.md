@@ -5,13 +5,13 @@
 the bits of an operand a reader's result takes, given the bits taken of that result
 
 every value here is a scalar integer of at most 64 bits and a set of its bits a mask, the lowest bit first. `trunc`
-and `ext.u` take of their operand the bits of the narrower type taken of the result, and `ext.s` its top bit too where
-a bit it makes is, `and` with a constant takes the result's bits within the constant, `or` with a constant those
-outside it, `xor` the result's bits, a left shift by a constant the result's bits shifted right and a logical right
-shift by a constant those shifted left, and `add`, `sub` and `mul` every bit up to the highest taken of the result,
-since a carry only moves up. every other reader takes every bit of every operand, so a store, a call, a compare, a
-branch, a return, a shift's count and an operation not named here each read the whole value, as does a kept or
-volatile one.
+and `ext.u` take of their operand the bits of the narrower type taken of the result, and `ext.s` its top bit too
+where a bit it makes is, `and` with a constant takes the result's bits within the constant, `or` with a constant
+those outside it, `xor` and `not` the result's bits, a left shift by a constant the result's bits shifted right and
+a logical right shift by a constant those shifted left, and `add`, `sub`, `mul` and `neg` every bit up to the
+highest taken of the result, since a carry only moves up. every other reader takes every bit of every operand, so a
+store, a call, a compare, a branch, a return, a shift's count and an operation not named here each read the whole
+value, as does a kept or volatile one.
 
 Source: [`src/transform/demand.mach`](../../../src/transform/demand.mach)
 
