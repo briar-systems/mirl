@@ -8,8 +8,9 @@ exact float semantics the optimiser and selection may take, as one stated set
 every member is off unless the build or the function names it, and code
 under a set that holds none keeps exact semantics. a function's set is the
 build's joined with its own (`mirl.ir.function.relaxations`), and an
-expansion leaves the caller the meet of its own and the callee's
-(`mirl.opt.inline`), so no operation ever takes a liberty its own source did
+expansion leaves the caller without each member the callee does not hold
+whose liberty covers an operation of the callee (`liberties`,
+`mirl.opt.inline`), so no operation ever takes a liberty its own source did
 not grant. a member is one row of the table below, so a
 relaxation is added as data, and a pass or a selection rule that takes a
 liberty reads its member here and never a name. the set is independent of
@@ -33,10 +34,11 @@ Source: [`src/ir/relaxation.mach`](../../../src/ir/relaxation.mach)
 | [`add`](#add) | a set with a member added |
 | [`join`](#join) | the set holding every member of either set |
 | [`meet`](#meet) | the set holding the members both sets hold |
-| [`within`](#within) | whether every member of `a` is one of `b` |
+| [`without`](#without) | the set holding the members of `a` that `b` does not hold |
 | [`exact`](#exact) | whether a set holds no member, exact semantics |
 | [`named`](#named) | the member a name names, none for a name no row declares |
 | [`regrouped`](#regrouped) | the reassociable reduction a set lets stand for a sequential one, none where the set does not hold float reassociation or the opcode is no sequential sum or product |
+| [`liberties`](#liberties) | the members whose liberty covers an operation, none for one every set leaves as it is: a load, a move, a comparison, a conversion or an operation on integers |
 | [`of`](#of) | the set a list of names states, each named once |
 
 ---
@@ -145,13 +147,13 @@ pub fun meet(a: Relaxations, b: Relaxations) Relaxations
 
 the set holding the members both sets hold
 
-### within
+### without
 
 ```mach
-pub fun within(a: Relaxations, b: Relaxations) bool
+pub fun without(a: Relaxations, b: Relaxations) Relaxations
 ```
 
-whether every member of `a` is one of `b`
+the set holding the members of `a` that `b` does not hold
 
 ### exact
 
@@ -178,6 +180,15 @@ pub fun regrouped(s: Relaxations, code: Opcode) opt[Opcode]
 the reassociable reduction a set lets stand for a sequential one, none where
 the set does not hold float reassociation or the opcode is no sequential sum
 or product. the minimum and maximum reductions have no order to regroup
+
+### liberties
+
+```mach
+pub fun liberties(code: Opcode) Relaxations
+```
+
+the members whose liberty covers an operation, none for one every set leaves as it is: a load, a move, a comparison, a
+conversion or an operation on integers
 
 ### of
 

@@ -21,6 +21,7 @@
 | [`forward`](forward.md) | load elimination past common subexpressions: a load of the bytes a store on its one way in just wrote is the value the store wrote |
 | [`held`](held.md) | the accesses a pass holds as it walks, indexed by the base and offset of the place of each, so an access asks only those it may alias |
 | [`hoist`](hoist.md) | constant hoisting: a constant the target makes again each time it is read, read inside a loop, is made once ahead of it and carried through the loop as a parameter of its header |
+| [`idle`](idle.md) | idle loop removal: a loop that ends, has no effect and computes nothing read after it is entered no more, each edge into it going on to the block it leaves to (doc/analysis/idle.md) |
 | [`ifconvert`](ifconvert.md) | if-conversion: a branch whose arms only compute values for the block they join becomes a `select` of each value |
 | [`inline`](inline.md) | call selection and expansion |
 | [`instance`](instance.md) | what a pass may ask of an instance and its row before it merges or moves it |

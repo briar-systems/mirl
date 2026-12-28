@@ -56,7 +56,7 @@ Uses types from [`mirl.ir.debug.table`](debug/table.md), [`mirl.ir.function`](fu
 | [`find`](#find) | the function or global a symbol name names, or none |
 | [`unindex`](#unindex) | forget the symbol of a name, as a rollback of its declaration does |
 | [`add_promise`](#add_promise) | a declaration with `p` added to the facts it states, which must be one `function.stated_promises` takes with them |
-| [`narrow_relaxations`](#narrow_relaxations) | narrow the relaxations function `f` states of its own to `own`, its fact dropped where `own` is exact: an expansion into `f` of a callee whose own relaxations differ leaves `f` the meet of both (`mirl.opt.inline`) |
+| [`narrow_relaxations`](#narrow_relaxations) | narrow the relaxations function `f` states of its own to `own`, its fact dropped where `own` is exact: an expansion into `f` of a callee whose relaxations differ takes from `f` each one an operation of the callee would then be under (`mirl.opt.inline`) |
 | [`add_function`](#add_function) | declare a function, with an empty body |
 | [`add_stated`](#add_stated) | state a declaration a call through a value trusts its callee to keep, as a function's declaration is: its name, a handle of the module's names, only spells it in a refusal and names no symbol, so nothing is emitted for it, and its linkage, extensions, alignment, section and loader priority state nothing |
 | [`declaration`](#declaration) | the declaration `d` names, of a function of the module or stated by a call, valid until the module changes |
@@ -697,7 +697,8 @@ pub fun narrow_relaxations(m: *Module, f: Function, own: Relaxations) err[Error]
 ```
 
 narrow the relaxations function `f` states of its own to `own`, its fact dropped where `own` is exact: an expansion
-into `f` of a callee whose own relaxations differ leaves `f` the meet of both (`mirl.opt.inline`)
+into `f` of a callee whose relaxations differ takes from `f` each one an operation of the callee would then be under
+(`mirl.opt.inline`)
 
 ### add_function
 

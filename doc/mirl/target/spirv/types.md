@@ -87,6 +87,7 @@ Uses types from [`mirl.target.record`](../record.md).
 | [`bool_type`](#bool_type) | the bool type, declared once |
 | [`int_type`](#int_type) | an unsigned integer type of a width, which needs its capability past core's 32 where the build holds it |
 | [`float_type`](#float_type) | a float type of a width, which needs its capability past core's 32 |
+| [`untaken`](#untaken) | why the instruction of `row` neither takes nor gives a value of a type, what it takes in its place: a handle of a format held by its encoding, which only the rows its format names do |
 | [`vector_type`](#vector_type) | a vector type of an element type and a lane count, declared once by its shape |
 | [`pointer_type`](#pointer_type) | a pointer into a storage class to a type |
 | [`function_type`](#function_type) | a function type of a result type and parameter types |
@@ -489,6 +490,15 @@ build that does not hold Float16 keeps every value of 16 bits as its
 encoding (mirl.legal.half), so the width is left only in memory, which
 states what it needs (unshared, shared_storage), and in the width-only
 conversions that reach memory a host shares (mirl.target.spirv.access)
+
+### untaken
+
+```mach
+pub fun untaken(u: *Unit, ty: Type, row: u32) opt[str]
+```
+
+why the instruction of `row` neither takes nor gives a value of a type, what it takes in its place: a handle of a
+format held by its encoding, which only the rows its format names do. none for one it does
 
 ### vector_type
 
