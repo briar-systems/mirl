@@ -48,6 +48,7 @@ Uses types from [`mirl.machine.instruction`](instruction.md), [`mirl.machine.vst
 | [`dead_after`](#dead_after) | whether every row of `x.beyond` is dead after position `k` of block `b`, the instruction there read by none of the scan, true when none is asked of |
 | [`bound`](#bound) | the register a value binding record reads, none where it reads anything else |
 | [`overlap`](#overlap) | whether registers `p` and `q` of a register file share storage |
+| [`overwrites`](#overwrites) | whether a write of register `p` overwrites every bit of register `q`, as the file's row of `p` states what a write of it leaves of the rest of its storage, as x86's eax zeroing the rest of rax or aarch64's w0 the rest of x0 |
 | [`shares`](#shares) | whether registers `p` and `q` share storage |
 | [`unbind`](#unbind) | take each location of `x.beyond` from the value binding records a change of it after position `k` of block `b` reaches, which then read nothing |
 | [`drops`](#drops) | take what the instruction at position `k` of block `b` writes, which a stage is about to drop, from the value binding records it reaches |
@@ -243,6 +244,22 @@ whether registers `p` and `q` of a register file share storage
 | `p` | one register |
 | `q` | the other |
 | **returns** | whether they do |
+
+### overwrites
+
+```mach
+pub fun overwrites(file: *masc.core.register.File, p: masc.core.register.Id, q: masc.core.register.Id) bool
+```
+
+whether a write of register `p` overwrites every bit of register `q`, as the file's row of `p` states what a write of
+it leaves of the rest of its storage, as x86's eax zeroing the rest of rax or aarch64's w0 the rest of x0
+
+| Parameter | |
+| :--- | :--- |
+| `file` | the file |
+| `p` | the register written |
+| `q` | the other |
+| **returns** | whether it does, false where the file has no row of either |
 
 ### shares
 
