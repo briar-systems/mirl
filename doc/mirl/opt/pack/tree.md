@@ -11,7 +11,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | Functions | |
 | :--- | :--- |
 | [`took`](#took) | note an instruction the group stands for |
-| [`node`](#node) | read the node of a run of lanes down into the tree: a splat of one value, a load run, an operation over nodes below it, or else a gather |
+| [`grow`](#grow) | read the tree of a group down from the lanes of its root: a node is opened into a load run or an operation over nodes of its own once every read of its lanes is through it, so one that two nodes read waits for both, and one that never is stays a gather |
 
 ---
 
@@ -31,20 +31,20 @@ note an instruction the group stands for
 | `i` | the instruction |
 | **returns** | ok, or the allocator's refusal |
 
-### node
+### grow
 
 ```mach
-pub fun node(w: *Work, at: Block, lanes: *Value, readers: *Instruction) res[opt[usize], mirl.pass.refusal.Error]
+pub fun grow(w: *Work, at: Block, lanes: *Value) res[bool, mirl.pass.refusal.Error]
 ```
 
-read the node of a run of lanes down into the tree: a splat of one value, a load run, an operation over nodes
-below it, or else a gather
+read the tree of a group down from the lanes of its root: a node is opened into a load run or an operation over nodes
+of its own once every read of its lanes is through it, so one that two nodes read waits for both, and one that never
+is stays a gather
 
 | Parameter | |
 | :--- | :--- |
-| `w` | the visit |
+| `w` | the visit, holding the group's roots |
 | `at` | the group's block |
 | `lanes` | the value of each lane, the group's count of them |
-| `readers` | the instruction that reads each lane, which alone may read a value the tree takes |
-| **returns** | the node's position, none where the tree grows past `NODES`, or why a query was refused |
+| **returns** | whether the tree is whole, false where it grows past `NODES`, or why a query was refused |
 

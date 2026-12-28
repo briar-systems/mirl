@@ -75,7 +75,7 @@ how a schedule is run
 | `checks` | `bool` | insert the run-time checks of what the source promises (`mirl.promise.CHECK`), which a debug build asks for and a release build does not |
 | `floats` | `Relaxations` | the float relaxations the build permits, none for exact semantics |
 | `stats` | `opt[*Stats]` | where the time of the passes, the lowerings and the verifier runs and the count of verifier runs are added, none for none |
-| `warnings` | `*std.collections.vector.Vector[Warning]` | the list each pass appends the warnings it gives to |
+| `warnings` | `*std.collections.vector.Vector[Warning]` | the list each pass appends the warnings it gives to, of this module alone, a warning of a call left kept only where the call still stands once the run is done (`answer`) |
 | `remarks` | `*std.collections.vector.Vector[Remark]` | the list each pass appends the remarks it gives to, kept to what still holds once the run is done (`settle`), nil for none. a module with a function that requires its loops vectorised is remarked on all the same, into the run's own list where this is nil, since the requirement is checked by them |
 | `widenings` | `opt[*Widenings]` | the module's table of the selection each function stands on, which a function visit reads as its basis, none where every function stands on the run's |
 | `report` | `opt[*std.io.writer.Writer]` | where the report of what each optimisation pass did to each function is written once the run is done, none for no report |

@@ -36,10 +36,14 @@ admits, which `mirl.target.basis.through` states and argues:
   between the two. a conversion from another format narrows from its
   own encoding, one rounding.
 
-a format the build holds is computed in as it is but for one thing: a
-conversion to one whose row states its conversions computed
-(`mirl.target.capability.Rounds`) narrows from the other format's encoding
-as well, since the consumer would choose the direction it rounds in.
+a format the build holds is computed in as it is but for one thing. where its
+row states that the consumer chooses the direction a result of it is rounded in,
+or may take a subnormal one as zero (`mirl.target.capability.Rounds`), a
+conversion to it that this may change is made on encodings, to nearest even: one
+from a wider format narrows its encoding, and one from an integer the format does
+not hold is built from the integer's leading bits (`assembled`). a conversion
+that is exact stays the target's own, as it gives the one result in every
+direction, as one of an integer whose range says so does.
 
 where the target's row of the format states an instruction that converts it
 to or from a format the build holds, as x86-64's f16c does binary16 to and from
@@ -64,9 +68,11 @@ again, which the wide addition rounds to nearest even, after an integral
 rounding to nearest even has made that addition exact where the wide format's
 additions round otherwise, and the normal range
 rounded to nearest even on the integer, its carry moving into the exponent.
-a wide format twice the width of the basic one, where its operations do not round
-to nearest even, is first taken to the basic one's encoding, on its two words
-alone, so the build need hold no integer of its width.
+a wide format of two 32-bit words, where its operations do not round to nearest
+even, is taken to a format of one on those words alone, so the build need hold no
+integer of its width. where that is the format narrowed to, it is the one rounding,
+and elsewhere it is the basic one, which keeps a bit for what it drops and the
+narrowing that follows rounds.
 a value at or past the narrow overflow threshold narrows to the infinity of
 its sign. a nan operand widens keeping its sign, payload and signalling bit,
 so the wide unit chooses and quiets it as the target would, and a nan

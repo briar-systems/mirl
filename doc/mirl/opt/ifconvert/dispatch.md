@@ -32,7 +32,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 ### find
 
 ```mach
-pub fun find(s: *Site, a: *std.allocator.Allocator, tables: Tables) res[Slice[u8], mirl.pass.refusal.Error]
+pub fun find(s: *Site, a: *std.allocator.Allocator, t: *Target) res[Slice[u8], mirl.pass.refusal.Error]
 ```
 
 the walks a body's dispatches ask for
@@ -41,7 +41,7 @@ the walks a body's dispatches ask for
 | :--- | :--- |
 | `s` | the site |
 | `a` | where the answer is made |
-| `tables` | when the target branches through a table |
+| `t` | the target |
 | **returns** | the walks that entered each value, empty where the body holds no dispatch |
 
 ### addresses

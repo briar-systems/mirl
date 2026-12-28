@@ -11,7 +11,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | Functions | |
 | :--- | :--- |
 | [`vector_align`](#vector_align) | the alignment a vector access of the group states at the first lane's access |
-| [`make`](#make) | make the vector of each load node ahead of `loaded` and of every other ahead of the group's last store, every node below another first, then the vector store of the root at the first store's address, and erase the stores and every instruction the group took that nothing reads any more |
+| [`make`](#make) | make the group: the vector of its tree, then the vector store of it or the lanes read out of it, and erase its stores and every instruction it took that nothing reads any more |
 
 ---
 
@@ -20,7 +20,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 ### vector_align
 
 ```mach
-pub fun vector_align(w: *Work, first: Instruction, p: *Place) opt[u64]
+pub fun vector_align(w: *Work, first: Instruction) res[opt[u64], mirl.pass.refusal.Error]
 ```
 
 the alignment a vector access of the group states at the first lane's access
@@ -28,29 +28,25 @@ the alignment a vector access of the group states at the first lane's access
 | Parameter | |
 | :--- | :--- |
 | `w` | the visit, holding the group's lane type and count |
-| `first` | the first lane's access |
-| `p` | its place |
-| **returns** | what it states or its place proves, at most the vector's size, none where that is below the vector's size and the target carries out no misaligned access |
+| `first` | the first lane's access, a plain one |
+| **returns** | what it states or its place proves, at most the vector's size, none where that is below the vector's size and the target carries out no misaligned access, or why the memory analysis refused |
 
 ### make
 
 ```mach
-pub fun make(w: *Work, stores: *usize, seats: *std.collections.vector.Vector[Seat], ty: Type, loaded: Instruction, last: Instruction, load_align: *u64, store_align: u64) err[mirl.pass.refusal.Error]
+pub fun make(w: *Work, ty: Type, loaded: Instruction, last: Instruction, load_align: *u64, store_align: u64) err[mirl.pass.refusal.Error]
 ```
 
-make the vector of each load node ahead of `loaded` and of every other ahead of the group's last store, every node
-below another first, then the vector store of the root at the first store's address, and erase the stores and every
-instruction the group took that nothing reads any more
+make the group: the vector of its tree, then the vector store of it or the lanes read out of it, and erase its stores
+and every instruction it took that nothing reads any more
 
 | Parameter | |
 | :--- | :--- |
 | `w` | the visit, holding the tree |
-| `stores` | the seats of the group's stores, lane order |
-| `seats` | the block's candidate stores, each store taken marked |
 | `ty` | the vector type |
 | `loaded` | where the group's loads move |
-| `last` | the group's last store in the block |
+| `last` | the group's last root in the block |
 | `load_align` | the alignment of each load node's vector load, by node |
-| `store_align` | the alignment of the vector store |
+| `store_align` | the alignment of the vector store, of a group of stores |
 | **returns** | ok, or why an edit was refused |
 

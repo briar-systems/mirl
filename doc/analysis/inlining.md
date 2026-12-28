@@ -34,7 +34,7 @@ a call where the callee states `never`, or where its parameter proofs cannot be 
 statement nor a loop it governs moves across the call), where the callee is branching (`FunctionData.branching`, whose
 statement a caller would lose, while a branching caller takes in a callee and keeps its branches too), where caller and callee are in one strongly connected group (a recursion, which is
 never expanded), where the call is kept or volatile, where the callee's function names an extension the caller's
-does not, where its entry is already placed, where it makes a slot outside its entry block or of a size an operand
+does not, where a copy would take a float relaxation from the caller and the callee does not state `always` (below), where its entry is already placed, where it makes a slot outside its entry block or of a size an operand
 gives, where the call's arguments are not one per entry parameter of the parameter's type and no more secret, where a
 return passes a secret the call's result does not hold, and where an argument is a pointer whose passing the row of
 its address space states is not free (`mirl.target.capability.Passing`), read for a whole object or a parameter
@@ -48,6 +48,30 @@ no body to copy.
 a function's selection is the build's widened by the extensions its function names (`mirl.target.widening`, whose
 table is made from those names alone), so a callee whose names are all among the caller's stands on a selection the
 caller's holds, and its copy is legalised and selected under one that admits everything it was written for.
+
+a function may take the float relaxations of the build and its own. where the caller may take one the callee may not,
+the copy must not be computed under it. `mirl.ir.relaxation` states, a row each, the operations whose result a
+relaxation's liberty covers, and a callee holding none of them for that relaxation is expanded as if it held the
+relaxation, the caller keeping its own. an op of the target's own counts as one where it gives anything but integers and
+pointers, since nothing here states what it computes. a callee that holds one is expanded only where it states
+`always`, and the caller then gives that relaxation up (`surrendered`).
+
+a function's own expansions leave in it a call of a callee that states `always` where the callee names an extension the
+function does not. a copy of the function stands in a caller that may name it, so each call of an `always` callee a
+copy brings is asked of again there, by the rules above, in rounds until a round's copies bring none. so an `always`
+function reaches a final caller that names its extensions through any run of functions that name none, and is never
+placed in one that does not. a call within a recursion is not asked of again, so each round's calls stand strictly
+further down the call graph and the rounds end. a call of any other callee is decided once, in the function that holds
+it, whatever kept it there: that function's size counts it as the one call its copies bring, so the sizes bound what an
+expansion adds, and only what states `always` adds code past them.
+
+a call left of a callee that states `always` is given to the client as a warning
+(`mirl.target.warning.Unexpanded`), with the rule that keeps it: a recursion, an extension the caller does not name, a
+statement on either function's loops or branches, constant time, a kept or volatile call, a body that cannot be copied
+or what the call passes. the driver keeps one only where the call still stands once the schedule has run
+(`mirl.pass.driver`), so none is given for a call a later pass found never runs, one in a function erased since every
+call of it was expanded (`mirl.opt.prune`), or one in another module's body. a recursion is warned of in its own
+functions and not in each copy of one, which holds the recursion's call by its nature.
 
 the expansion splits the call's block after the call (`body.split_block`): the instructions after it go to a new block
 whose parameters take the call's results. every reachable block of the callee is copied in reverse postorder with its
@@ -132,4 +156,4 @@ reading of the loops of each function that calls and is not carried, a size meas
 in a loop reaches, and per expansion the callee's instructions and records copied, its dominance read and the moved
 part of the caller's block given its new block, then for a callee with no loop its loops read and each block the
 expansion made that one `br` alone enters spliced (`joined`). a caller's loops are read once, before any expansion
-into it.
+into it, and again for each round that asks of calls its copies brought.

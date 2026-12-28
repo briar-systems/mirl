@@ -23,9 +23,35 @@ branch and never reads a secret, so it keeps constant time.
 
 Source: [`src/opt/dce.mach`](../../../src/opt/dce.mach)
 
+Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
+
+| Functions | |
+| :--- | :--- |
+| [`removable`](#removable) | whether an instruction may go when nothing reads it, from its row, or for a call from its callee's effects |
+
+---
+
 ## Constants
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `DCE` | `Pass` | `Pass{...}` | the pass: it can remove blocks and values |
+
+## Functions
+
+### removable
+
+```mach
+pub fun removable(m: *Module, l: *Layout, b: *Body, d: *InstructionData) res[bool, mirl.pass.refusal.Error]
+```
+
+whether an instruction may go when nothing reads it, from its row, or for a call from its callee's effects
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `l` | the target's layout, which sizes the frame slots |
+| `b` | the body it stands in |
+| `d` | the instruction |
+| **returns** | whether it may, false for a terminator, or why its opcode is a defect |
 
