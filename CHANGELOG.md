@@ -9,6 +9,31 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.11] - 2026-12-28
+
+### Added
+
+- The warning `Unexpanded` names a call of a function that states `inline(always)` and stays a call, with the rule that kept it (#1490). It is a new case of `mirl.target.warning.Warning`, which a front end has to read.
+- A base type in the debug records can state a second name, the one debuggers know it by, as `base(float, 16, "__bf16")` (briar-systems/mink#878).
+- The passes `idle`, which removes a loop that ends and does nothing (#1522), and `remerge`, which joins a member and the padding beside it into one store after the legalisations (#1501).
+
+### Changed
+
+- mirl requires mink `^0.11.6` and masc `^0.10.7`.
+- A call of an `inline(always)` function is decided again in each function its caller is expanded into, so a helper that names extensions reaches a final caller that names them (#1490). A function with no operation a relaxation covers is expanded into a caller that holds the relaxation (#1474).
+- Halves are computed packed in binary32 where the target converts them: F16C on x86-64, `fcvt` on AArch64 and Zfhmin on RISC-V (#1486, #1485). WebAssembly converts a pair of binary32 lanes in one instruction (#1513).
+- The packer takes divides and square roots, and makes no vector load over bytes that narrower stores have just written (#1497).
+- A loop over a record that folds away only through memory is vectorised, and a copied vector is stored once from its register (#1473, #1491).
+- A dispatch loop whose arms each return to its head is no longer unrolled (#1466), and an extension nothing reads the top bits of makes no code (#1488).
+- SPIR-V: `fdemote`, `itof.s` and `itof.u` round to nearest even on every device, and a build that holds `RoundingModeRTE` states that mode for sums, differences and products too (#1482).
+- RISC-V moves a bfloat16 by the half moves under Zfbfmin alone (briar-systems/masc#823).
+
+### Fixed
+
+- Wrong code: store merging and dead store elimination moved or removed a write made before an instruction the program may stop at, as a division that traps or a call that never returns (#1501).
+- SPIR-V: a cooperative matrix access without a stride or through a physical pointer, and an operation a bfloat16 matrix or scalar cannot take, are refused at the call with their reason (#1484, #1489).
+- Loop invariant motion took a call given the address of a slot the loop marks out of the loop, which `--verify` refused (#1473).
+
 ## [0.35.10] - 2026-12-26
 
 ### Changed
