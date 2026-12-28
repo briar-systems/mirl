@@ -49,6 +49,8 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | [`uniform_count`](#uniform_count) | the root is a shift whose count is one value in every lane, which sse2's shifts by a register take from the count's low quadword |
 | [`truth`](#truth) | the truth table the root, a `logic`, names: vpternlog's immediate, whose bit `4a + 2b + c` is the function at destination bit a, second source bit b and third source bit c, the root's first, second and third operand |
 | [`lane_zero`](#lane_zero) | the root names lane 0 or lane 1 |
+| [`lane_first`](#lane_first) | the root names lane 0 of a vector an xmm register holds, which stands where a scalar of it does |
+| [`lane_near`](#lane_near) | the root names a lane in the low 16 bytes of its vector, which an xmm position reads of any register holding it |
 | [`lane_one`](#lane_one) | the root names lane 1 |
 | [`lane`](#lane) | the lane, the immediate of pextr and pinsr, and the doubleword pshufd moves to the bottom |
 | [`half`](#half) | the word holding a byte lane |
@@ -638,6 +640,32 @@ pub fun lane_zero(mt: *Match) bool
 ```
 
 the root names lane 0 or lane 1
+
+### lane_first
+
+```mach
+pub fun lane_first(mt: *Match) bool
+```
+
+the root names lane 0 of a vector an xmm register holds, which stands where a scalar of it does
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the guard or source reads |
+| **returns** | whether it does |
+
+### lane_near
+
+```mach
+pub fun lane_near(mt: *Match) bool
+```
+
+the root names a lane in the low 16 bytes of its vector, which an xmm position reads of any register holding it
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the guard or source reads |
+| **returns** | whether it does |
 
 ### lane_one
 
