@@ -25,6 +25,8 @@ admits, which `mirl.target.basis.through` states and argues:
 - a comparison compares the widened values, which is exact.
 - a sign operation computes in no format. it is integer code on the
   encoding, which keeps every other bit.
+- a member an aggregate value gives or takes is the format itself, as the aggregate's
+  type says, reinterpreted beside the instruction (`member`).
 - a conversion to an integer converts the widened value, which is the same
   value. a conversion from an integer converts to the wide format and narrows,
   after the integer is made one the wide format holds and the narrow one rounds
@@ -36,17 +38,19 @@ admits, which `mirl.target.basis.through` states and argues:
   between the two. a conversion from another format narrows from its
   own encoding, one rounding.
 
-a format the build holds is computed in as it is but for one thing. where its
-row and the modes the build sets for it state that the consumer chooses the direction
-a result of it is rounded in (`mirl.target.capability.Rounds`), or may take a
-subnormal of it as zero, a conversion this may change is made to give the one result
-the ir states. one to it from a wider format narrows its encoding, and one from an
-integer the format does not hold is built from the integer's leading bits
-(`assembled`). one from it to a wider format chooses, for a subnormal alone, the
-product of the integer its encoding is and the least subnormal's power of two over the
-target's own (`raised`). any other conversion that is exact stays the target's own, as
-it gives the one result in every direction, as one of an integer whose range says so
-does.
+a format the build holds is computed in as it is but for two things. where its row and
+the modes the build sets for it state that the consumer may take a subnormal of it as
+zero, a sign operation is the same integer code, as the ir states that it keeps every
+other bit, on the 32-bit words that hold the value (`signed_words`), so the build need
+hold no integer of the format's width. where they state that, or that the consumer
+chooses the direction a result of it is rounded in (`mirl.target.capability.Rounds`),
+a conversion this may change is made to give the one result the ir states. one to it
+from a wider format narrows its encoding, and one from an integer the format does not
+hold is built from the integer's leading bits (`assembled`). one from it to a wider
+format chooses, for a subnormal alone, the product of the integer its encoding is and
+the least subnormal's power of two over the target's own (`raised`). any other
+conversion that is exact stays the target's own, as it gives the one result in every
+direction, as one of an integer whose range says so does.
 
 where the target's row of the format states an instruction that converts it
 to or from a format the build holds, as x86-64's f16c does binary16 to and from
@@ -87,22 +91,22 @@ the canonical nan where the row states it, and the nan quieted otherwise,
 and a narrowing that makes every nan the canonical one makes that one too.
 
 the value is kept as the format at the function's boundaries, its entry, a
-call's arguments and results and a return, where the convention's half
-precision rule places it, each read and made by a reinterpretation of its
-encoding, a constant there too. every other value of the format becomes its encoding: a load or
-store accesses the integer, a select chooses it and a block parameter holds
-it. where the target's row of the format keeps it as its encoding, as
-spir-v's binary16 without Float16, whose OpTypeFloat 16 is no value there,
-the boundaries and the stack slots hold the encoding too: the function's
-signature, its parameters, a call's arguments, results and signature, a
-returned value, a slot and a constant left there are retyped as the
-encoding, so the format is left only in memory. a vector of the format a
+call's arguments and results and a return, where the convention's half precision
+rule places it, each read and made by a reinterpretation of its encoding, a
+constant there too. every other value of the format becomes its encoding: a load
+or store accesses the integer, a select chooses it and a block parameter holds
+it. where the target's row of the format keeps it as its encoding, as spir-v's
+binary16 without Float16, whose OpTypeFloat 16 is no value there, the boundaries
+and the stack slots hold the encoding too: the function's signature, its
+parameters, a call's arguments, results and signature, a returned value, a slot
+and a constant left there are retyped as the encoding, so the format is left
+only in memory and as a member of an aggregate value. a vector of the format a
 unit holds whole is computed the same way at its width, lane for lane: its
-widening, operation and narrowing are vector operations, each of which the
-unit must compute over packed lanes, its constants are the vectors of their
-lanes' encodings, and its splats, builds, shuffles, extracts and inserts
-move encodings. a vector no unit holds is left, and none reaches a register
-target, whose vector legalisation takes it lane by lane first.
+widening, operation and narrowing are vector operations, each of which the unit
+must compute over packed lanes, its constants are the vectors of their lanes'
+encodings, and its splats, builds, shuffles, extracts and inserts move
+encodings. a vector no unit holds is left, and none reaches a register target,
+whose vector legalisation takes it lane by lane first.
 
 an operation no held format admits, on a soft float build every operation of
 binary32 and binary64, is a call of a soft helper of mirl.legal.helper.table

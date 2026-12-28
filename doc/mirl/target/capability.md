@@ -1114,7 +1114,7 @@ a number format the target computes in natively where its condition holds
 | `natives` | `Natives` | the operations of `OPTIONAL` it computes natively, and when. every other float operation on it is native |
 | `constants` | `Constants` | how a constant of it comes to be in a register |
 | `rounds` | `Rounds` | how a result it does not hold exactly is rounded, where no mode governs it |
-| `flushes` | `bool` | whether a subnormal value of it an operation reads or gives may be zero, so a conversion to it that can give one, and one from it, is made of integers instead (`mirl.legal.half`), where no mode governs it |
+| `flushes` | `bool` | whether a subnormal value of it an operation reads or gives may be zero, so a conversion to it that can give one, one from it and a sign operation of it are made of integers instead (`mirl.legal.half`), where no mode governs it |
 | `modes` | `Slice[Mode]` | the modes a build may set for it, no two of one property, read through `mirl.target.basis.nans_of`, `rounds_of` and `flushes_of`. none where omitted |
 | `masks` | `bool` | whether a select of it by a comparison of two values of it is computed in its registers, as by the mask the comparison leaves there, where `natives` holds no select by any condition |
 

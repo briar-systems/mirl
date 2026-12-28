@@ -116,8 +116,10 @@ exact first, so the carrier's bits above the width reach no address, length
 or branch. a reinterpretation through a carried width
 regroups the bits by shifts at the carriers, lane 0 lowest, so it needs no
 value of the width, and reaches a float of the width as a lane of a vector of
-them as wide as the carrier. no branch is added and each value made reads as the
-instruction it stands for.
+them as wide as the carrier. a float the build holds no unit for is only ever the
+member of an aggregate value here, so a reinterpretation of one gives and takes the
+width itself, as an integer member does. no branch is added and each value made
+reads as the instruction it stands for.
 
 Source: [`src/legal/narrow.mach`](../../../src/legal/narrow.mach)
 
