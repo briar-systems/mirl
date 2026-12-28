@@ -315,7 +315,11 @@ A half extension is the form `ext.low.u`, `ext.high.u`, `ext.low.s` or `ext.high
 
 Float arithmetic is done in the operands' number format with that format's default rounding, which is to nearest with ties to even. It never traps. An invalid operation, an overflow or a division by zero gives the result the format gives, such as a not-a-number or an infinity.
 
-The results this section states for float operations are exact on the CPU targets, every register target and WebAssembly. On SPIR-V each float operation carries the precision the environment gives the instruction it becomes, which Vulkan states per instruction in its precision and operation of SPIR-V instructions and which is not correct rounding for every one, so a square root, a division or a fused multiply-add there is held only to the environment's bound. One the environment states as correctly rounded, a sum, a product or a conversion, rounds in the direction the driver chooses, since a module states no rounding mode. The exception is a conversion to binary16 from another float format, and every conversion to bfloat16, which round to nearest even on every device ([target](ir/target.md), half precision). An environment that states nothing of subnormals may take one a binary32 or binary64 operation reads or gives as zero, and an operation of bfloat16, whose subnormals are binary32's, is one of binary32.
+The results this section states for float operations are exact on the CPU targets, every register target and WebAssembly. On SPIR-V each float operation carries the precision the environment gives the instruction it becomes, which Vulkan states per instruction in its precision and operation of SPIR-V instructions and which is not correct rounding for every one, so a square root, a division or a fused multiply-add there is held only to the environment's bound. An `itof.s`, an `itof.u` and an `fdemote` round to nearest even on every device, to a subnormal as to any other value, since the build makes one that may round out of integers ([target](ir/target.md), half precision), and an `fpromote` is exact. An `OpFConvert` a target op names is the instruction itself and rounds as arithmetic does. Of the arithmetic, a sum, a difference and a product are what Vulkan states as correctly rounded, in a direction the driver chooses where the module states none, so an inexact one may be either of the two neighbours of the exact result.
+
+A build that holds the `RoundingModeRTE` capability states the direction: every entry point then states the `RoundingModeRTE` mode for each float width the module computes in, and those three round to nearest even. Holding it says that the device has the mode at each of those widths, which Vulkan reports for each width apart (`shaderRoundingModeRTEFloat16`, `shaderRoundingModeRTEFloat32` and `shaderRoundingModeRTEFloat64`, VUID-RuntimeSpirv-shaderRoundingModeRTEFloat16-06302 and the two after it), and may allow at one width only with the others (`roundingModeIndependence`). It does not tighten a division, a square root or a fused multiply-add.
+
+An environment that states nothing of subnormals may take one that a float operation of a format it holds reads or gives as zero, the operand of an `fpromote` among them, and an operation of bfloat16, whose subnormals are binary32's, is one of binary32.
 
 A not-a-number that float arithmetic gives has an unspecified sign and payload, and only its being a not-a-number is defined. Operations that act on bits keep every bit exactly. These are `fneg`, `fabs`, `fcopysign`, `bitcast`, and loads and stores of floats.
 
@@ -567,7 +571,7 @@ SPIR-V also holds `core`, its core instructions, each the instruction its row of
 
 Limits:
 
-- Legalisation does not rewrite a target op's operands or results, so one of a format or width the target computes through lowering, as a binary16 value without `Float16` or a bfloat16 one on SPIR-V, is refused after it where the op computes in floats. An op that only moves it takes the integer of its bits.
+- Legalisation does not rewrite a target op's operands or results, so one of a format or width the target computes through lowering, as a binary16 value without `Float16` or a bfloat16 one on SPIR-V, is refused where the op gives one or computes in floats. An op that only moves it takes the integer of its bits.
 
 
 ## 11. Where the rest is

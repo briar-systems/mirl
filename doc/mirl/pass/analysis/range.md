@@ -4,6 +4,9 @@
 
 value ranges: the unsigned bounds of an integer value where a block reads it
 
+the range of a vector of integers holds every lane of it, and every operation here is one of each lane alone, so
+it is found as a scalar's is.
+
 a range is two numbers of the value's own width, up to 512 bits, with the
 folder's multiword arithmetic doing every bound. ir integers are signless, so
 a reader asks its signed questions of the unsigned range. every answer is
@@ -53,9 +56,12 @@ a sum of a constant that is negative read signed gives, `i - 1` of i in [0, 7]
 being [-1, 6]. a wrapping range holds the sign bit's flip at hi below it and
 at lo above it, so it is a range of numbers read signed, and a signed test
 narrows it as an unsigned test narrows a range of numbers read unsigned: a
-guard `0 <=s i - 1` makes that [0, 6]. every operation but a sum, a
-difference, a select and the merge of a parameter reads a wrapping range as
-the full one, and so does every answer the analysis gives.
+guard `0 <=s i - 1` makes that [0, 6]. a sum, a difference, a select, the
+merge of a parameter, a sign extension and a signed shift right read a wrapping
+range as it is, and the last two give one of any operand that may be negative.
+every other operation reads it as the full one, and so does every answer the
+analysis gives but the greatest magnitude (`magnitude_at`), which is of the
+numbers read signed.
 
 Source: [`src/pass/analysis/range.mach`](../../../../src/pass/analysis/range.mach)
 
@@ -75,6 +81,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`single`](#single) | whether a range holds one value alone |
 | [`holds`](#holds) | whether a range holds a value |
 | [`range_at`](#range_at) | the unsigned range of an integer value where a block reads it |
+| [`magnitude_at`](#magnitude_at) | the greatest magnitude of the numbers an integer value takes where a block reads it, in any lane of a vector of them |
 | [`unwrapped`](#unwrapped) | whether a value plus a constant stays within the value's width where a block reads the value, both read signed or both unsigned, so the extension of the sum is the sum of the extensions |
 | [`compared`](#compared) | what an integer comparison of `a` with `b` answers where block `at` reads them, or on the edge from `at` into block `to` where `to` is some, none where the facts there leave it open |
 | [`range_on`](#range_on) | the range of a value on the edge from block `at` into block `to`, for a reader that asks many comparisons of it there (`between`) |
@@ -204,7 +211,23 @@ the unsigned range of an integer value where a block reads it
 | `r` | the ranges of the function |
 | `v` | the value |
 | `at` | the block that reads it |
-| **returns** | its range, or why the query was refused: a value or block the function does not have, or a value that is not an integer |
+| **returns** | its range, or why the query was refused: a value or block the function does not have, or a value that is not an integer or a vector of them |
+
+### magnitude_at
+
+```mach
+pub fun magnitude_at(r: *Ranges, v: Value, signed: bool, at: Block) res[Wide, mirl.pass.refusal.Error]
+```
+
+the greatest magnitude of the numbers an integer value takes where a block reads it, in any lane of a vector of them
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the ranges of the function |
+| `v` | the value |
+| `signed` | whether it is read signed |
+| `at` | the block that reads it |
+| **returns** | the magnitude, at most 2^(n-1) of n bits read signed, or why the query was refused, as `range_at` states |
 
 ### unwrapped
 

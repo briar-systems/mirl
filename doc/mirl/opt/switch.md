@@ -41,10 +41,11 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | Type | | |
 | :--- | :--- | :--- |
 | [`Test`](#test) | `rec` | one test of a block's end: its compare, its branch and the values it holds at the selector's width |
+| [`Dispatch`](#dispatch) | `rec` | a dispatch: a multi-way branch, or the chain of tests one is made from, whose cases enter more than one block and that the target takes through a table |
 
 | Functions | |
 | :--- | :--- |
-| [`selector`](#selector) | the value a multi-way branch, or the chain of tests one is made from, branches on |
+| [`dispatch_of`](#dispatch_of) | the dispatch a block ends in |
 | [`chain_at`](#chain_at) | the tests of the chain that starts at block `k`, each the false edge of the one before enters |
 
 ---
@@ -81,22 +82,39 @@ one test of a block's end: its compare, its branch and the values it holds at th
 | `low` | `u64` | the first value's bits, read unsigned |
 | `count` | `u64` | how many values from it on the test holds |
 
-## Functions
-
-### selector
+### Dispatch
 
 ```mach
-pub fun selector(s: *Site, k: Block, least: u64) res[opt[Value], mirl.pass.refusal.Error]
+pub rec Dispatch {
+    selector: Value;
+    arms:     Slice[Block];
+}
 ```
 
-the value a multi-way branch, or the chain of tests one is made from, branches on
+a dispatch: a multi-way branch, or the chain of tests one is made from, whose cases enter more than one block and that
+the target takes through a table
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `selector` | `Value` | the value it branches on |
+| `arms` | `Slice[Block]` | the blocks its cases enter, in their order, and last the one every other value enters, a block several enter once for each |
+
+## Functions
+
+### dispatch_of
+
+```mach
+pub fun dispatch_of(s: *Site, t: *Target, k: Block) res[opt[Dispatch], mirl.pass.refusal.Error]
+```
+
+the dispatch a block ends in
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the site |
+| `s` | the site, whose scratch storage holds the arms |
+| `t` | the target |
 | `k` | the block whose end is asked of |
-| `least` | the fewest values it tells apart |
-| **returns** | the value, none where the block ends in neither or in one of fewer values |
+| **returns** | the dispatch, none where the block ends in none or stands inside a chain |
 
 ### chain_at
 

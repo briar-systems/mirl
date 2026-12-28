@@ -17,6 +17,8 @@ Uses types from [`mirl.ct`](../ct.md).
 | :--- | :--- | :--- |
 | [`Cause`](#cause) | `tag` | why a vector operation of the source runs as scalar code |
 | [`Scalarized`](#scalarized) | `rec` | a lanewise operation or a reduction of the source that the vector legalisation takes lane by lane, in whole or in part (`mirl.legal.vector`), given in every build |
+| [`Barred`](#barred) | `tag` | why a call of a function that states its calls are expanded in place stays a call |
+| [`Unexpanded`](#unexpanded) | `rec` | a call the inliner left (`mirl.opt.inline`) of a function whose declaration states its calls are expanded in place (`mirl.ir.function.Inlining.always`), given in a build that runs the inliner |
 | [`Warning`](#warning) | `tag` | one warning a compilation gave |
 
 ---
@@ -71,12 +73,62 @@ and one whose build requires packed vector forms refuses every one
 | `vector` | `Type` | the vector type it is stated at, its first vector operand's, or a select's first selected vector's |
 | `cause` | `Cause` | why it runs as scalar code |
 
+### Barred
+
+```mach
+pub tag Barred: u8 {
+    recursion;
+    extension: View;
+    statement;
+    timed;
+    marked;
+    body;
+    passed;
+}
+```
+
+why a call of a function that states its calls are expanded in place stays a call
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `recursion` |  | the caller and the callee are in one recursion, which is never expanded |
+| `extension` | `View` | the callee names this extension past the build's and the caller does not, so the caller may not run its code. a view of the callee's declaration |
+| `statement` |  | the callee states how its loops or branches are made, or the caller states its loops are never vectorised, which holds for that function alone |
+| `timed` |  | one of the two is held to constant time and the two declarations do not make the call a trusted one |
+| `marked` |  | the call is kept or volatile |
+| `body` |  | the callee's body cannot be copied: it makes a stack slot outside its entry or of a size found at run time, or the entry of one of the two is already placed |
+| `passed` |  | the call's arguments and results are not the callee's in number, type and secrecy, or it passes a pointer the target charges a call for |
+
+### Unexpanded
+
+```mach
+pub rec Unexpanded {
+    caller:   Function;
+    callee:   Function;
+    location: opt[Location];
+    why:      Barred;
+}
+```
+
+a call the inliner left (`mirl.opt.inline`) of a function whose declaration states its calls are expanded in place
+(`mirl.ir.function.Inlining.always`), given in a build that runs the inliner. one is given per caller, callee and
+source position, of a call that still stands once the schedule has run (`mirl.pass.driver`): one a later pass found
+never runs, one in a function erased with its last call and one in another module's body read to inline it give none
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `caller` | `Function` | the function holding the call |
+| `callee` | `Function` | the function it calls |
+| `location` | `opt[Location]` | the call's source location, none in a module lowered without debug information |
+| `why` | `Barred` | why it stays a call |
+
 ### Warning
 
 ```mach
 pub tag Warning: u8 {
     unheld:     mirl.ct.Unheld;
     scalarized: Scalarized;
+    unexpanded: Unexpanded;
 }
 ```
 
@@ -86,4 +138,5 @@ one warning a compilation gave
 | :--- | :--- | :--- |
 | `unheld` | `mirl.ct.Unheld` | a soft constant-time function on a set that guarantees no instruction's timing, compiled with its timing not held |
 | `scalarized` | `Scalarized` | a vector operation of the source taken lane by lane |
+| `unexpanded` | `Unexpanded` | a call left of a function that states its calls are expanded in place |
 
