@@ -39,6 +39,8 @@ Uses types from [`mirl.ir.form`](../ir/form.md), [`mirl.ir.type.format`](../ir/t
 | [`admits`](#admits) | whether a capability's condition holds under a context a build's selection opened, through masc's `state.admits`, as `meets` reads it of the basis that holds the context |
 | [`variable`](#variable) | whether a build carries a variable pointer: one merged where paths join, selected, a call's result or held in memory |
 | [`held`](#held) | the row of a format a build computes in natively: the target's row of it whose condition the build meets |
+| [`nans_of`](#nans_of) | the nan the operations of a format a build holds return: the rule of the mode that governs it where the build sets one, and the row's elsewhere |
+| [`rounds_of`](#rounds_of) | how a result of a format a build holds is rounded, read as `nans_of` reads its nan |
 | [`nans`](#nans) | the nan a build's float operations in a format return: the rule of the row it holds the format under, or where it holds none and the target lowers the format, the rule its lowering gives |
 | [`through`](#through) | the format a build computes a lowered format's operations in: the narrowest format it holds that `computes` them, where the one rounding of the narrowing gives the correctly rounded narrow result, see `mirl.legal.half` |
 | [`binary`](#binary) | the binary encoding of a format that rounds to nearest even, none otherwise |
@@ -455,6 +457,35 @@ conditions, so a build meets at most one
 | `c` | the target's declarations |
 | `f` | the format |
 | **returns** | the row, none when the target states none or the build meets the condition of none, or why a condition could not be read |
+
+### nans_of
+
+```mach
+pub fun nans_of(b: opt[*Basis], h: *Held) res[Nans, Error]
+```
+
+the nan the operations of a format a build holds return: the rule of the mode that
+governs it where the build sets one, and the row's elsewhere
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the build's basis, none when the build has none |
+| `h` | the row the build holds the format under |
+| **returns** | the rule, or why a mode's condition could not be read |
+
+### rounds_of
+
+```mach
+pub fun rounds_of(b: opt[*Basis], h: *Held) res[Rounds, Error]
+```
+
+how a result of a format a build holds is rounded, read as `nans_of` reads its nan
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the build's basis, none when the build has none |
+| `h` | the row the build holds the format under |
+| **returns** | the rounding, or why a mode's condition could not be read |
 
 ### nans
 

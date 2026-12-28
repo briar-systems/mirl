@@ -68,6 +68,8 @@ Uses types from [`mirl.ir.form`](../ir/form.md).
 | [`Natives`](#natives) | `tag` | the operations of `OPTIONAL` a format computes natively, none where it has none of them |
 | [`Constants`](#constants-1) | `tag` | how a constant of a format, or a vector constant of a unit, comes to be a value |
 | [`Rounds`](#rounds) | `tag` | how a result of a held format that it does not hold exactly is rounded |
+| [`Governed`](#governed) | `tag` | what a mode of a build says of the operations of a held format, in place of what the row of the format states |
+| [`Mode`](#mode) | `rec` | one mode a build computes in a held format under, where its condition holds |
 | [`Held`](#held) | `rec` | a number format the target computes in natively where its condition holds |
 | [`Optional`](#optional) | `def` | the float operations a held format may lack a native form of |
 | [`Shifts`](#shifts) | `tag` | how a shift treats a count at or past its operand's width |
@@ -1038,7 +1040,6 @@ value
 pub tag Rounds: u8 {
     unstated;
     nearest;
-    flushed;
     chosen;
 }
 ```
@@ -1048,8 +1049,42 @@ how a result of a held format that it does not hold exactly is rounded
 | Case | Payload | |
 | :--- | :--- | :--- |
 | `nearest` |  | to nearest with ties to even, as the ir states |
-| `flushed` |  | to nearest with ties to even, but one below the format's normal range may be zero, so a conversion to it that can give one is made on encodings instead (`mirl.legal.half`) |
-| `chosen` |  | in a direction the consumer of the module chooses, as vulkan leaves a correctly rounded operation and conversion with no rounding mode stated, and one below the normal range may be zero, so a conversion to it that may round is made on encodings instead |
+| `chosen` |  | in a direction the consumer of the module chooses, as vulkan leaves a correctly rounded operation and conversion with no rounding mode stated, so a conversion to it that may round is made on encodings instead (`mirl.legal.half`) |
+
+### Governed
+
+```mach
+pub tag Governed: u8 {
+    unstated;
+    nans:   Nans;
+    rounds: Rounds;
+}
+```
+
+what a mode of a build says of the operations of a held format, in place of what the
+row of the format states
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `nans` | `Nans` | the nan they return |
+| `rounds` | `Rounds` | how a result the format does not hold exactly is rounded |
+
+### Mode
+
+```mach
+pub rec Mode {
+    condition: Condition;
+    governs:   Governed;
+}
+```
+
+one mode a build computes in a held format under, where its condition holds. each
+governs one property, whichever other modes hold
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `condition` | `Condition` | what the build must select for the mode to be set |
+| `governs` | `Governed` | what it says of the format's operations |
 
 ### Held
 
@@ -1061,6 +1096,8 @@ pub rec Held {
     natives:   Natives;
     constants: Constants;
     rounds:    Rounds;
+    flushes:   bool;
+    modes:     Slice[Mode];
     masks:     bool;
 }
 ```
@@ -1071,10 +1108,12 @@ a number format the target computes in natively where its condition holds
 | :--- | :--- | :--- |
 | `format` | `*Format` | the row of the number format table, as its constant there |
 | `condition` | `Condition` | what the build must select for the target to compute in it |
-| `nans` | `Nans` | the nan its operations return |
+| `nans` | `Nans` | the nan its operations return, where no mode governs it |
 | `natives` | `Natives` | the operations of `OPTIONAL` it computes natively, and when. every other float operation on it is native |
 | `constants` | `Constants` | how a constant of it comes to be in a register |
-| `rounds` | `Rounds` | how a result it does not hold exactly is rounded |
+| `rounds` | `Rounds` | how a result it does not hold exactly is rounded, where no mode governs it |
+| `flushes` | `bool` | whether a result below its normal range may be zero, so a conversion to it that can give one is made on encodings instead (`mirl.legal.half`) |
+| `modes` | `Slice[Mode]` | the modes a build may set for it, no two of one property, read through `mirl.target.basis.nans_of` and `rounds_of`. none where omitted |
 | `masks` | `bool` | whether a select of it by a comparison of two values of it is computed in its registers, as by the mask the comparison leaves there, where `natives` holds no select by any condition |
 
 ### Optional
