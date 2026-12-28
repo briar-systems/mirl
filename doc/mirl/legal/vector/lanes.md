@@ -74,7 +74,7 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 | [`halved`](#halved) | whether selection takes either half of a vector of `count` lanes of a lane type, in order, into a vector of half its lanes: a unit the build meets holds the vector and states its halves (`units.halves`), and a unit holds the half |
 | [`half_run`](#half_run) | whether a run of `count` lanes from `from` of a vector of `lanes` lanes is one of its halves, which selection takes (`halved`) |
 | [`packed_at`](#packed_at) | whether a unit computes an operation, as the form `named`, that reads and gives only one lane type |
-| [`widened`](#widened) | whether a unit the build meets that widens its masks computes a comparison and the sign extension of its mask as one operation at a count: a row states the comparison at its lane type, and the unit holds that many lanes of it and of the integer lanes the mask widens to |
+| [`widened`](#widened) | the width of the integer lanes a comparison of `count` lanes of `lane` and the sign extension of its mask are computed at as one operation, as wide as those compared, or as those a lane of a format the build computes elsewhere is compared in (`mirl.target.lowered.mask_lanes`) |
 | [`regrouped`](#regrouped) | whether a unit the build meets computes a conversion packed that reads `from` lanes of `lane` and gives `count` lanes of `to`, as a half extension or a widening sum does (`units.regroups_for`) |
 | [`staged`](#staged) | whether the function being legalised takes an extension `code` of `count` lanes of `from` to `to` stage by stage (`units.staged_for`) |
 | [`timed`](#timed) | whether the function being legalised takes an operation `code` at the vector type `ty` lane by lane as it requires constant time, by its basis's verdict on the lanes of the type or the operation at them |
@@ -173,6 +173,7 @@ pub rec Work {
     layouts: std.collections.vector.Vector[Laid];
     spills:  std.collections.vector.Vector[Spill];
     failed:  opt[mirl.pass.refusal.Error];
+    lowers:  bool;
 }
 ```
 
@@ -191,6 +192,7 @@ a function whose vectors are being legalised
 | `layouts` | `std.collections.vector.Vector[Laid]` | the layout of each type asked of, by its index |
 | `spills` | `std.collections.vector.Vector[Spill]` | the slots the open rewrite stored a value to, read again for its other runs |
 | `failed` | `opt[mirl.pass.refusal.Error]` | the first failure |
+| `lowers` | `bool` | whether the half precision legalisation is still to run, so a lane of a format the build computes elsewhere is packed where that computes it packed (`mirl.target.lowered.packed`) |
 
 ### Spill
 
@@ -435,21 +437,13 @@ whether a unit computes an operation, as the form `named`, that reads and gives 
 ### widened
 
 ```mach
-pub fun widened(w: *Work, code: Opcode, lane: Type, wide: Type, count: u32) bool
+pub fun widened(w: *Work, code: Opcode, lane: Type, count: u32) opt[u32]
 ```
 
-whether a unit the build meets that widens its masks computes a comparison
-and the sign extension of its mask as one operation at a count: a row
-states the comparison at its lane type, and the unit holds that many lanes
-of it and of the integer lanes the mask widens to
-
-| Parameter | |
-| :--- | :--- |
-| `w` | the legalisation at hand |
-| `code` | the comparison |
-| `lane` | the lane type it compares |
-| `wide` | the integer lane type its mask widens to, as wide as lane |
-| `count` | the lanes compared |
+the width of the integer lanes a comparison of `count` lanes of `lane` and the
+sign extension of its mask are computed at as one operation, as wide as those
+compared, or as those a lane of a format the build computes elsewhere is
+compared in (`mirl.target.lowered.mask_lanes`). none where no unit does
 
 ### regrouped
 

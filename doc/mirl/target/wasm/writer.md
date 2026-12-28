@@ -39,6 +39,7 @@ Source: [`src/target/wasm/writer.mach`](../../../../src/target/wasm/writer.mach)
 | [`i32`](#i32) | an i32.const of the low 32 bits of `n` |
 | [`i64`](#i64) | an i64.const of `n` |
 | [`memory`](#memory) | an access of memory 0 at an offset, its alignment in bytes |
+| [`memory_lane`](#memory_lane) | an access of memory 0 at an offset, its alignment in bytes, by one lane of a vector |
 | [`begin`](#begin) | a block, loop or if of no type |
 | [`begin_valued`](#begin_valued) | a block, loop or if of one result of a value type |
 | [`table`](#table) | a br_table of label depths, the default last |
@@ -201,6 +202,14 @@ pub fun memory(w: *Writer, r: u32, offset: u64, align: u64)
 ```
 
 an access of memory 0 at an offset, its alignment in bytes
+
+### memory_lane
+
+```mach
+pub fun memory_lane(w: *Writer, r: u32, offset: u64, align: u64, lane: u32)
+```
+
+an access of memory 0 at an offset, its alignment in bytes, by one lane of a vector
 
 ### begin
 

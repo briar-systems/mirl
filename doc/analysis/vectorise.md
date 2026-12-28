@@ -109,57 +109,56 @@ blends as patterns of it. an extension of a condition is its mask, or the mask's
 stores a value it does not define that no fill writes is one too: each vector stores the splat of that value, every
 lane the bytes a trip stored.
 
-Every vector of the loop holds the trip's lanes, one lane per trip: the most lanes of the loop's narrowest lane type
-the function's code holds on its widest unit (`mirl.target.vector.split_for`), a power of two of at least two, halved
-until every step the vector loop forms is computed packed. so a widening makes the vector holding sixteen bytes the
-pieces holding sixteen lanes of the wider type, a narrowing makes such pieces one vector again, or the loop takes
-fewer lanes a trip, except that a loop storing nothing whose steps only convert, select and reduce is taken only at a
-count that fills some unit's register, the widest unit's or a narrower one's, or not at all (`reduces_only`). each
-step is asked as the vector legalisation takes it for the same function on the same basis, after the served check's
-verdict, so nothing the pass forms is split back into scalar operations (`served_step`): over the runs of its widest
-lane type, each a whole piece of its result, or for a narrowing a part of one that a build of lanes as wide as the
-part puts together packed (`mirl.legal.vector.lanes.joined`), each operand's run cut by a packed shuffle from a wider
-piece holding it, and a unit computing the operation at its lane types holding the run of each
-(`mirl.target.vector.packed`, `holds_for`), by a row the unit does not mark expanded (`mirl.target.vector.direct`): an
-operation served by a sequence of three or more instructions packs, and a program writing it keeps it packed, but
-without a cost model a loop formed on it is no gain. a saturating conversion is admitted expanded, as a unit whose
-rows expand it converts a scalar in as many instructions. each splat of a value the loop does not define, each
-accumulator's reduction and every stream's vector held in pieces are asked the same way, an expanded row admitted, as
-each is taken once outside the trip or is the legalisation's own cut. a conversion no unit computes at its run goes
-through a wider integer (`route`): an extension of an extension of one kind is that extension, and a float conversion
-of a value-keeping extension gives what the conversion gives. a truncation no unit computes at its run goes through
-half its width at a time (`narrow`), but not over registers of two lanes, where the steps take each lane more work
-than the scalar store that narrows it for nothing. an extension wider than twice whose run no unit packs whole is
+Every vector of the loop holds the trip's lanes, one lane per trip: the most lanes of the loop's narrowest lane type the
+function's code holds on its widest unit (`mirl.target.vector.split_for`), a power of two of at least two, halved until
+every step the vector loop forms is computed packed. so a widening makes the vector holding sixteen bytes the pieces
+holding sixteen lanes of the wider type, a narrowing makes such pieces one vector again, or the loop takes fewer lanes a
+trip, except that a loop storing nothing whose steps only convert, select and reduce is taken only at a count that fills
+some unit's register, the widest unit's or a narrower one's, or not at all (`reduces_only`). each step is asked as the
+vector legalisation takes it for the same function on the same basis, after the served check's verdict, so nothing the
+pass forms is split back into scalar operations (`served_step`): over the runs of its widest lane type, of two as wide
+the one of shorter pieces, each a whole piece of its result, or for a narrowing a part of one that a build of lanes as
+wide as the part, or one shuffle of two parts, puts together packed (`mirl.legal.vector.lanes.joined`), each operand's
+run cut by a packed shuffle from a wider piece holding it, and a unit computing the operation at its lane types holding
+the run of each (`mirl.target.vector.packed`, `holds_for`), by a row the unit does not mark expanded
+(`mirl.target.vector.direct`): an operation served by a sequence of three or more instructions packs, and a program
+writing it keeps it packed, but without a cost model a loop formed on it is no gain. a saturating conversion is admitted
+expanded, as a unit whose rows expand it converts a scalar in as many instructions. each splat of a value the loop does
+not define, each accumulator's reduction and every stream's vector held in pieces are asked the same way, an expanded
+row admitted, as each is taken once outside the trip or is the legalisation's own cut. a conversion no unit computes at
+its run goes through a wider integer (`route`): an extension of an extension of one kind is that extension, and a float
+conversion of a value-keeping extension gives what the conversion gives. a truncation no unit computes at its run goes
+through half its width at a time (`narrow`), but not over registers of two lanes, where the steps take each lane more
+work than the scalar store that narrows it for nothing. an extension wider than twice whose run no unit packs whole is
 formed in stages, each doubling the width by the low and high halves of every piece (`mirl.target.vector.staged_for`),
 so a vector of bytes widens to quadwords with no lane leaving a register. a comparison is formed with its mask sign
-extended to integer lanes as wide as those compared, the language's mask of all ones and zeros, as the latch states
-it: the canonical form puts a compare's constant on its right (`mirl.opt.algebraic`) and runs again over the legal ir,
-so a comparison exchanged to a form a unit computes would be exchanged back, and every target states the converse of
-each comparison it computes instead. an unsigned comparison no unit states is formed as the signed one of its operands
-with their sign bits flipped by an exclusive or (`compared`), which orders them the same way. the target must carry
-out an access below its type's alignment, since a vector access states only what its element's alignment and its
-stream prove: a level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base whose
-alignment is known (`mirl.pass.analysis.memory.aligned`), indexed by the stepping parameter and a constant from a
-constant start, states the alignment its first vector's address holds, at most the vector's size. the overlapping tail
-vector ends at the bound and states its element's. that count is the widest level of a chain: after it come the
-narrower links of the chain of units the target states for the narrowest lane type
-(`mirl.target.vector.narrower_for`), the counts that fill some narrower unit's register, each planned the same way and
-left out where a step at it is not computed packed or a check of its count refuses it. so under avx2 a loop of bytes
-runs at 32 lanes and then at 16, and a target stating a wider or a scaled unit adds its count to the chain with no
-change here. where a trip runs and the trips round down to a whole number of the narrowest level's vectors are at
-least one vector, and no pair of its accesses is out of order at the widest level's vector, each level runs a vector
-loop from where the level before it stopped up to the trips its count rounds down to, each lane doing what one trip
-did, the values the loop does not define splat to every lane once ahead of it. a level whose count is half the one
-before it runs at most one vector, so it has no loop. a static distance that a level's vector would read across leaves
-that level out and keeps the narrower ones. then the header is entered with the index the levels reached, so the loop
-runs the trips left, fewer than the narrowest level's count. where redoing a trip changes nothing, a loop with no
-accumulator whose every loaded stream lies apart from every stored one, known so or tested so over the whole loop, the
-trips left are instead one vector of the narrowest level ending at the bound, rewriting what earlier vectors wrote
-with what they wrote, and the header is entered at the bound. two stores that meet are redone in their order within
-the vector, and a store of a trip it does not redo is one an earlier trip made, which the redone ones follow as they
-did. with the destination at or below a source, a vector reads nothing an earlier element wrote that the loop would
-not have read, and with it a vector or more above, every element a vector reads was written, if at all, by an earlier
-vector.
+extended to integer lanes as wide as those compared, the language's mask of all ones and zeros, as the latch states it:
+the canonical form puts a compare's constant on its right (`mirl.opt.algebraic`) and runs again over the legal ir, so a
+comparison exchanged to a form a unit computes would be exchanged back, and every target states the converse of each
+comparison it computes instead. an unsigned comparison no unit states is formed as the signed one of its operands with
+their sign bits flipped by an exclusive or (`compared`), which orders them the same way. the target must carry out an
+access below its type's alignment, since a vector access states only what its element's alignment and its stream prove:
+a level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base whose alignment is
+known (`mirl.pass.analysis.memory.aligned`), indexed by the stepping parameter and a constant from a constant start,
+states the alignment its first vector's address holds, at most the vector's size. the overlapping tail vector ends at
+the bound and states its element's. that count is the widest level of a chain: after it come the narrower links of the
+chain of units the target states for the narrowest lane type (`mirl.target.vector.narrower_for`), the counts that fill
+some narrower unit's register, each planned the same way and left out where a step at it is not computed packed or a
+check of its count refuses it. so under avx2 a loop of bytes runs at 32 lanes and then at 16, and a target stating a
+wider or a scaled unit adds its count to the chain with no change here. where a trip runs and the trips round down to a
+whole number of the narrowest level's vectors are at least one vector, and no pair of its accesses is out of order at
+the widest level's vector, each level runs a vector loop from where the level before it stopped up to the trips its
+count rounds down to, each lane doing what one trip did, the values the loop does not define splat to every lane once
+ahead of it. a level whose count is half the one before it runs at most one vector, so it has no loop. a static distance
+that a level's vector would read across leaves that level out and keeps the narrower ones. then the header is entered
+with the index the levels reached, so the loop runs the trips left, fewer than the narrowest level's count. where
+redoing a trip changes nothing, a loop with no accumulator whose every loaded stream lies apart from every stored one,
+known so or tested so over the whole loop, the trips left are instead one vector of the narrowest level ending at the
+bound, rewriting what earlier vectors wrote with what they wrote, and the header is entered at the bound. two stores
+that meet are redone in their order within the vector, and a store of a trip it does not redo is one an earlier trip
+made, which the redone ones follow as they did. with the destination at or below a source, a vector reads nothing an
+earlier element wrote that the loop would not have read, and with it a vector or more above, every element a vector
+reads was written, if at all, by an earlier vector.
 
 Streams a level loads that walk one array alike (`access.alike`: one base address, stride one, the same terms) lie a
 constant number of lanes apart, and those fewer than the level's count apart share most of their elements with the

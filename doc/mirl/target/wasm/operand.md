@@ -25,7 +25,8 @@ Source: [`src/target/wasm/operand.mach`](../../../../src/target/wasm/operand.mac
 | [`dense`](#dense) | whether a switch is dense enough for one table of its targets: a selector of at most 32 bits whose cases span few values per case |
 | [`checked`](#checked) | whether an operation is an overflow form, its result and whether it overflowed |
 | [`rereads`](#rereads) | whether the code of an instruction reads an operand more than once, or pushes its operands itself |
-| [`order`](#order) | the operands of an instruction in the order its code pushes them, a splat its one value once |
+| [`leading`](#leading) | whether a shuffle gives the first lanes of its first operand in their order, which that operand's own v128 is, as nothing reads a v128 past the lanes of its type |
+| [`order`](#order) | the operands of an instruction in the order its code pushes them, a splat its one value once and a shuffle that is its first operand (`leading`) that one alone |
 | [`result_order`](#result_order) | the results of a placed call in the order its code leaves them, by the operand each is placed at, the rest in result order |
 
 ---
@@ -93,13 +94,30 @@ pushes its operands itself
 | `width` | the width of its first operand, as a switch's selector |
 | `column` | the lane column of its first operand, none where that is no vector |
 
+### leading
+
+```mach
+pub fun leading(m: *Module, b: *Body, d: *InstructionData) bool
+```
+
+whether a shuffle gives the first lanes of its first operand in their order, which that operand's own v128 is, as
+nothing reads a v128 past the lanes of its type
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `b` | the body |
+| `d` | the instruction |
+| **returns** | whether it is such a shuffle |
+
 ### order
 
 ```mach
 pub fun order(m: *Module, b: *Body, d: *InstructionData, out: *std.collections.vector.Vector[usize]) res[bool, std.allocator.Error]
 ```
 
-the operands of an instruction in the order its code pushes them, a splat its one value once
+the operands of an instruction in the order its code pushes them, a splat its one value once and a shuffle that is
+its first operand (`leading`) that one alone
 
 | Parameter | |
 | :--- | :--- |
