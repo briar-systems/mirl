@@ -30,6 +30,7 @@ Uses types from [`mirl.target.basis`](basis.md).
 | :--- | :--- | :--- |
 | [`Error`](#error) | `tag` | why a split was not read |
 | [`Piece`](#piece) | `rec` | the pieces a vector splits into |
+| [`Run`](#run) | `rec` | a run of a vector's lanes |
 | [`Split`](#split) | `tag` | how a build legalises a vector |
 | [`Asked`](#asked) | `rec` | what a function's code asks of the units as it packs an operation |
 
@@ -42,6 +43,7 @@ Uses types from [`mirl.target.basis`](basis.md).
 | [`same_lane`](#same_lane) | whether two lane types are the same |
 | [`split`](#split-1) | how a build splits a vector: to the widest unit it meets that packs the lane type, the one holding the most of the vector's lanes in a piece, the first stated on a tie |
 | [`split_for`](#split_for) | how a function's code splits a vector: as `split` does for the function's selection, past every unit whose vectors of the lane type the function takes lane by lane |
+| [`run_at`](#run_at) | the run a function's code lays a vector's lanes out in from lane `from`, an end of the run before: the piece the rest of the lanes split to (`split_for`), or the one lane, a scalar where the vector has more or no unit holds it |
 | [`native`](#native) | whether a unit computes an operation over packed lanes for a build, by its rows: a row of the opcode at the lane type, giving the lane type a conversion gives, whose condition the build meets |
 | [`packed`](#packed) | whether a function packs an operation on a unit: the unit computes it for the function's selection (`native`), and the function takes neither the row nor the vectors of its lane types lane by lane, as the basis's verdict states |
 | [`direct`](#direct) | whether a function packs an operation on a unit as one instruction of the unit or a pair: it packs it (`packed`) and the row the build admits is not expanded |
@@ -51,6 +53,7 @@ Uses types from [`mirl.target.basis`](basis.md).
 | [`narrower_for`](#narrower_for) | the next link of the chain of units a function's code holds a lane type on, widest first: the most lanes below `lanes` that fill some such unit's register (`filled`), a power of two of at least two, so a run a vector of `lanes` leaves can go on at that count |
 | [`holds_for`](#holds_for) | whether a function's code holds a vector of a lane type and count on a unit: the unit holds it for the function's selection (`holds`), and the function does not take the unit's vectors of the lane type lane by lane |
 | [`halves`](#halves) | whether selection takes either half of a vector a function's code holds on a unit, in order, into a vector of half its lanes: the unit holds the vector for the function (`holds_for`) and states its halves under the build (`Unit.halves`) |
+| [`halved_for`](#halved_for) | whether selection takes either half of a vector of `lanes` lanes, in order, into a vector of half its lanes, and puts two such halves together: a unit holds the vector for the function and states its halves (`halves`), and a unit holds the half |
 | [`untimed`](#untimed) | whether a function of `time` on `b` finds some rule of a row of `code` at lane type `lane` that depends on a value under the modes its code is read under (`basis.Judged.untimed`), so a pass that would form the operation where the function's code held none leaves the code as it was |
 | [`timed_lanewise`](#timed_lanewise) | whether a function of `time` on `b` takes lane by lane, by the basis's verdict, the vectors of lane type `lane` some unit holds or a row of `code` at that lane type |
 | [`regroups_for`](#regroups_for) | whether a function's code computes a conversion packed on a unit that reads `from` lanes of `lane` and gives `count` lanes of `to`, as a half extension (the form `ext.low.u` and the rest) or a widening sum (`ext.sum.u`) does: the unit packs the row (`packed`), and with `formed` by a row that is not expanded and that no rule of serves dependent on a value (`untimed`), as a pass forming the operation asks, and the function's code holds both vectors on the unit (`holds_for`) |
@@ -96,6 +99,24 @@ the pieces a vector splits into
 | :--- | :--- | :--- |
 | `unit` | `*Unit` | the unit that holds each piece |
 | `lanes` | `u32` | the lanes of each piece, lane order kept, so piece k holds lanes k times lanes onward. the last holds what is left, which splits again by its own count |
+
+### Run
+
+```mach
+pub rec Run {
+    from:   u32;
+    count:  u32;
+    scalar: bool;
+}
+```
+
+a run of a vector's lanes
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `from` | `u32` | its first lane |
+| `count` | `u32` | how many lanes it holds |
+| `scalar` | `bool` | it is one lane held as a scalar of the lane type, not as a vector |
 
 ### Split
 
@@ -230,6 +251,25 @@ takes lane by lane
 | `lane` | the vector's lane type |
 | `lanes` | its lane count |
 | **returns** | the split, or why it could not be read |
+
+### run_at
+
+```mach
+pub fun run_at(b: opt[*Basis], time: ConstantTime, c: *Capabilities, lane: opt[LaneType], lanes: u32, from: u32) res[Run, Error]
+```
+
+the run a function's code lays a vector's lanes out in from lane `from`, an end of the run before: the piece the rest
+of the lanes split to (`split_for`), or the one lane, a scalar where the vector has more or no unit holds it
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the function's basis, none when the build has none |
+| `time` | how the function requires constant time |
+| `c` | the target's declarations |
+| `lane` | the vector's lane type, none for one no unit packs |
+| `lanes` | its lane count |
+| `from` | the first lane of the run, below `lanes` |
+| **returns** | the run, all of the lanes for a vector the code holds whole, or why the split could not be read |
 
 ### native
 
@@ -401,6 +441,25 @@ its lanes: the unit holds the vector for the function (`holds_for`) and states i
 | `b` | the function's basis, none when the build has none |
 | `time` | how the function requires constant time |
 | `u` | the unit |
+| `lane` | the lane type |
+| `lanes` | the lane count of the whole vector |
+| **returns** | whether it does, or why a condition or width could not be read |
+
+### halved_for
+
+```mach
+pub fun halved_for(b: opt[*Basis], time: ConstantTime, c: *Capabilities, lane: LaneType, lanes: u32) res[bool, Error]
+```
+
+whether selection takes either half of a vector of `lanes` lanes, in order, into a vector of half its lanes, and puts
+two such halves together: a unit holds the vector for the function and states its halves (`halves`), and a unit holds
+the half
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the function's basis, none when the build has none |
+| `time` | how the function requires constant time |
+| `c` | the target's declarations |
 | `lane` | the lane type |
 | `lanes` | the lane count of the whole vector |
 | **returns** | whether it does, or why a condition or width could not be read |

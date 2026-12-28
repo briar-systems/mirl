@@ -126,6 +126,7 @@ pub rec Context {
     tally:    *Tally;
     clean:    opt[Clean];
     folds:    opt[Folds];
+    family:   bool;
 }
 ```
 
@@ -145,6 +146,7 @@ what a run of a pass reads
 | `tally` | `*Tally` | where a pass that counts what it does adds its counts (`did`), nil where the build asks for no report |
 | `clean` | `opt[Clean]` | the cleanup the row of a module run states for scratch functions (`Clean`), none for any other run |
 | `folds` | `opt[Folds]` | whether the family's code names an address in the memory operand of its access (`mirl.target.folding`), none where nothing is told |
+| `family` | `bool` | whether the run is past the neutral rows and in the family's own, whose legalisations leave only what the target computes as it stands |
 
 ### Clean
 

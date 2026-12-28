@@ -83,6 +83,13 @@
 # `vredor`), made where the function's vector units pack that reduction at the vector's lanes as it stands
 # (`mirl.transform.packs.served_whole`), so the vector legalisation never splits it back into the lanes it read.
 #
+# a build whose every lane is a `vextract` of one or two vectors of one type is their `vshuffle`, or the one vector
+# where the lanes are its own in order, where the shuffle takes fewer shuffles, extracts and inserts than the build and
+# the extracts nothing else reads, as the vector legalisation will take it (`mirl.target.shuffled.steps`). this runs
+# only ahead of the legalisations, which take a wide shuffle apart (`Context.family`). a secret build in a function that
+# requires constant time stays, since a rule may load the indices of a shuffle into a register of its own, which
+# selection marks as secret as the result, and risc-v's `vrgather.vv` takes no secret index.
+#
 # truths (`mirl.opt.truth`): an equality or inequality of a truth widened by `ext.u` or `ext.s` against zero or its true
 # value is the truth or its negation, an equality or inequality with a constant of a `select` whose arms are constants,
 # or selects of them in turn, is the condition, its negation or a constant, and of nested ones the select of the
@@ -166,6 +173,7 @@ use mirl.ir.opcode.rule.Trap;
 use mirl.ir.opcode.table;
 use mirl.ir.type.format;
 use mirl.ir.type.format.Binary;
+use mirl.ir.type.format.Format;
 use mirl.ir.type.format.Nans;
 use type_table: mirl.ir.type.table;
 use mirl.ir.type.table.Type;
@@ -191,8 +199,12 @@ use mirl.pass.record.Time;
 use mirl.pass.record.Unit;
 use mirl.pass.refusal;
 use mirl.target.capability.Capabilities;
+use mirl.target.capability.LaneType;
+use mirl.target.shuffled;
 use mirl.target.steps.signed;
 use mirl.target.steps.wrap;
+use mirl.target.vector.Asked;
+use mirl.target.vector.Run;
 use mirl.transform.emit;
 use mirl.transform.emit.Lane;
 use mirl.transform.emit.Site;
@@ -227,6 +239,8 @@ pub val ALGEBRAIC: Pass = Pass{name: "algebraic", kind: Kind.optimise{}, scope: 
 #                operation on the other two operands combined
 # reciprocal:    a float quotient by a power of two, which becomes the product
 #                by this constant, its exact reciprocal
+# reordered:     a build of the lanes of one or two vectors, which becomes
+#                their shuffle
 # formed:        a value of up to FORMED operations, the last in the
 #                instruction's place
 tag Found: u8 {
@@ -243,7 +257,19 @@ tag Found: u8 {
     offset:     Value;
     carried:    Carried;
     reciprocal: Value;
+    reordered:  Reordered;
     formed:     Formed;
+}
+
+# a shuffle a build of extracted lanes is
+# ---
+# a:    the vector its first lane is of
+# b:    the other vector, or `a` again where one gives every lane
+# list: for each lane of the build its lane of the two taken as one run
+rec Reordered {
+    a:    Value;
+    b:    Value;
+    list: Slice[u32];
 }
 
 # the most operations a formed value is made of
@@ -505,6 +531,15 @@ fun chained(w: *Work, d: *InstructionData) res[Found, refusal.Error] {
     ret res[Found, refusal.Error].ok{Found.regroup{Regroup{inner: x, constant: b, operand: opt_inner.some.operands.data[0], folded: res_folded.ok.some}}};
 }
 
+# a lane of a vector
+# ---
+# of:   the vector
+# lane: the lane
+rec Taken {
+    of:   Value;
+    lane: u32;
+}
+
 # the most lanes an or is read as the reduction of
 val LANED: u32 = 64;
 
@@ -570,6 +605,138 @@ fun laned(w: *Work, d: *InstructionData) res[Found, refusal.Error] {
     var f: Formed;
     push(?f, table.REDUCE_OR, Ref.value{x}, Ref.value{x}, Ref.value{x}, 1);
     ret res[Found, refusal.Error].ok{Found.formed{f}};
+}
+
+# the lane a value is, by the `vextract` giving it, none for any other value
+fun extracted(w: *Work, v: Value) opt[Taken] {
+    val def: Def = w.b.values.data[v].def;
+    if (!(sel def.result)) { ret opt[Taken].none{}; }
+    val d: *InstructionData = ?w.b.instructions.data[def.result.instruction];
+    if (d.opcode != table.VEXTRACT || d.operands.len != 1 || d.immediates.len != 1) { ret opt[Taken].none{}; }
+    if (d.metadata.flags.volatile || d.metadata.flags.kept)                         { ret opt[Taken].none{}; }
+    val imm: Immediate = d.immediates.data[0];
+    if (!(sel imm.lane)) { ret opt[Taken].none{}; }
+    ret opt[Taken].some{Taken{of: d.operands.data[0], lane: imm.lane}};
+}
+
+# the vector a type is, none for any other
+fun vector_of(w: *Work, ty: Type) res[opt[type_table.Vector], refusal.Error] {
+    val res_shape: res[type_table.Shape, type_table.Error] = type_table.shape(?w.m.types, ty);
+    if (sel res_shape.err)       { ret res[opt[type_table.Vector], refusal.Error].err{refusal.Error.ir{module.Error.types{res_shape.err}}}; }
+    if (sel res_shape.ok.vector) { ret res[opt[type_table.Vector], refusal.Error].ok{opt[type_table.Vector].some{res_shape.ok.vector}}; }
+    ret res[opt[type_table.Vector], refusal.Error].ok{opt[type_table.Vector].none{}};
+}
+
+# a build whose every lane is extracted from one or two vectors of one type, as their shuffle, where that takes fewer
+# steps than the build does (`pays`), or as the one vector whose lanes it is in order
+fun reordered(w: *Work, d: *InstructionData) res[Found, refusal.Error] {
+    val nothing: res[Found, refusal.Error] = nothing_found();
+    if (w.c.family) { ret nothing; }
+    val n:   usize = d.operands.len;
+    val old: Value = d.results.data[0];
+    val ty:  Type  = w.b.values.data[old].type;
+    if (module.secret_in(w.m, w.f, w.b.values.data[old].secret)) { ret nothing; }
+    val res_vector_of: res[opt[type_table.Vector], refusal.Error] = vector_of(w, ty);
+    if (sel res_vector_of.err)                            { ret res[Found, refusal.Error].err{res_vector_of.err}; }
+    if (sel res_vector_of.ok.none)                        { ret nothing; }
+    if (n < 2 || res_vector_of.ok.some.lanes::usize != n) { ret nothing; }
+    val opt_first: opt[Taken] = extracted(w, d.operands.data[0]);
+    if (sel opt_first.none) { ret nothing; }
+    val from:       Type                                       = w.b.values.data[opt_first.some.of].type;
+    val res_source: res[opt[type_table.Vector], refusal.Error] = vector_of(w, from);
+    if (sel res_source.err)     { ret res[Found, refusal.Error].err{res_source.err}; }
+    if (sel res_source.ok.none) { ret nothing; }
+    val inputs: u32 = res_source.ok.some.lanes;
+
+    # the two vectors and the lane of them each lane of the build is
+    val res_list: res[*u32, allocator.Error] = allocator.zallocate[u32](w.scratch, n);
+    if (sel res_list.err) { ret res[Found, refusal.Error].err{refusal.Error.alloc{res_list.err}}; }
+    var r:     Reordered = Reordered{a: opt_first.some.of, b: opt_first.some.of, list: Slice[u32]{data: res_list.ok, size: n}};
+    var whole: bool      = type_table.same(from, ty);
+    var k:     usize     = 0;
+    for (k < n) {
+        val opt_lane: opt[Taken] = extracted(w, d.operands.data[k]);
+        if (sel opt_lane.none) { ret nothing; }
+        val x: Value = opt_lane.some.of;
+        if (x != r.a && r.b == r.a) { r.b = x; }
+        if (x != r.a && x != r.b)   { ret nothing; }
+        r.list.data[k] = opt_lane.some.lane;
+        if (x != r.a) { r.list.data[k] = inputs + opt_lane.some.lane; }
+        whole = whole && r.list.data[k] == k::u32;
+        k     = k + 1;
+    }
+    if (!type_table.same(w.b.values.data[r.b].type, from)) { ret nothing; }
+    if (whole)                                             { ret res[Found, refusal.Error].ok{Found.value{r.a}}; }
+
+    val res_pays: res[bool, refusal.Error] = pays(w, d, ?r, res_source.ok.some, n::u32);
+    if (sel res_pays.err) { ret res[Found, refusal.Error].err{res_pays.err}; }
+    if (!res_pays.ok)     { ret nothing; }
+    ret res[Found, refusal.Error].ok{Found.reordered{r}};
+}
+
+# whether a shuffle of vectors `from` into `n` lanes takes fewer steps than the build it stands for, each shuffle,
+# extract and insert one
+fun pays(w: *Work, d: *InstructionData, r: *Reordered, from: type_table.Vector, n: u32) res[bool, refusal.Error] {
+    var format:   Format;
+    val opt_lane: opt[LaneType] = packs.lane_of(w.m, from.element, ?format);
+    if (sel opt_lane.none) { ret res[bool, refusal.Error].ok{false}; }
+    var a:        Asked                           = packs.asked(w.c, w.f, false);
+    val res_held: res[Slice[Run], shuffled.Error] = shuffled.layout(?a, opt_lane, from.lanes, w.scratch);
+    if (sel res_held.err) { ret res[bool, refusal.Error].err{unplanned(res_held.err)}; }
+    val res_runs: res[Slice[Run], shuffled.Error] = shuffled.layout(?a, opt_lane, n, w.scratch);
+    if (sel res_runs.err) { ret res[bool, refusal.Error].err{unplanned(res_runs.err)}; }
+    var o:     shuffled.Order = shuffled.Order{a: ?a, lowers: true, lane: opt_lane, same: r.a == r.b, inputs: from.lanes, list: r.list, held: res_held.ok, scratch: w.scratch};
+    var now:   u32            = freed(w, d);
+    var after: u32            = 0;
+    var k:     usize          = 0;
+    for (k < res_runs.ok.size) {
+        val run:       Run                      = res_runs.ok.data[k];
+        val res_steps: res[u32, shuffled.Error] = shuffled.steps(?o, run);
+        if (sel res_steps.err) { ret res[bool, refusal.Error].err{unplanned(res_steps.err)}; }
+        after = after + res_steps.ok;
+        now   = now + inserts(r, run);
+        k     = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{after < now};
+}
+
+# the inserts a run of a build takes, one a lane, one for a lane the run repeats and none for one held as a scalar
+fun inserts(r: *Reordered, run: Run) u32 {
+    if (run.scalar) { ret 0; }
+    var k: u32 = 1;
+    for (k < run.count) {
+        if (r.list.data[run.from + k] != r.list.data[run.from]) { ret run.count; }
+        k = k + 1;
+    }
+    ret 1;
+}
+
+# the extracts of a build's lanes that nothing but the build reads
+fun freed(w: *Work, d: *InstructionData) u32 {
+    var out: u32   = 0;
+    var k:   usize = 0;
+    for (k < d.operands.len) {
+        val v:     Value = d.operands.data[k];
+        var first: usize = 0;
+        var reads: usize = 0;
+        var j:     usize = d.operands.len;
+        for (j > 0) {
+            j = j - 1;
+            if (d.operands.data[j] == v) {
+                first = j;
+                reads = reads + 1;
+            }
+        }
+        if (first == k && w.b.values.data[v].uses.len == reads) { out = out + 1; }
+        k = k + 1;
+    }
+    ret out;
+}
+
+# why a shuffle could not be planned, as the pass refuses
+fun unplanned(e: shuffled.Error) refusal.Error {
+    if (sel e.alloc) { ret refusal.Error.alloc{e.alloc}; }
+    ret packs.unread();
 }
 
 # the instruction a value is the one result of, open to a rewrite and of opcode `code` with two operands, none for
@@ -672,6 +839,7 @@ fun unary(w: *Work, d: *InstructionData, row: *Row, a: Algebra) Found {
 fun find(w: *Work, d: *InstructionData) res[Found, refusal.Error] {
     if (d.opcode == table.EXTRACT) { ret projected(w, d); }
     if (d.opcode == table.SELECT)  { ret selected(w, d); }
+    if (d.opcode == table.VBUILD)  { ret reordered(w, d); }
     val opt_opcode_at: opt[*Row] = table.at(d.opcode);
     if (sel opt_opcode_at.none) { ret res[Found, refusal.Error].ok{Found.nothing{}}; }
     val row: *Row    = opt_opcode_at.some;
@@ -1804,6 +1972,11 @@ fun rebuild(w: *Work, i: Instruction, found: Found) err[refusal.Error] {
     or (sel found.rotate)     { made = emit.binary(w.site, found.rotate.opcode, found.rotate.operand, count); }
     or (sel found.offset)     { made = emit.binary(w.site, table.ADD, a, found.offset); }
     or (sel found.reciprocal) { made = emit.binary(w.site, table.FMUL, a, found.reciprocal); }
+    or (sel found.reordered) {
+        var ops: [2]Value     = [2]Value{found.reordered.a, found.reordered.b};
+        var imm: [2]Immediate = [2]Immediate{Immediate.ty{ty}, Immediate.lanes{found.reordered.list}};
+        made = emit.result(w.site, emit.emit(w.site, table.VSHUFFLE, Slice[Value]{data: ?ops[0], size: $length_of(ops)}, Slice[Immediate]{data: ?imm[0], size: $length_of(imm)}), 0);
+    }
     or (sel found.recast) {
         if (one) { made = emit.convert(w.site, found.recast, a, ty); }
         or       { made = emit.binary(w.site, found.recast, a, b); }
@@ -1930,8 +2103,8 @@ fun numeric(w: *Work, ty: Type) res[bool, refusal.Error] {
 
 # act on what an instruction was found to give
 fun apply(w: *Work, i: Instruction, found: Found) err[refusal.Error] {
-    if (sel found.formed)                                                                                                                               { ret form(w, i, found.formed); }
-    if (sel found.converse || sel found.shift || sel found.recast || sel found.rotate || sel found.offset || sel found.carried || sel found.reciprocal) { ret rebuild(w, i, found); }
+    if (sel found.formed)                                                                                                                                                      { ret form(w, i, found.formed); }
+    if (sel found.converse || sel found.shift || sel found.recast || sel found.rotate || sel found.offset || sel found.carried || sel found.reciprocal || sel found.reordered) { ret rebuild(w, i, found); }
     val old:    Value = w.b.instructions.data[i].results.data[0];
     val ty:     Type  = w.b.values.data[old].type;
     val secret: bool  = module.secret_in(w.m, w.f, w.b.values.data[old].secret);
