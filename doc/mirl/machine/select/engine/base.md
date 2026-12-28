@@ -23,7 +23,8 @@ Uses types from [`mirl.ir.id`](../../../ir/id.md), [`mirl.ir.opcode.row`](../../
 | [`pure`](#pure) | whether an instruction of an opcode neither traps nor touches memory |
 | [`context_of`](#context_of) | the selector's context, none for a selection with none |
 | [`reached`](#reached) | a refusal of the table's reach as selection's, the allocator's refusal kept as the allocator's |
-| [`hold_for`](#hold_for) | the row of the table's holds that holds a type, its one row the build meets |
+| [`hold_of`](#hold_of) | the row of the table's holds that holds a type, its one row the build meets, none where the build meets none |
+| [`hold_for`](#hold_for) | the row of the table's holds that holds a type (`hold_of`), a refusal where the build meets none |
 
 ---
 
@@ -126,11 +127,19 @@ pub fun reached(e: mirl.machine.select.reach.Error) Error
 
 a refusal of the table's reach as selection's, the allocator's refusal kept as the allocator's
 
+### hold_of
+
+```mach
+pub fun hold_of(st: *State, ty: Type) res[opt[u32], *Error]
+```
+
+the row of the table's holds that holds a type, its one row the build meets, none where the build meets none
+
 ### hold_for
 
 ```mach
 pub fun hold_for(st: *State, ty: Type) res[u32, *Error]
 ```
 
-the row of the table's holds that holds a type, its one row the build meets
+the row of the table's holds that holds a type (`hold_of`), a refusal where the build meets none
 

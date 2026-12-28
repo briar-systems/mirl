@@ -60,11 +60,11 @@ Source: [`src/target/register/x86/kmask.mach`](../../../../../src/target/registe
 | `EM_LE_U_W16` | `[1]Emit` | `[1]Emit{...}` |  |
 | `EM_GE_U_W16` | `[1]Emit` | `[1]Emit{...}` |  |
 | `EM_EQ_W32` | `[1]Emit` | `[1]Emit{...}` |  |
-| `EM_NE_W32` | `[2]Emit` | `[2]Emit{...}` |  |
+| `EM_NE_W32` | `[1]Emit` | `[1]Emit{...}` |  |
 | `EM_LT_S_W32` | `[1]Emit` | `[1]Emit{...}` |  |
 | `EM_GT_S_W32` | `[1]Emit` | `[1]Emit{...}` |  |
-| `EM_LE_S_W32` | `[2]Emit` | `[2]Emit{...}` |  |
-| `EM_GE_S_W32` | `[2]Emit` | `[2]Emit{...}` |  |
+| `EM_LE_S_W32` | `[1]Emit` | `[1]Emit{...}` |  |
+| `EM_GE_S_W32` | `[1]Emit` | `[1]Emit{...}` |  |
 | `EM_LT_U_W32` | `[1]Emit` | `[1]Emit{...}` |  |
 | `EM_GT_U_W32` | `[1]Emit` | `[1]Emit{...}` |  |
 | `EM_LE_U_W32` | `[1]Emit` | `[1]Emit{...}` |  |

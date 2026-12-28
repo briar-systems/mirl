@@ -105,6 +105,9 @@ Source: [`src/target/register/x86/count.mach`](../../../../../src/target/registe
 | `E_SHL_W16_SPLAT_32` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_SHR_U_W16_SPLAT_32` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_SHR_S_W16_SPLAT_32` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_SHL_W16_LANE_32` | `[2]Emit` | `[2]Emit{...}` | the same count held as a vector, its low lane zero extended to the quadword the shift reads |
+| `E_SHR_U_W16_LANE_32` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SHR_S_W16_LANE_32` | `[2]Emit` | `[2]Emit{...}` |  |
 | `E_SHR_S_W64_IMM_SIGN` | `[5]Emit` | `[5]Emit{...}` |  |
 | `E_SHR_S_W64_IMM_SIGN_32` | `[5]Emit` | `[5]Emit{...}` |  |
 
