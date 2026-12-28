@@ -42,6 +42,17 @@ ext.high.u: an ext.u to lanes twice as wide of a shuffle of one vector with
 slide:      a shuffle of two vectors of its own lane count taking lanes
             `k` to `k + n - 1` of the two joined, `0 < k < n`, reading the
             two: the vector `k` lanes past the start of the first
+shl.known:  a shl of a vector that shifts every lane by one known count
+            below the width of a lane, reading the vector and the counts,
+            and shr.u.known and shr.s.known the same of a right shift. each
+            is a shift by one count too (`wider`)
+shl.one:    a shl of a vector that shifts every lane by one count, reading
+            the vector and the counts, and shr.u.one and shr.s.one the same
+            of a shr.u and a shr.s
+join:       a shuffle of two vectors giving every lane of the first and then
+            every lane of the second, reading the two
+cut:        a shuffle giving some lanes of its first operand, a run of them
+            in order past the first, reading that operand
 
 Source: [`src/ir/form.mach`](../../../src/ir/form.mach)
 
@@ -59,6 +70,9 @@ Source: [`src/ir/form.mach`](../../../src/ir/form.mach)
 | [`halving`](#halving) | whether a form is a half extension, the form `ext.low.u` and the rest |
 | [`high`](#high) | whether a half extension extends the high half |
 | [`slid_by`](#slid_by) | the lanes a slide's shuffle moves its first operand down by, `k` of `mirl.ir.form`'s slide, none where the shuffle is no slide: two operands and a result of one lane count `n`, taking lanes `k` to `k + n - 1` of the two joined, `0 < k < n` |
+| [`one_shift`](#one_shift) | the form a shift of every lane by one count is, by one known below the lanes' width where `known`, `WHOLE` for any other operation |
+| [`known_shift`](#known_shift) | whether a form is a shift by one known count |
+| [`wider`](#wider) | the form every instruction of form `f` also is, whose row holds for it where no row states `f`: a shift by one count for one by a known count, and otherwise `WHOLE`, the opcode itself |
 | [`root`](#root) | the opcode of a form's root |
 | [`name`](#name) | how text and diagnostics spell a form, empty for `WHOLE` |
 | [`matched`](#matched-1) | the instructions of a body a form matches at a root, none where the root is not the form |
@@ -84,9 +98,17 @@ Source: [`src/ir/form.mach`](../../../src/ir/form.mach)
 | `EXT_LOW_S` | `Form` | `5` |  |
 | `EXT_HIGH_S` | `Form` | `6` |  |
 | `SLIDE` | `Form` | `7` |  |
+| `SHL_KNOWN` | `Form` | `8` |  |
+| `SHR_U_KNOWN` | `Form` | `9` |  |
+| `SHR_S_KNOWN` | `Form` | `10` |  |
+| `SHL_ONE` | `Form` | `11` |  |
+| `SHR_U_ONE` | `Form` | `12` |  |
+| `SHR_S_ONE` | `Form` | `13` |  |
+| `JOIN` | `Form` | `14` |  |
+| `CUT` | `Form` | `15` |  |
 | `MOST_PARTS` | `u32` | `5` | the most parts and leaves a form has |
 | `MOST_LEAVES` | `u32` | `4` |  |
-| `SHAPES` | `[8]Shape` | `[8]Shape{...}` |  |
+| `SHAPES` | `[16]Shape` | `[16]Shape{...}` |  |
 
 ## Types
 
@@ -211,6 +233,32 @@ pub fun slid_by(m: *Module, b: *Body, d: *InstructionData) opt[u32]
 the lanes a slide's shuffle moves its first operand down by, `k` of `mirl.ir.form`'s slide, none where the
 shuffle is no slide: two operands and a result of one lane count `n`, taking lanes `k` to `k + n - 1` of the two
 joined, `0 < k < n`
+
+### one_shift
+
+```mach
+pub fun one_shift(code: Opcode, known: bool) Form
+```
+
+the form a shift of every lane by one count is, by one known below the lanes' width where `known`, `WHOLE` for any
+other operation
+
+### known_shift
+
+```mach
+pub fun known_shift(f: Form) bool
+```
+
+whether a form is a shift by one known count
+
+### wider
+
+```mach
+pub fun wider(f: Form) Form
+```
+
+the form every instruction of form `f` also is, whose row holds for it where no row states `f`: a shift by one count
+for one by a known count, and otherwise `WHOLE`, the opcode itself
 
 ### root
 

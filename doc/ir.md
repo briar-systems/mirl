@@ -254,6 +254,14 @@ A target states a form it computes packed as a row keyed by the root's opcode an
 | ext.low.s | `ext.s` of a `vshuffle` | the shuffle reads one vector twice and takes its low half in order | the vector |
 | ext.high.s | `ext.s` of a `vshuffle` | the shuffle reads one vector twice and takes its high half in order | the vector |
 | slide | `vshuffle` | the shuffle reads two vectors of its result's lane count and takes, in order, a run of that many lanes starting past the first lane of the first and ending within the second | the two vectors |
+| shl.known | `shl` | the second operand holds one known integer below the width of a lane in every lane (`mirl.ir.uniform.bits`). it is a shl.one too, so a row of that states it where none states this form | the vector, the counts |
+| shr.u.known | `shr.u` | the same | the vector, the counts |
+| shr.s.known | `shr.s` | the same | the vector, the counts |
+| shl.one | `shl` | the second operand holds one value in every lane, read off how it is made (`mirl.ir.uniform`) | the vector, the counts |
+| shr.u.one | `shr.u` | the same | the vector, the counts |
+| shr.s.one | `shr.s` | the same | the vector, the counts |
+| join | `vshuffle` | the shuffle gives every lane of its first operand and then every lane of its second | the two vectors |
+| cut | `vshuffle` | the shuffle gives fewer lanes than its first operand holds, a run of that operand's lanes in order past the first | the first operand |
 
 
 ## 6. Semantics

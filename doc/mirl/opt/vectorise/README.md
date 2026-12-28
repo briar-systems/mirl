@@ -24,6 +24,7 @@ The directory's root module is [`mirl.opt.vectorise`](../vectorise.md).
 | [`pairs`](pairs.md) | the pairs of accesses whose order a vector trip changes |
 | [`pick`](pick.md) | steps that choose lanes by a mask |
 | [`plan`](plan.md) | legality and construction of vector steps |
+| [`price`](price.md) | what a trip of a loop takes in instructions, as it is and at the lanes of a level |
 | [`reduce`](reduce.md) | recognise reductions and plan their accumulators |
 | [`route`](route.md) | target support for packed operations and masks |
 | [`search`](search.md) | search loops: a loop the pass does not take whose trip, walked from its header, does nothing but step until a test that varies from trip to trip, has a search extracted ahead of it that runs those trips as a loop the pass takes (`extract`), the loop itself running from where the search leaves (doc/analysis/vectorise.md) |

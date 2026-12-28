@@ -16,7 +16,7 @@ lying the same elements as the highest one takes its vector
 the bytes a carried vector holds were read a trip earlier, so every stream of the group must lie apart from every one
 the loop stores (`mirl.opt.vectorise.pairs.unstored`): a store a test only proves a vector's length away could still
 write a byte the carried vector holds. a stream is slid only where the function's code computes the slide at the
-level's count on one unit as one instruction or a pair (`packs.packed_any` with `direct`) and its own vector at the
+level's count on one unit in no more than `PAIR` instructions and its own vector at the
 level is not proven aligned to the vector's size (`generate.vector_align`): an aligned vector load splits no cache
 line and costs a load where the slide costs a shuffle, while a misaligned one may cost two
 

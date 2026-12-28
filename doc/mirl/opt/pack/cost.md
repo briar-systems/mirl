@@ -54,9 +54,9 @@ pub fun served(w: *Work, at: Block) res[bool, mirl.pass.refusal.Error]
 ```
 
 whether the function's code computes every node of the group's tree packed, the tree is of the kind the visit seeks,
-computing some operation or a move of a run of loads, and its vector form costs less than its lanes do alone. each
-node costs one and each lane of it one where it is scalar, a gather one per lane, and a long operation `HELD` either
-way in a block that `turns`.
+computing some operation or a move of a run of loads, and its vector form costs less than its lanes do alone. an
+operation costs what its row states over the lanes and over one of them (`mirl.target.vector.Price`), a long one
+`HELD` times that in a block that `turns`, a load and a splat one, and a gather one per lane.
 a root that stores costs the same, and one whose lanes are read costs the taking out of each lane
 
 | Parameter | |

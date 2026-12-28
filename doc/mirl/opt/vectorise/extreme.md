@@ -19,7 +19,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
-| [`kept`](#kept-1) | how an accumulator that reduces by `reduce`, a minimum or maximum of integers, keeps `c` lanes of `lane` by one operation: its own where that is computed packed, or the one of the other signedness where that, the flip of the trip's lanes and the reduction of flipped lanes are |
+| [`kept`](#kept-1) | how an accumulator that reduces by `reduce`, a minimum or maximum of integers, keeps `c` lanes of `lane` by one operation in the fewest instructions: its own, or the one of the other signedness where that, the flip of the trip's lanes and the reduction of flipped lanes are computed packed |
 | [`extreme_code`](#extreme_code) | the lanewise operation select `i` of the trip is: the minimum or maximum of the two values it chooses between, where its condition is the ordering of the two, or of one and what the other holds to a bound (`bounded`), and the function's code computes the operation packed at `c` lanes |
 | [`only_extremes`](#only_extremes) | whether every reader of condition `v` is a select of the trip that is one operation of what `v` orders (`extreme_code`), so the vector loop forms no mask of it |
 
@@ -52,8 +52,8 @@ pub fun kept(x: *Run, reduce: Opcode, lane: Type, c: u32) res[opt[Kept], mirl.pa
 ```
 
 how an accumulator that reduces by `reduce`, a minimum or maximum of integers, keeps `c` lanes of `lane` by one
-operation: its own where that is computed packed, or the one of the other signedness where that, the flip of the
-trip's lanes and the reduction of flipped lanes are
+operation in the fewest instructions: its own, or the one of the other signedness where that, the flip of the trip's
+lanes and the reduction of flipped lanes are computed packed
 
 | Parameter | |
 | :--- | :--- |

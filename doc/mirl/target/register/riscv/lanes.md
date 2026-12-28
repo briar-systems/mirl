@@ -36,7 +36,9 @@ signed less from the sign of d ^ ((a ^ b) \& (d ^ a)), d = a - b. unsigned
 less from the sign of (~a \& b) | ((~a | b) \& d) (hacker's delight 2-12).
 less or equal as the complement of less with the operands exchanged. vsra
 takes five bits of count, so a 64 bit lane spreads by vsra.vx of 63 set by
-addi. a shift by a count per lane shifts by the count modulo w and fixes
+addi. a shift of every lane by one known count below w is one instruction, or
+two where the count takes six bits. a shift by a count per lane shifts by the
+count modulo w and fixes
 the lanes whose count is w or more, read unsigned: (count >> log2 w) - 1 is
 negative only where the count is below w, so its spread keeps the left and
 logical right shifts through vand, and the spread of -(count >> log2 w), all
@@ -78,6 +80,9 @@ Uses types from [`mirl.machine.vstate`](../../../machine/vstate.md).
 | [`result_bytes`](#result_bytes) | the bytes of the vector a load gives, the length of a load of bytes |
 | [`stored_bytes`](#stored_bytes) | the bytes of the vector a store writes, the length of a store of bytes |
 | [`lane`](#lane) | the lane, the offset of a slide |
+| [`count`](#count) | the count a shift root shifts every lane by, where it is one known integer (`mirl.ir.uniform.bits`) below the lane's width, the range vsll, vsrl and vsra read a count in |
+| [`one_count`](#one_count) | whether the root shifts every lane by one known count (`count`) |
+| [`near_count`](#near_count) | whether the root shifts every lane by one known count (`count`) of five bits, the immediate of vsll.vi, vsrl.vi and vsra.vi |
 | [`lane_after`](#lane_after) | the lane plus one, the vector length an insert writes up to |
 | [`lane_zero`](#lane_zero) | the root names lane 0 |
 | [`single`](#single) | the root reduces a vector of one lane, or of more |
@@ -580,6 +585,21 @@ Uses types from [`mirl.machine.vstate`](../../../machine/vstate.md).
 | `E_SHR_S_W16` | `[5]Emit` | `[5]Emit{...}` |  |
 | `E_SHR_S_W32` | `[5]Emit` | `[5]Emit{...}` |  |
 | `E_SHR_S_W64` | `[6]Emit` | `[6]Emit{...}` |  |
+| `E_SHL_ONE_W8` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHL_ONE_W16` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHL_ONE_W32` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHL_ONE_W64` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHL_ONE_W64_R` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SHR_U_ONE_W8` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHR_U_ONE_W16` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHR_U_ONE_W32` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHR_U_ONE_W64` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHR_U_ONE_W64_R` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SHR_S_ONE_W8` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHR_S_ONE_W16` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHR_S_ONE_W32` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHR_S_ONE_W64` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SHR_S_ONE_W64_R` | `[2]Emit` | `[2]Emit{...}` |  |
 | `N_EXT_S_GT_UP0O0` | `[2]Node` | `[2]Node{...}` |  |
 | `N_EXT_S_GT_SP0O0` | `[2]Node` | `[2]Node{...}` |  |
 | `N_EXT_S_GE_UP0O0` | `[2]Node` | `[2]Node{...}` |  |
@@ -755,6 +775,38 @@ pub fun lane(mt: *Match) opt[i64]
 ```
 
 the lane, the offset of a slide
+
+### count
+
+```mach
+pub fun count(mt: *Match) opt[i64]
+```
+
+the count a shift root shifts every lane by, where it is one known integer
+(`mirl.ir.uniform.bits`) below the lane's width, the range vsll, vsrl and vsra
+read a count in
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the count is read from |
+| **returns** | the count, none when it is no one known integer or shifts every bit out |
+
+### one_count
+
+```mach
+pub fun one_count(mt: *Match) bool
+```
+
+whether the root shifts every lane by one known count (`count`)
+
+### near_count
+
+```mach
+pub fun near_count(mt: *Match) bool
+```
+
+whether the root shifts every lane by one known count (`count`) of five bits,
+the immediate of vsll.vi, vsrl.vi and vsra.vi
 
 ### lane_after
 

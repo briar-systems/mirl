@@ -51,6 +51,9 @@ Uses types from [`mirl.ir.type.format`](../ir/type/format.md).
 | [`integer_bits`](#integer_bits) | the width of the integers a conversion between integer lanes and lanes of a held format is made at, packed: the integers' own where a unit converts between the two, and otherwise, for integers narrower than the format, the format's width where the integers are extended to it and converted as signed ones, or the format is converted to signed ones, each held to the range of the narrow integers and truncated, all packed |
 | [`held_whole`](#held_whole) | whether a unit holds a vector of `lanes` lanes whole, the piece a function's code splits it to |
 | [`packed`](#packed) | whether a function's code computes an operation packed, over lanes the build holds as one unit does it (`mirl.target.vector.packed_any`), and over lanes of a format it computes elsewhere once legalised |
+| [`price`](#price) | what an operation a function's code computes packed takes (`packed`): over lanes the build holds what its row states, and over lanes of a format it computes elsewhere one instruction either way, since the code takes the same steps for one lane as for a vector of them |
+| [`scalar_length`](#scalar_length) | the instructions one lane of an operation takes as a scalar, one where its lanes are of a format the build computes elsewhere, as `price` counts it |
+| [`price_mask`](#price_mask) | what a comparison and the widening of its mask take as one operation (`mask_lanes`), as `price` counts it |
 | [`mask_lanes`](#mask_lanes) | the width of the integer lanes a function's code widens a comparison's mask to with the comparison as one operation, as a unit that widens its masks does: as wide as the lanes compared, or for lanes of a format the build computes elsewhere as wide as those it compares, where a truncation to lanes as wide as the format's own is packed too |
 
 ---
@@ -247,6 +250,33 @@ whether a function's code computes an operation packed, over lanes the build hol
 | `lanes` | the lane type of each vector it reads and gives, a mask's condition among them |
 | `counts` | the lane count of each, one for each lane type |
 | **returns** | whether it does, or why a condition or a width could not be read |
+
+### price
+
+```mach
+pub fun price(a: *Asked, code: Opcode, named: Form, lane: LaneType, to: LaneType, lanes: Slice[LaneType], counts: Slice[u32]) res[opt[Price], Error]
+```
+
+what an operation a function's code computes packed takes (`packed`): over lanes the build holds what its row states,
+and over lanes of a format it computes elsewhere one instruction either way, since the code takes the same steps
+for one lane as for a vector of them
+
+### scalar_length
+
+```mach
+pub fun scalar_length(a: *Asked, code: Opcode, lane: LaneType, to: LaneType) res[u32, Error]
+```
+
+the instructions one lane of an operation takes as a scalar, one where its lanes are of a format the build computes
+elsewhere, as `price` counts it
+
+### price_mask
+
+```mach
+pub fun price_mask(a: *Asked, code: Opcode, lane: LaneType, lanes: u32) res[opt[Price], Error]
+```
+
+what a comparison and the widening of its mask take as one operation (`mask_lanes`), as `price` counts it
 
 ### mask_lanes
 

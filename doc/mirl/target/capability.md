@@ -812,7 +812,8 @@ pub rec Operation {
     lane:      LaneType;
     to:        LaneType;
     condition: Condition;
-    expanded:  bool;
+    packed:    u32;
+    scalar:    u32;
 }
 ```
 
@@ -840,7 +841,8 @@ of its own, which a pass that makes the form asks for.
 | `lane` | `LaneType` | the lane type of the vector it reads, the selected vector's for a select and the result's for a splat or a build |
 | `to` | `LaneType` | the lane type a conversion gives, and lane for any other operation, a comparison's mask included |
 | `condition` | `Condition` | what the build must meet for the packed form |
-| `expanded` | `bool` | whether every form selection has for it is a sequence of three or more instructions of the unit, as sse2's multiply of quadwords through pmuludq, not counting a register copy or an all-ones constant. a shuffle's lanes, and a slide's count, are immediates no one asking of the row knows, so its row states the form for any of them, as an x86 shuffle of lanes from both operands blended through a mask is. the operation is packed either way, and only the vectoriser reads this, so as not to form a loop on it |
+| `packed` | `u32` | the instructions a trip of a loop takes more for the operation in it, for any value of its operands: a constant selection makes or loads for it is counted, as it is made at each use, and a register copy is not. zero where it is one. a shuffle's lanes, and a slide's count, are immediates no one asking of the row knows, so its row counts the form for any of them, as an x86 shuffle of lanes from both operands is |
+| `scalar` | `u32` | the instructions one lane of it takes as a scalar, counted the same way, a shift's bounding of its count included. zero where it is one, or has no scalar form, as a shuffle and an insert have none. neither length decides whether the operation is packed: an operation the source writes packed is packed whatever it takes, and a pass that forms a vector of scalars, the vectoriser and the packer, weighs its whole loop or tree by them (`mirl.target.vector.Price`) |
 
 ### Operations
 

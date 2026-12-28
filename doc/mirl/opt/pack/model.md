@@ -85,7 +85,7 @@ how a node makes its lanes
 pub rec Node {
     form:     Form;
     lanes:    *Value;
-    operands: [2]usize;
+    operands: [3]usize;
     arity:    usize;
     made:     Value;
     held:     bool;
@@ -98,7 +98,7 @@ one node of a tree
 | :--- | :--- | :--- |
 | `form` | `Form` | how it makes its lanes |
 | `lanes` | `*Value` | the scalar each lane stands for, `count` of the group's |
-| `operands` | `[2]usize` | the node of each operand of an operation |
+| `operands` | `[3]usize` | the node of each operand of an operation |
 | `arity` | `usize` | how many operands it reads |
 | `made` | `Value` | the vector made of it, once `held` |
 | `held` | `bool` | it was made |
