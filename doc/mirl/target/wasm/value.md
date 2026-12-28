@@ -8,7 +8,8 @@ an integer of at most 32 bits is an i32, a narrower one held zero
 extended so every bit above its width is clear, a 64-bit integer an i64,
 a pointer the index type of the memory, binary32 and binary64 f32 and f64,
 and a vector of 16 bytes whose lanes simd128 packs a v128, which the vector
-legalisation leaves whole under simd128 alone. a comparison's mask of as many
+legalisation leaves whole under simd128 alone. a pair of binary32 lanes is a
+v128 holding them in its low half, its high half unspecified. a comparison's mask of as many
 lanes as a v128 holds integers of a width simd128 packs is a v128 too, each
 lane all ones or zeros at that width, as simd128's comparisons give it and
 the vector legalisation leaves it to its sign extension under widened masks.
@@ -21,7 +22,8 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md).
 | Functions | |
 | :--- | :--- |
 | [`of`](#of) | the value type of a type, none for one wasm holds no value of |
-| [`vector_held`](#vector_held) | whether a vector of lanes of these bits is a v128, 16 bytes of lanes simd128 packs |
+| [`vector_held`](#vector_held) | whether a vector is a v128: 16 bytes of lanes simd128 packs, or a pair of binary32 lanes in its low half |
+| [`vector_bits`](#vector_bits) | the bits the lanes of a vector a v128 holds take, 0 for any other type and for a comparison's mask |
 | [`mask_held`](#mask_held) | whether a comparison's mask of this many lanes is a v128: as many lanes as a v128 holds integers of 8, 16, 32 or 64 bits |
 | [`lane_bits`](#lane_bits) | the bits of a lane simd128 packs, an integer of 8 to 64 bits or binary32 or binary64, 0 for any other |
 | [`class`](#class) | the class of a value type, the column of the selection table |
@@ -59,11 +61,27 @@ the value type of a type, none for one wasm holds no value of
 ### vector_held
 
 ```mach
-pub fun vector_held(bits: u32, lanes: u32) bool
+pub fun vector_held(bits: u32, lanes: u32, float: bool) bool
 ```
 
-whether a vector of lanes of these bits is a v128, 16 bytes of lanes
-simd128 packs
+whether a vector is a v128: 16 bytes of lanes simd128 packs, or a pair of
+binary32 lanes in its low half
+
+| Parameter | |
+| :--- | :--- |
+| `bits` | the bits of a lane |
+| `lanes` | the lane count |
+| `float` | whether a lane is a float |
+| **returns** | whether it is |
+
+### vector_bits
+
+```mach
+pub fun vector_bits(t: *mirl.ir.type.table.Table, ty: Type) u32
+```
+
+the bits the lanes of a vector a v128 holds take, 0 for any other type and
+for a comparison's mask
 
 ### mask_held
 

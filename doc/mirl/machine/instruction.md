@@ -545,8 +545,8 @@ how instruction `d` of set `s` uses operand `at` under the configuration
 state it states: the role its row's role rules give it for that state and
 its operand values (`core_config.role`), else its row's, and as `role` reads
 it for any other opcode. a rule only narrows its row's role, so one that
-turns on a state `d` does not state or a value not yet known reads the row's,
-which holds under every state and value
+turns on a state `d` does not state or a value not yet known (`placed_role`)
+reads the row's, which holds under every state and value
 
 ### fits
 

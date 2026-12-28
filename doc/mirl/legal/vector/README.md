@@ -22,20 +22,25 @@ and goes lane by lane where none does.
 - a lanewise operation, a comparison giving its mask, a select by one, a
   conversion that widens or narrows its lanes and an overflow form giving
   its flags among them, runs over the runs of the type with the widest lane
-  it reads or gives, each run packed where a unit computes the operation at
+  it reads or gives, of two as wide the one of more runs, each run packed where a unit computes the operation at
   its lane types and holds that many lanes of each, and lane by lane
   otherwise. what it reads it cuts from its operands' parts, and its results
   are the runs it made, put together where the result is held whole. what
   decides is the operation and its lane types alone, never what a value
   holds, as a shift's count being one in every lane, so an optimised and
-  an unoptimised build pack the same operations.
+  an unoptimised build pack the same operations. ahead of the half precision
+  legalisation a lane of a format the build holds no unit for is asked of as
+  that legalisation computes it, so a run whose widenings, operation and
+  narrowing are all packed stays whole for it (`mirl.target.lowered`).
 - a comparison whose mask no unit holds and whose one reader is the sign
   extension of the mask to integer lanes as wide as those compared, the
   language's mask of all ones and zeros, is legalised with that reader as
   one operation over the runs of the type compared: each run packed where a
   unit that widens its masks states the comparison, as the comparison and
   the extension of that run, which selection covers as one, and lane by
-  lane otherwise. where both are held whole and packed they stay as they are.
+  lane otherwise. a run of lanes compared in a wider format extends its mask
+  to integer lanes as wide as that format and truncates them. where both are
+  held whole and packed at one width they stay as they are.
 - a reduction combines the reductions of its packed runs, and the lanes of
   any other, by its scalar operation, a minimum or maximum of integers by a
   comparison and a select. a sequential one combines lane after lane from the
