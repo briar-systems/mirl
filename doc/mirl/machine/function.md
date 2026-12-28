@@ -50,6 +50,7 @@ Uses types from [`mirl.machine.instruction`](instruction.md), [`mirl.machine.vst
 | [`class_of`](#class_of) | the class of a virtual register |
 | [`secret_of`](#secret_of) | whether a virtual register may hold a secret |
 | [`mark_secret`](#mark_secret) | state that a virtual register may hold a secret |
+| [`mark_public`](#mark_public) | state that a virtual register holds no secret, which only the instructions writing it prove (`mirl.machine.select.engine.staging.publish`) |
 | [`fixed_slot`](#fixed_slot) | a slot of fixed size |
 | [`slot`](#slot) | add a frame slot |
 | [`check`](#check) | whether an opcode and operands stand together in a function, as an appended instruction does |
@@ -548,6 +549,15 @@ pub fun mark_secret(f: *Function, v: Virtual)
 ```
 
 state that a virtual register may hold a secret
+
+### mark_public
+
+```mach
+pub fun mark_public(f: *Function, v: Virtual)
+```
+
+state that a virtual register holds no secret, which only the instructions writing it prove
+(`mirl.machine.select.engine.staging.publish`)
 
 ### fixed_slot
 

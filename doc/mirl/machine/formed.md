@@ -32,14 +32,18 @@ Uses types from [`mirl.machine.instruction`](instruction.md), [`mirl.machine.ope
 | Type | | |
 | :--- | :--- | :--- |
 | [`Formed`](#formed) | `rec` | the value a constant forming instruction writes: the operand that writes it and its virtual register |
+| [`Held`](#held) | `rec` | what is known of the virtual registers an instruction reads |
 
 | Functions | |
 | :--- | :--- |
 | [`nothing`](#nothing) | whether no member of `s` is set |
 | [`formed`](#formed-1) | the value `d` of function `f` forms from constants alone, none where it is no such instruction |
 | [`built`](#built) | the value `d` of function `f` builds from constants: one it forms (`formed`), or one it forms as `formed` does but from registers too, each of which `constant` marks as holding a value built so, as aarch64's fmov of a word movz formed into a float register |
+| [`derived`](#derived) | the value `d` of an expansion derives from constants alone, whatever marks it carries: as `built` does, and also through a register that holds a cell's address, and by the low part of an address naming the instruction of its high part, as risc-v's `addi` after `auipc` |
+| [`addresses`](#addresses) | whether the value `x` that `d` derives (`derived`) is a cell's address, or the high part of one: `d` accesses no memory and reads nothing but symbols naming cells, the partner of one and registers `held` says hold such an address |
 | [`names_own`](#names_own) | whether operand `n` of `d` names the register `x` writes, which a self-constant operation reads as well |
 | [`same`](#same) | whether two constant forming instructions form the same value: one row, one configuration state or none, and the same operands but the written ones, which write registers of one class and width |
+| [`written`](#written) | the virtual register operand `n` of `d` writes, none where it writes none |
 | [`count`](#count) | add one to `counts`, by virtual register, for each operand of `d` that writes one |
 
 ---
@@ -61,6 +65,22 @@ the value a constant forming instruction writes: the operand that writes it and 
 | :--- | :--- | :--- |
 | `at` | `u32` | the operand |
 | `virtual` | `mirl.machine.operand.Virtual` | the register |
+
+### Held
+
+```mach
+pub rec Held {
+    constant: *std.collections.vector.Vector[bool];
+    cells:    *std.collections.vector.Vector[bool];
+}
+```
+
+what is known of the virtual registers an instruction reads
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `constant` | `*std.collections.vector.Vector[bool]` | per virtual register, whether it holds a value built from constants, nil where none is asked |
+| `cells` | `*std.collections.vector.Vector[bool]` | per virtual register, whether it holds the address of a cell, nil outside an expansion, whose reader follows its instructions in order (`derived`) |
 
 ## Functions
 
@@ -105,6 +125,34 @@ formed into a float register
 | `constant` | per virtual register, whether it holds a value built from constants |
 | **returns** | the value, or none |
 
+### derived
+
+```mach
+pub fun derived(m: *Module, f: *Function, d: *InstructionData, held: Held, room: *mirl.machine.instruction.Room) opt[Formed]
+```
+
+the value `d` of an expansion derives from constants alone, whatever marks it carries: as `built` does, and also
+through a register that holds a cell's address, and by the low part of an address naming the instruction of its high
+part, as risc-v's `addi` after `auipc`. a reader follows the expansion in order and states in `held` what each
+register holds where `d` stands, so a mark is what this gives and never what it reads
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module `f` is selected from |
+| `f` | the function |
+| `d` | the instruction |
+| `held` | what the registers it reads hold there |
+| **returns** | the value, or none |
+
+### addresses
+
+```mach
+pub fun addresses(m: *Module, f: *Function, d: *InstructionData, x: Formed, held: Held) bool
+```
+
+whether the value `x` that `d` derives (`derived`) is a cell's address, or the high part of one: `d` accesses no
+memory and reads nothing but symbols naming cells, the partner of one and registers `held` says hold such an address
+
 ### names_own
 
 ```mach
@@ -121,6 +169,14 @@ pub fun same(f: *Function, a: *InstructionData, at_a: Formed, b: *InstructionDat
 
 whether two constant forming instructions form the same value: one row, one configuration state or none, and the
 same operands but the written ones, which write registers of one class and width
+
+### written
+
+```mach
+pub fun written(f: *Function, d: *InstructionData, n: u32) opt[mirl.machine.operand.Virtual]
+```
+
+the virtual register operand `n` of `d` writes, none where it writes none
 
 ### count
 
