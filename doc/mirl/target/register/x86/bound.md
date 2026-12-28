@@ -26,7 +26,11 @@ the masks are cmpss and cmpsd under the predicates eq (0), unord (3), neq (4)
 and ord (7), every one of sse2's eight, so no extension is needed. the
 result is tied to a at the minimum or maximum, after the last read of a.
 the rules are in the table's list. the packed forms are the same sequences of
-cmpps, minps and maxps, and their pd forms, lane by lane in one register.
+cmpps, minps and maxps, and their pd forms, lane by lane in one register. in a
+ymm register (`E_W`) they are the vex rows, whose three operands need no copy
+of a. in a zmm register (`E_Z`) the compares write k registers, and what they
+correct is one instruction merged under each mask: a or'ed or and'ed into the
+lanes that compare equal, and a + b, a nan, or a itself where a lane is a nan.
 
 Source: [`src/target/register/x86/bound.mach`](../../../../../src/target/register/x86/bound.mach)
 
@@ -54,4 +58,20 @@ Source: [`src/target/register/x86/bound.mach`](../../../../../src/target/registe
 | `E_VECTOR_FMINNUM_FD` | `[11]Emit` | `[11]Emit{...}` |  |
 | `E_VECTOR_FMAXNUM_FS` | `[11]Emit` | `[11]Emit{...}` |  |
 | `E_VECTOR_FMAXNUM_FD` | `[11]Emit` | `[11]Emit{...}` |  |
+| `E_WFMIN_FS` | `[6]Emit` | `[6]Emit{...}` |  |
+| `E_WFMIN_FD` | `[6]Emit` | `[6]Emit{...}` |  |
+| `E_WFMAX_FS` | `[6]Emit` | `[6]Emit{...}` |  |
+| `E_WFMAX_FD` | `[6]Emit` | `[6]Emit{...}` |  |
+| `E_WFMINNUM_FS` | `[8]Emit` | `[8]Emit{...}` |  |
+| `E_WFMINNUM_FD` | `[8]Emit` | `[8]Emit{...}` |  |
+| `E_WFMAXNUM_FS` | `[8]Emit` | `[8]Emit{...}` |  |
+| `E_WFMAXNUM_FD` | `[8]Emit` | `[8]Emit{...}` |  |
+| `E_ZFMIN_FS` | `[5]Emit` | `[5]Emit{...}` |  |
+| `E_ZFMIN_FD` | `[5]Emit` | `[5]Emit{...}` |  |
+| `E_ZFMAX_FS` | `[5]Emit` | `[5]Emit{...}` |  |
+| `E_ZFMAX_FD` | `[5]Emit` | `[5]Emit{...}` |  |
+| `E_ZFMINNUM_FS` | `[5]Emit` | `[5]Emit{...}` |  |
+| `E_ZFMINNUM_FD` | `[5]Emit` | `[5]Emit{...}` |  |
+| `E_ZFMAXNUM_FS` | `[5]Emit` | `[5]Emit{...}` |  |
+| `E_ZFMAXNUM_FD` | `[5]Emit` | `[5]Emit{...}` |  |
 

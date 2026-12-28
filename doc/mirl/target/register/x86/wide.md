@@ -122,6 +122,14 @@ Source: [`src/target/register/x86/wide.mach`](../../../../../src/target/register
 | `E_FDIV_FD` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FSQRT_FS` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FSQRT_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FFLOOR_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FCEIL_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FINT_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FNEAREST_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FFLOOR_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FCEIL_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FINT_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_FNEAREST_FD` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FEQ_O_FS` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FEQ_O_FD` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FLT_O_FS` | `[1]Emit` | `[1]Emit{...}` |  |
