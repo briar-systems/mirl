@@ -96,22 +96,6 @@ Source: [`src/target/register/aarch64/lanes.mach`](../../../../../src/target/reg
 | [`single_b_16`](#single_b_16) | a shuffle tbl looks up in the second operand, a result of 16 bytes |
 | [`pair_8`](#pair_8) | a shuffle tbl and tbx look up in both operands |
 | [`pair_16`](#pair_16) | a shuffle tbl and tbx look up in both operands, a result of 16 bytes |
-| [`sel_a_low_0`](#sel_a_low_0) | chunk 0 of the low doubleword of the selector tbl looks the first operand's bytes up by |
-| [`sel_a_low_1`](#sel_a_low_1) | chunk 1 of the low doubleword of the selector tbl looks the first operand's bytes up by |
-| [`sel_a_low_2`](#sel_a_low_2) | chunk 2 of the low doubleword of the selector tbl looks the first operand's bytes up by |
-| [`sel_a_low_3`](#sel_a_low_3) | chunk 3 of the low doubleword of the selector tbl looks the first operand's bytes up by |
-| [`sel_b_low_0`](#sel_b_low_0) | chunk 0 of the low doubleword of the selector tbl looks the second operand's bytes up by |
-| [`sel_b_low_1`](#sel_b_low_1) | chunk 1 of the low doubleword of the selector tbl looks the second operand's bytes up by |
-| [`sel_b_low_2`](#sel_b_low_2) | chunk 2 of the low doubleword of the selector tbl looks the second operand's bytes up by |
-| [`sel_b_low_3`](#sel_b_low_3) | chunk 3 of the low doubleword of the selector tbl looks the second operand's bytes up by |
-| [`sel_a_high_0`](#sel_a_high_0) | chunk 0 of the high doubleword of the selector tbl looks the first operand's bytes up by |
-| [`sel_a_high_1`](#sel_a_high_1) | chunk 1 of the high doubleword of the selector tbl looks the first operand's bytes up by |
-| [`sel_a_high_2`](#sel_a_high_2) | chunk 2 of the high doubleword of the selector tbl looks the first operand's bytes up by |
-| [`sel_a_high_3`](#sel_a_high_3) | chunk 3 of the high doubleword of the selector tbl looks the first operand's bytes up by |
-| [`sel_b_high_0`](#sel_b_high_0) | chunk 0 of the high doubleword of the selector tbl looks the second operand's bytes up by |
-| [`sel_b_high_1`](#sel_b_high_1) | chunk 1 of the high doubleword of the selector tbl looks the second operand's bytes up by |
-| [`sel_b_high_2`](#sel_b_high_2) | chunk 2 of the high doubleword of the selector tbl looks the second operand's bytes up by |
-| [`sel_b_high_3`](#sel_b_high_3) | chunk 3 of the high doubleword of the selector tbl looks the second operand's bytes up by |
 | [`operand_2_at_1`](#operand_2_at_1) | the shuffle a half form halves reads a vector of 2, 4 or 8 bytes |
 | [`operand_4_at_1`](#operand_4_at_1) | the same of 4 bytes |
 | [`operand_8_at_1`](#operand_8_at_1) | the same of 8 bytes |
@@ -159,7 +143,7 @@ Source: [`src/target/register/aarch64/lanes.mach`](../../../../../src/target/reg
 | `T_X00_LW64` | `[1]Test` | `[1]Test{...}` |  |
 | `T_X00_LW8` | `[1]Test` | `[1]Test{...}` |  |
 | `T_X00_VEC` | `[1]Test` | `[1]Test{...}` |  |
-| `E_EXT_S_W16` | `[1]Emit` | `[1]Emit{...}` | what the lane rules emit |
+| `E_EXT_S_W16` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_EXT_S_W32` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_EXT_S_W8` | `[1]Emit` | `[1]Emit{...}` |  |
 | `N_EXT_LOW_U` | `[2]Node` | `[2]Node{...}` |  |
@@ -453,12 +437,12 @@ Source: [`src/target/register/aarch64/lanes.mach`](../../../../../src/target/reg
 | `E_VSHUFFLE_REV64_W32_8` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VSHUFFLE_REV64_W8_16` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VSHUFFLE_REV64_W8_8` | `[1]Emit` | `[1]Emit{...}` |  |
-| `E_VSHUFFLE_TBL_A_16` | `[11]Emit` | `[11]Emit{...}` |  |
-| `E_VSHUFFLE_TBL_A_8` | `[6]Emit` | `[6]Emit{...}` |  |
-| `E_VSHUFFLE_TBL_B_16` | `[11]Emit` | `[11]Emit{...}` |  |
-| `E_VSHUFFLE_TBL_B_8` | `[6]Emit` | `[6]Emit{...}` |  |
-| `E_VSHUFFLE_TBL_TBX_16` | `[22]Emit` | `[22]Emit{...}` |  |
-| `E_VSHUFFLE_TBL_TBX_8` | `[12]Emit` | `[12]Emit{...}` |  |
+| `E_VSHUFFLE_TBL_A_16` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_VSHUFFLE_TBL_A_8` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_VSHUFFLE_TBL_B_16` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_VSHUFFLE_TBL_B_8` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_VSHUFFLE_TBL_TBX_16` | `[6]Emit` | `[6]Emit{...}` |  |
+| `E_VSHUFFLE_TBL_TBX_8` | `[6]Emit` | `[6]Emit{...}` |  |
 | `E_VSHUFFLE_TRN1_FD_16` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VSHUFFLE_TRN1_FS_16` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VSHUFFLE_TRN1_FS_8` | `[1]Emit` | `[1]Emit{...}` |  |
@@ -1277,214 +1261,6 @@ a shuffle tbl and tbx look up in both operands, a result of 16 bytes
 | :--- | :--- |
 | `mt` | the match the guard reads |
 | **returns** | whether the root states a shuffle and its result holds more than 8 bytes |
-
-### sel_a_low_0
-
-```mach
-pub fun sel_a_low_0(mt: *Match) opt[i64]
-```
-
-chunk 0 of the low doubleword of the selector tbl looks the first operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_a_low_1
-
-```mach
-pub fun sel_a_low_1(mt: *Match) opt[i64]
-```
-
-chunk 1 of the low doubleword of the selector tbl looks the first operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_a_low_2
-
-```mach
-pub fun sel_a_low_2(mt: *Match) opt[i64]
-```
-
-chunk 2 of the low doubleword of the selector tbl looks the first operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_a_low_3
-
-```mach
-pub fun sel_a_low_3(mt: *Match) opt[i64]
-```
-
-chunk 3 of the low doubleword of the selector tbl looks the first operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_b_low_0
-
-```mach
-pub fun sel_b_low_0(mt: *Match) opt[i64]
-```
-
-chunk 0 of the low doubleword of the selector tbl looks the second operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_b_low_1
-
-```mach
-pub fun sel_b_low_1(mt: *Match) opt[i64]
-```
-
-chunk 1 of the low doubleword of the selector tbl looks the second operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_b_low_2
-
-```mach
-pub fun sel_b_low_2(mt: *Match) opt[i64]
-```
-
-chunk 2 of the low doubleword of the selector tbl looks the second operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_b_low_3
-
-```mach
-pub fun sel_b_low_3(mt: *Match) opt[i64]
-```
-
-chunk 3 of the low doubleword of the selector tbl looks the second operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_a_high_0
-
-```mach
-pub fun sel_a_high_0(mt: *Match) opt[i64]
-```
-
-chunk 0 of the high doubleword of the selector tbl looks the first operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_a_high_1
-
-```mach
-pub fun sel_a_high_1(mt: *Match) opt[i64]
-```
-
-chunk 1 of the high doubleword of the selector tbl looks the first operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_a_high_2
-
-```mach
-pub fun sel_a_high_2(mt: *Match) opt[i64]
-```
-
-chunk 2 of the high doubleword of the selector tbl looks the first operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_a_high_3
-
-```mach
-pub fun sel_a_high_3(mt: *Match) opt[i64]
-```
-
-chunk 3 of the high doubleword of the selector tbl looks the first operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_b_high_0
-
-```mach
-pub fun sel_b_high_0(mt: *Match) opt[i64]
-```
-
-chunk 0 of the high doubleword of the selector tbl looks the second operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_b_high_1
-
-```mach
-pub fun sel_b_high_1(mt: *Match) opt[i64]
-```
-
-chunk 1 of the high doubleword of the selector tbl looks the second operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_b_high_2
-
-```mach
-pub fun sel_b_high_2(mt: *Match) opt[i64]
-```
-
-chunk 2 of the high doubleword of the selector tbl looks the second operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
-
-### sel_b_high_3
-
-```mach
-pub fun sel_b_high_3(mt: *Match) opt[i64]
-```
-
-chunk 3 of the high doubleword of the selector tbl looks the second operand's bytes up by
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the immediate is computed from |
-| **returns** | the chunk's sixteen bits, none when the root states no shuffle |
 
 ### operand_2_at_1
 

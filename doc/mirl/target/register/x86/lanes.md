@@ -10,9 +10,11 @@ the bytes above it are undefined, so a rule reads no lane past the vector's
 and a splat or a shuffle may write any. a lane's index and a shuffle's lanes
 are the root's immediates, which the computed sources turn into the
 immediates of pextr, pinsr, pshufd and insertps, and into the selector
-pshufb looks each byte of its result up by. a selector or a blend mask is
-built in a general register and moved across, as the table builds every
-other constant an expansion needs.
+pshufb looks each byte of its result up by. a selector or a blend mask is a
+datum formed from the shuffle's lanes (`mirl.machine.select.datum`), so one
+load, or the memory operand of what reads it, takes the place of moves
+through a general register. an order an immediate states, as pshufd, shufpd,
+palignr and vpermq take, reads no datum and is the cheaper rule.
 
 sse2 serves every lane type of each operation but a shuffle of bytes or
 words, which needs ssse3's pshufb, and the minimum, maximum and product of
@@ -72,21 +74,17 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | [`quarter_low`](#quarter_low) | the root's lane is the low quadword of its quarter of a vector of 64 bytes |
 | [`quarter_high`](#quarter_high) | the root's lane is the high quadword of its quarter of a vector of 64 bytes |
 | [`insertps`](#insertps) | the insertps immediate that writes a binary32 lane from the bottom of its source |
-| [`narrow`](#narrow) | the result fits the low quadword, so a selector or a mask needs no upper half |
 | [`single_a`](#single_a) | every lane of the shuffle's result comes from the first operand |
 | [`single_b`](#single_b) | every lane of the shuffle's result comes from the second operand |
-| [`single_a_narrow`](#single_a_narrow) | every lane of the result comes from the first operand and the result fits the low quadword |
-| [`single_b_narrow`](#single_b_narrow) | every lane of the result comes from the second operand and the result fits the low quadword |
 | [`wide`](#wide) | a shuffle avx2 permutes across its halves (`wide_shuffle`) |
 | [`wide_single_a`](#wide_single_a) | a shuffle avx2 permutes whose every lane comes from the first operand |
 | [`wide_single_b`](#wide_single_b) | a shuffle avx2 permutes whose every lane comes from the second operand |
 | [`wide_quads_a`](#wide_quads_a) | the vpermq immediate over the first operand |
 | [`wide_quads_b`](#wide_quads_b) | the vpermq immediate over the second operand |
-| [`wide_index`](#wide_index) | the vpermd indices, one byte each, low byte first: the doubleword of its operand each lane of the result is, 0 for a lane past the result |
+| [`wide_indices`](#wide_indices) | the vpermd indices, the doubleword of its operand each lane of the result is |
 | [`wide_blend_a`](#wide_blend_a) | the vpblendd immediate taking from its second source each doubleword of a lane of the result from the first operand |
 | [`full`](#full) | a shuffle avx-512 permutes from two tables (`full_shuffle`) |
-| [`full_index_low`](#full_index_low) | the indices of the result's low eight lanes |
-| [`full_index_high`](#full_index_high) | the indices of the result's lanes from the eighth |
+| [`full_indices`](#full_indices) | the vpermt2d or vpermt2q indices, the second operand's lanes past those a register of the first holds |
 | [`slide_16`](#slide_16) | a slide of vectors of 16 bytes, which palignr of the second operand over the first takes |
 | [`slide_16_shifted`](#slide_16_shifted) | a slide of vectors of 16 bytes where palignr is not, the first operand shifted down by psrldq and or'd with the second shifted up by pslldq |
 | [`slide_8`](#slide_8) | a slide of vectors of 8 bytes, which the two joined by punpcklqdq and shifted down by psrldq takes |
@@ -111,12 +109,8 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | [`slide_within`](#slide_within) | the bytes a slide moves past the start of its 16-byte quarter, vpalignr's immediate within each quarter |
 | [`dwords_a`](#dwords_a) | the pshufd immediate that moves the lanes taken from the first operand into place |
 | [`dwords_b`](#dwords_b) | the pshufd immediate that moves the lanes taken from the second operand into place |
-| [`blend_low`](#blend_low) | the low quadword of the blend mask, ones where a lane comes from the first operand |
-| [`blend_high`](#blend_high) | the high quadword of the blend mask, ones where a lane comes from the first operand |
-| [`bytes_a_low`](#bytes_a_low) | the low quadword of the pshufb selector over the first operand's bytes |
-| [`bytes_a_high`](#bytes_a_high) | the high quadword of the pshufb selector over the first operand's bytes |
-| [`bytes_b_low`](#bytes_b_low) | the low quadword of the pshufb selector over the second operand's bytes |
-| [`bytes_b_high`](#bytes_b_high) | the high quadword of the pshufb selector over the second operand's bytes |
+| [`quads_ab`](#quads_ab) | a shuffle of the first operand's quadword and then the second's |
+| [`quads_ba`](#quads_ba) | a shuffle of the second operand's quadword and then the first's |
 | [`slide_rest`](#slide_rest) | the bytes left of a slide's first operand once moved, the immediate of the pslldq that puts the second operand above |
 | [`any_16`](#any_16) | a branch on whether any lane of a vector is not zero (`cbr(ne(reduce.or(v), 0))`), with the vector at node 2 of 16 or 32 bytes: the vectoriser's test of whether a lane of a vector takes an exit, or a source's test of a lane mask |
 | [`any_32`](#any_32) | the same branch on a vector of 32 bytes (`any_16`) |
@@ -409,14 +403,14 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | `E_SLIDE_4` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_VSHUFFLE_PSHUFD_A` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VSHUFFLE_PSHUFD_B` | `[1]Emit` | `[1]Emit{...}` |  |
-| `E_VSHUFFLE_BLEND` | `[10]Emit` | `[10]Emit{...}` |  |
-| `E_VSHUFFLE_BLEND_NARROW` | `[7]Emit` | `[7]Emit{...}` |  |
-| `E_VSHUFFLE_PSHUFB_A` | `[6]Emit` | `[6]Emit{...}` |  |
-| `E_VSHUFFLE_PSHUFB_B` | `[6]Emit` | `[6]Emit{...}` |  |
-| `E_VSHUFFLE_PSHUFB` | `[15]Emit` | `[15]Emit{...}` |  |
-| `E_VSHUFFLE_PSHUFB_A_NARROW` | `[3]Emit` | `[3]Emit{...}` |  |
-| `E_VSHUFFLE_PSHUFB_B_NARROW` | `[3]Emit` | `[3]Emit{...}` |  |
-| `E_VSHUFFLE_PSHUFB_NARROW` | `[9]Emit` | `[9]Emit{...}` |  |
+| `E_VSHUFFLE_BLEND` | `[3]Emit` | `[3]Emit{...}` | a shuffle of doublewords of two vectors: each vector's lanes moved into place by pshufd's immediate, then pblendw's mask, or before sse4.1 the xor of the two kept where the first gives the lane, by a mask that is a datum, and xor'ed with the second |
+| `E_VSHUFFLE_MASKED` | `[5]Emit` | `[5]Emit{...}` |  |
+| `E_VSHUFFLE_QUADS_AB` | `[1]Emit` | `[1]Emit{...}` | a shuffle of a quadword of each of two vectors, either first |
+| `E_VSHUFFLE_QUADS_BA` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_VSHUFFLE_PSHUFB_A` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_VSHUFFLE_PSHUFB_B` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_VSHUFFLE_PSHUFB` | `[5]Emit` | `[5]Emit{...}` |  |
+| `E_VSHUFFLE_VPSHUFB` | `[3]Emit` | `[3]Emit{...}` |  |
 | `N_CBR_NE_REDUCE_OR` | `[3]Node` | `[3]Node{...}` | a branch on whether any bit of a vector is set, and the tests of its lanes |
 | `N_CBR_EQ_REDUCE_OR` | `[3]Node` | `[3]Node{...}` |  |
 | `T_O20_LW8` | `[1]Test` | `[1]Test{...}` |  |
@@ -848,14 +842,6 @@ pub fun insertps(mt: *Match) opt[i64]
 
 the insertps immediate that writes a binary32 lane from the bottom of its source
 
-### narrow
-
-```mach
-pub fun narrow(mt: *Match) bool
-```
-
-the result fits the low quadword, so a selector or a mask needs no upper half
-
 ### single_a
 
 ```mach
@@ -881,32 +867,6 @@ every lane of the shuffle's result comes from the second operand
 | :--- | :--- |
 | `mt` | the match the guard or source reads |
 | **returns** | whether it does, false when the root states no shuffle |
-
-### single_a_narrow
-
-```mach
-pub fun single_a_narrow(mt: *Match) bool
-```
-
-every lane of the result comes from the first operand and the result fits the low quadword
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | whether both hold |
-
-### single_b_narrow
-
-```mach
-pub fun single_b_narrow(mt: *Match) bool
-```
-
-every lane of the result comes from the second operand and the result fits the low quadword
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | whether both hold |
 
 ### wide
 
@@ -948,14 +908,14 @@ pub fun wide_quads_b(mt: *Match) opt[i64]
 
 the vpermq immediate over the second operand
 
-### wide_index
+### wide_indices
 
 ```mach
-pub fun wide_index(mt: *Match) opt[i64]
+pub fun wide_indices(mt: *Match, d: *Datum) bool
 ```
 
-the vpermd indices, one byte each, low byte first: the doubleword of its operand each lane of the result is, 0 for a
-lane past the result. vpermd reads the low three bits of each, so one set of indices serves both operands
+the vpermd indices, the doubleword of its operand each lane of the result is. vpermd reads the low three bits of
+each, so one set of indices serves both operands
 
 ### wide_blend_a
 
@@ -973,21 +933,13 @@ pub fun full(mt: *Match) bool
 
 a shuffle avx-512 permutes from two tables (`full_shuffle`)
 
-### full_index_low
+### full_indices
 
 ```mach
-pub fun full_index_low(mt: *Match) opt[i64]
+pub fun full_indices(mt: *Match, d: *Datum) bool
 ```
 
-the indices of the result's low eight lanes
-
-### full_index_high
-
-```mach
-pub fun full_index_high(mt: *Match) opt[i64]
-```
-
-the indices of the result's lanes from the eighth
+the vpermt2d or vpermt2q indices, the second operand's lanes past those a register of the first holds
 
 ### slide_16
 
@@ -1202,83 +1154,21 @@ the pshufd immediate that moves the lanes taken from the second operand into pla
 | `mt` | the match the guard or source reads |
 | **returns** | the immediate, none for a lane of other than 32 or 64 bits or no shuffle |
 
-### blend_low
+### quads_ab
 
 ```mach
-pub fun blend_low(mt: *Match) opt[i64]
+pub fun quads_ab(mt: *Match) bool
 ```
 
-the low quadword of the blend mask, ones where a lane comes from the first operand
+a shuffle of the first operand's quadword and then the second's
 
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | the quadword, none when the root states no shuffle |
-
-### blend_high
+### quads_ba
 
 ```mach
-pub fun blend_high(mt: *Match) opt[i64]
+pub fun quads_ba(mt: *Match) bool
 ```
 
-the high quadword of the blend mask, ones where a lane comes from the first operand
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | the quadword, none when the root states no shuffle |
-
-### bytes_a_low
-
-```mach
-pub fun bytes_a_low(mt: *Match) opt[i64]
-```
-
-the low quadword of the pshufb selector over the first operand's bytes
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | the quadword, none when the root states no shuffle |
-
-### bytes_a_high
-
-```mach
-pub fun bytes_a_high(mt: *Match) opt[i64]
-```
-
-the high quadword of the pshufb selector over the first operand's bytes
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | the quadword, none when the root states no shuffle |
-
-### bytes_b_low
-
-```mach
-pub fun bytes_b_low(mt: *Match) opt[i64]
-```
-
-the low quadword of the pshufb selector over the second operand's bytes
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | the quadword, none when the root states no shuffle |
-
-### bytes_b_high
-
-```mach
-pub fun bytes_b_high(mt: *Match) opt[i64]
-```
-
-the high quadword of the pshufb selector over the second operand's bytes
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | the quadword, none when the root states no shuffle |
+a shuffle of the second operand's quadword and then the first's
 
 ### slide_rest
 
