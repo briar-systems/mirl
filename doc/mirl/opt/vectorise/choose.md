@@ -6,7 +6,7 @@ width selection and cost of guarded vector loops
 
 Source: [`src/opt/vectorise/choose.mach`](../../../../src/opt/vectorise/choose.mach)
 
-Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.target.remark`](../../target/remark.md).
+Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -15,7 +15,6 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.target.rema
 
 | Functions | |
 | :--- | :--- |
-| [`remark_of`](#remark_of) | the remark that loop `n` stays scalar for `cause`, about the branch that ends its header |
 | [`choose`](#choose) | select legal widths and guards before rewriting the loop |
 
 ---
@@ -61,14 +60,6 @@ vectorisation decisions fixed before the first IR edit
 | `fixed` | `opt[Span]` | exact iteration bounds when known |
 
 ## Functions
-
-### remark_of
-
-```mach
-pub fun remark_of(x: *Run, n: u32, cause: mirl.target.remark.Cause) mirl.target.remark.Remark
-```
-
-the remark that loop `n` stays scalar for `cause`, about the branch that ends its header
 
 ### choose
 

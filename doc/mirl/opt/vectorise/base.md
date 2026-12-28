@@ -6,9 +6,13 @@ queries shared by vector analysis and emission
 
 Source: [`src/opt/vectorise/base.mach`](../../../../src/opt/vectorise/base.mach)
 
+Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.target.remark`](../../target/remark.md).
+
 | Functions | |
 | :--- | :--- |
 | [`body_of`](#body_of), [`no_values`](#no_values), [`no_immediates`](#no_immediates) | |
+| [`remark_of`](#remark_of) | the remark that loop `n` stays scalar for `cause`, about the branch that ends its header |
+| [`declined`](#declined) | give the remark that loop `n` stays scalar for `cause`, and answer that the pass does not take it |
 | [`outside`](#outside) | whether value `v` stands outside loop `n`: a constant, or a parameter or result of a block the loop does not hold |
 | [`read_only_by`](#read_only_by) | whether every use of a value is by instruction `i` |
 | [`settled`](#settled) | whether an operand of a step is the same vector each trip of loop `n`: a constant, a value the loop does not define, or a step of nothing else, which the loop makes once, ahead of it |
@@ -39,6 +43,23 @@ pub fun no_values() Slice[Value]
 ```mach
 pub fun no_immediates() Slice[Immediate]
 ```
+
+### remark_of
+
+```mach
+pub fun remark_of(x: *Run, n: u32, cause: mirl.target.remark.Cause) mirl.target.remark.Remark
+```
+
+the remark that loop `n` stays scalar for `cause`, about the branch that ends its header
+
+### declined
+
+```mach
+pub fun declined(x: *Run, n: u32, cause: mirl.target.remark.Cause) res[bool, mirl.pass.refusal.Error]
+```
+
+give the remark that loop `n` stays scalar for `cause`, and answer that the pass does not take it. a search extracted
+from a loop is given none, as it is no loop of the source and goes again where it is not taken
 
 ### outside
 

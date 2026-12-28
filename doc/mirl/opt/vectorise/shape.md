@@ -119,7 +119,7 @@ pub fun accesses(x: *Run, n: u32, s: *Shape, into: *Accesses) res[bool, mirl.pas
 
 the trip's accesses onto `into`, false where it holds anything but them, their element addresses and the
 operations computing the indices, operations the vector loop may carry (`carried_op`), the step, the exits and the
-branch back. every exit's condition is an operation it carries
+branch back. every exit's condition is an operation it carries. the loop's remark names the instruction it is refused at
 
 ### fixed_of
 
