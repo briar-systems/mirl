@@ -1056,8 +1056,9 @@ how a result of a held format that it does not hold exactly is rounded
 ```mach
 pub tag Governed: u8 {
     unstated;
-    nans:   Nans;
-    rounds: Rounds;
+    nans:    Nans;
+    rounds:  Rounds;
+    flushes: bool;
 }
 ```
 
@@ -1068,6 +1069,7 @@ row of the format states
 | :--- | :--- | :--- |
 | `nans` | `Nans` | the nan they return |
 | `rounds` | `Rounds` | how a result the format does not hold exactly is rounded |
+| `flushes` | `bool` | whether a subnormal one reads or gives may be zero |
 
 ### Mode
 
@@ -1112,8 +1114,8 @@ a number format the target computes in natively where its condition holds
 | `natives` | `Natives` | the operations of `OPTIONAL` it computes natively, and when. every other float operation on it is native |
 | `constants` | `Constants` | how a constant of it comes to be in a register |
 | `rounds` | `Rounds` | how a result it does not hold exactly is rounded, where no mode governs it |
-| `flushes` | `bool` | whether a result below its normal range may be zero, so a conversion to it that can give one is made on encodings instead (`mirl.legal.half`) |
-| `modes` | `Slice[Mode]` | the modes a build may set for it, no two of one property, read through `mirl.target.basis.nans_of` and `rounds_of`. none where omitted |
+| `flushes` | `bool` | whether a subnormal value of it an operation reads or gives may be zero, so a conversion to it that can give one, and one from it, is made of integers instead (`mirl.legal.half`), where no mode governs it |
+| `modes` | `Slice[Mode]` | the modes a build may set for it, no two of one property, read through `mirl.target.basis.nans_of`, `rounds_of` and `flushes_of`. none where omitted |
 | `masks` | `bool` | whether a select of it by a comparison of two values of it is computed in its registers, as by the mask the comparison leaves there, where `natives` holds no select by any condition |
 
 ### Optional

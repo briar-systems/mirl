@@ -34,10 +34,14 @@ moves a value to or from it: memory the host shares needs its storage
 capability alone, and a member of an aggregate or memory no host shares
 needs the width's own capability, which refuses the module without it.
 
-a float format whose type core spir-v computes in through no instruction is the
-integer of its bits in every value (mirl.legal.half) and in memory, which then
-needs what that integer's does. it is its own type only as the operand of a
-handle that takes it (ENCODED).
+a float format whose type core spir-v computes in through no instruction, and
+binary16 where the build does not hold Float16, is the integer of its bits in
+every value (mirl.legal.half) and in memory, which then needs what that
+integer's does and is moved with every bit it holds (`as_bits`). the one it has
+a type of its own in is a stage's interface, where a binary16 stays the float
+the other side of the interface states and is reached by a width-only
+conversion (`emitter.rewidened`). a format spir-v holds by an encoding of its
+own is a float only as the operand of a handle that takes it (ENCODED).
 
 a block, and what a physical pointer reaches, keeps the target's own
 layout, the host's, and one that breaks the rules vulkan holds its class to
@@ -65,13 +69,13 @@ Uses types from [`mirl.target.record`](../record.md).
 | [`member_key`](#member_key) | the layout of a member of an aggregate of a layout |
 | [`held_words`](#held_words) | the array of words a wide integer is held in memory as: an integer wider than the target's widest arithmetic, which the wide legalisation splits into words of that width, low word first, and no spir-v type holds whole |
 | [`holds_layout`](#holds_layout) | whether a type holds an aggregate, so its layout matters |
-| [`norm`](#norm) | the key a type is laid out by: its own where it holds an aggregate, or an integer of a width the build carries, which a plain layout holds in 32 bits and any other at its width, and plain where its layout does not matter |
+| [`norm`](#norm) | the key a type is laid out by: its own where it holds an aggregate, or a scalar of a width the build carries, which a plain layout holds in 32 bits and any other at its width, and plain where its layout does not matter |
 | [`union_member`](#union_member) | the type a union is held as in a layout (`layout.held`), none for one whose members are held apart |
 | [`member_of`](#member_of) | the type of a member of an aggregate or a lane of a vector |
 | [`count_of`](#count_of) | the number of members of an aggregate or lanes of a vector, 0 for any other |
 | [`bits_of`](#bits_of) | the bits of an integer or float type, of the lane of a vector, 0 for any other |
-| [`as_bits`](#as_bits) | whether a type is a float spir-v holds as the integer of its bits, or a vector of them |
-| [`floating`](#floating) | whether a type is a float or a vector of floats, as spir-v holds it, which one held as its bits is not |
+| [`as_bits`](#as_bits) | whether a type is a float a layout holds as the integer of its bits, or a vector of them: one of a format spir-v holds by an encoding of its own, and a binary16 the build holds no Float16 for, but in a stage's interface |
+| [`floating`](#floating) | whether a layout holds a type as a float or a vector of floats, which one held as its bits (`as_bits`) is not |
 | [`boolean`](#boolean) | whether a type is an i1 or a vector of them, a bool in spir-v |
 | [`pointer`](#pointer) | whether a type is a pointer as logical addressing holds it: the variable or the part of one it was made by, which is no value of memory, a phi or a select |
 | [`physical`](#physical) | whether a type is a physical pointer, an address into the PhysicalStorageBuffer class |
@@ -87,7 +91,8 @@ Uses types from [`mirl.target.record`](../record.md).
 | [`bool_type`](#bool_type) | the bool type, declared once |
 | [`int_type`](#int_type) | an unsigned integer type of a width, which needs its capability past core's 32 where the build holds it |
 | [`float_type`](#float_type) | a float type of a width, which needs its capability past core's 32 |
-| [`untaken`](#untaken) | why the instruction of `row` neither takes nor gives a value of a type, what it takes in its place: a handle of a format held by its encoding, which only the rows its format names do |
+| [`handle_encoding`](#handle_encoding) | the FP Encoding of the format a handle is made of, none for a format spir-v holds by none and for any type but a handle |
+| [`plain_value`](#plain_value) | whether a type is of a value that is neither a pointer nor a handle: a number, or an aggregate |
 | [`vector_type`](#vector_type) | a vector type of an element type and a lane count, declared once by its shape |
 | [`pointer_type`](#pointer_type) | a pointer into a storage class to a type |
 | [`function_type`](#function_type) | a function type of a result type and parameter types |
@@ -106,14 +111,14 @@ Uses types from [`mirl.target.record`](../record.md).
 | [`constant_of`](#constant_of) | the id of a constant of the module in a layout: a scalar by its bits, a zero as the null of its type, an aggregate of its members', a specialization constant once by its SpecId and the address of a global as the global's variable |
 | [`workgroup_size`](#workgroup_size) | the WorkgroupSize built-in over the three dimensions at `dims`, each the id of a 32-bit constant or specialization constant: an OpSpecConstantComposite decorated as the built-in, which sizes every compute stage of the module in an environment that states no LocalSizeId (see guaranteed) |
 | [`name`](#name) | a name of an id, as debuggers read it |
-| [`unshared`](#unshared) | what an f16 needs where no host shares the memory it is in, or as a member of an aggregate value: Float16, which the build need not hold, as a scalar value of the width is carried |
-| [`carried_width`](#carried_width) | the width of an integer or a vector of integers of 8 or 16 bits whose own capability the build does not hold, so the build carries it, 0 for any other |
-| [`carried_member`](#carried_member) | the width of a member of aggregate `ty`, or of one of its members, that the build carries (`carried_width`), 0 for none, a union's being what a layout holds it as |
+| [`value_name`](#value_name) | the name of the capability `value_capability` gives for a type in a layout, empty for none, as the target names it |
+| [`carried_width`](#carried_width) | the width of a scalar or of the lanes of a vector of 8 or 16 bits whose own capability the build does not hold, 0 for any other |
+| [`carried_member`](#carried_member) | the width of a member of aggregate `ty`, or of one of its members, that the build carries in a layout (`carried_width`), 0 for none, a union's being what the layout holds it as |
 | [`width_name`](#width_name) | the name of the capability an integer of a width needs, as the target names it |
 | [`carries`](#carries) | whether memory of storage class `class` holds a scalar of a width the build carries in its carrier, as the target's row of the class states (`capability.Space`) |
 | [`imported`](#imported) | whether a global of a storage class is one another unit defines: a Private one with no initial value, as every other class declares its variables wherever they are used |
-| [`carried`](#carried) | whether a value of `ty` is carried in 32 bits: a scalar or vector of 16 bits whose own capability, Int16 or Float16, the build does not hold, so no constant of its type can be formed (spir-v 1.6, 2.16.1: a constant of an 8- or 16-bit type needs the type's capability) |
-| [`zero_started`](#zero_started) | whether global `g` is a stage output of a carried type that starts at zero, its initializer zero or absent, which the stage stores itself (manifest.md, finished-module targets) |
+| [`zero_started`](#zero_started) | whether global `g` is a stage output that is or holds a scalar the build carries (`carried_width`), so no constant of its type can be formed, and that starts at zero, its initializer zero or absent, which the stage stores itself (manifest.md, finished-module targets) |
+| [`carrying`](#carrying) | whether a type is or holds a scalar the build carries in a layout (`carried_width`), so no constant or null of it is formed there |
 | [`variables`](#variables) | a variable for every global the module holds, in its storage class, decorated as its attributes state and named as its symbol is |
 | [`struct_of`](#struct_of) | a structure of member types no ir type is, as an extended arithmetic instruction's result or a call's several results, made once by its members |
 | [`pair_of`](#pair_of) | a structure of two members of one type |
@@ -270,7 +275,7 @@ whether a type holds an aggregate, so its layout matters
 pub fun norm(u: *Unit, ty: Type, key: u32) u32
 ```
 
-the key a type is laid out by: its own where it holds an aggregate, or an integer of a width the build carries,
+the key a type is laid out by: its own where it holds an aggregate, or a scalar of a width the build carries,
 which a plain layout holds in 32 bits and any other at its width, and plain where its layout does not matter
 
 ### union_member
@@ -316,18 +321,34 @@ the bits of an integer or float type, of the lane of a vector, 0 for any other
 ### as_bits
 
 ```mach
-pub fun as_bits(u: *Unit, ty: Type) bool
+pub fun as_bits(u: *Unit, ty: Type, key: u32) bool
 ```
 
-whether a type is a float spir-v holds as the integer of its bits, or a vector of them
+whether a type is a float a layout holds as the integer of its bits, or a vector of them: one of a format spir-v
+holds by an encoding of its own, and a binary16 the build holds no Float16 for, but in a stage's interface. a
+value is of the plain layout
+
+| Parameter | |
+| :--- | :--- |
+| `u` | the unit |
+| `ty` | the type |
+| `key` | the layout |
+| **returns** | whether the layout holds it as an integer |
 
 ### floating
 
 ```mach
-pub fun floating(u: *Unit, ty: Type) bool
+pub fun floating(u: *Unit, ty: Type, key: u32) bool
 ```
 
-whether a type is a float or a vector of floats, as spir-v holds it, which one held as its bits is not
+whether a layout holds a type as a float or a vector of floats, which one held as its bits (`as_bits`) is not
+
+| Parameter | |
+| :--- | :--- |
+| `u` | the unit |
+| `ty` | the type |
+| `key` | the layout |
+| **returns** | whether it holds it as floats |
 
 ### boolean
 
@@ -486,19 +507,25 @@ pub fun float_type(u: *Unit, width: u32) u32
 ```
 
 a float type of a width, which needs its capability past core's 32. a
-build that does not hold Float16 keeps every value of 16 bits as its
-encoding (mirl.legal.half), so the width is left only in memory, which
-states what it needs (unshared, shared_storage), and in the width-only
-conversions that reach memory a host shares (mirl.target.spirv.access)
+build that does not hold Float16 holds the type only in a stage's interface
+(`as_bits`), which states what it needs (shared_storage), and in the
+width-only conversions that reach one (`emitter.rewidened`)
 
-### untaken
+### handle_encoding
 
 ```mach
-pub fun untaken(u: *Unit, ty: Type, row: u32) opt[str]
+pub fun handle_encoding(u: *Unit, ty: Type) opt[u32]
 ```
 
-why the instruction of `row` neither takes nor gives a value of a type, what it takes in its place: a handle of a
-format held by its encoding, which only the rows its format names do. none for one it does
+the FP Encoding of the format a handle is made of, none for a format spir-v holds by none and for any type but a handle
+
+### plain_value
+
+```mach
+pub fun plain_value(u: *Unit, ty: Type) bool
+```
+
+whether a type is of a value that is neither a pointer nor a handle: a number, or an aggregate
 
 ### vector_type
 
@@ -676,25 +703,30 @@ pub fun name(u: *Unit, id: u32, v: View)
 
 a name of an id, as debuggers read it
 
-### unshared
+### value_name
 
 ```mach
-pub fun unshared(u: *Unit, ty: Type)
+pub fun value_name(u: *Unit, ty: Type, key: u32) str
 ```
 
-what an f16 needs where no host shares the memory it is in, or as a member of
-an aggregate value: Float16, which the build need not hold, as a scalar value of
-the width is carried. an integer needs nothing there, as one of a width the build
-carries is held in 32 bits (`held_int`). its members and lanes are taken through
+the name of the capability `value_capability` gives for a type in a layout, empty for none, as the target names it
 
 ### carried_width
 
 ```mach
-pub fun carried_width(u: *Unit, ty: Type) u32
+pub fun carried_width(u: *Unit, ty: Type, key: u32) u32
 ```
 
-the width of an integer or a vector of integers of 8 or 16 bits whose own
-capability the build does not hold, so the build carries it, 0 for any other
+the width of a scalar or of the lanes of a vector of 8 or 16 bits whose own capability the build does not hold, 0 for
+any other. the build carries a value of one in 32 bits, and a layout that holds one at its width moves it alone,
+through a width-only conversion
+
+| Parameter | |
+| :--- | :--- |
+| `u` | the unit |
+| `ty` | the type |
+| `key` | the layout |
+| **returns** | the width, 0 where the build holds the type the layout holds it as |
 
 ### carried_member
 
@@ -703,7 +735,7 @@ pub fun carried_member(u: *Unit, ty: Type, key: u32) u32
 ```
 
 the width of a member of aggregate `ty`, or of one of its members, that the
-build carries (`carried_width`), 0 for none, a union's being what a layout holds it as
+build carries in a layout (`carried_width`), 0 for none, a union's being what the layout holds it as
 
 ### width_name
 
@@ -732,26 +764,25 @@ whether a global of a storage class is one another unit defines: a
 Private one with no initial value, as every other class declares its
 variables wherever they are used
 
-### carried
-
-```mach
-pub fun carried(u: *Unit, ty: Type) bool
-```
-
-whether a value of `ty` is carried in 32 bits: a scalar or vector of 16 bits
-whose own capability, Int16 or Float16, the build does not hold, so no
-constant of its type can be formed (spir-v 1.6, 2.16.1: a constant of an 8-
-or 16-bit type needs the type's capability)
-
 ### zero_started
 
 ```mach
 pub fun zero_started(u: *Unit, g: usize) bool
 ```
 
-whether global `g` is a stage output of a carried type that starts at zero,
-its initializer zero or absent, which the stage stores itself (manifest.md,
-finished-module targets)
+whether global `g` is a stage output that is or holds a scalar the build
+carries (`carried_width`), so no constant of its type can be formed, and that
+starts at zero, its initializer zero or absent, which the stage stores itself
+(manifest.md, finished-module targets)
+
+### carrying
+
+```mach
+pub fun carrying(u: *Unit, ty: Type, key: u32) bool
+```
+
+whether a type is or holds a scalar the build carries in a layout (`carried_width`), so no constant or null of it is
+formed there
 
 ### variables
 

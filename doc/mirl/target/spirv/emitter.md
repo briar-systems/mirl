@@ -68,7 +68,7 @@ Source: [`src/target/spirv/emitter.mach`](../../../../src/target/spirv/emitter.m
 | [`word_of`](#word_of) | a value of an integer type of at most 32 bits, or of a vector of them, as one of 32 bits, its bits above the width zero |
 | [`cut_to`](#cut_to) | the low bits of a 32-bit integer, or of a vector of them, as a value of an integer type of at most 32 bits |
 | [`exact`](#exact) | a value of an integer type with every bit above its width zero, which one the build carries in 32 bits may not have |
-| [`rewidened`](#rewidened) | a scalar or vector of one layout in another: one of a width the build carries is held in 32 bits in a plain layout and at its width in any other (`types.held_int`), and every other is the same value in both |
+| [`rewidened`](#rewidened) | a scalar or vector of one layout in another: one of a width the build carries is held in 32 bits in a plain layout and at its width in any other (`types.held_int`), a binary16 that is a float in a stage's interface and the integer of its bits elsewhere (`types.as_bits`) is converted through binary32, and every other is the same value in both |
 | [`packed_halves`](#packed_halves) | the binary16 encodings of the binary32 lanes of `single`, each in the low half of a 32-bit lane, through PackHalf2x16 |
 | [`unpacked_halves`](#unpacked_halves) | the binary32 values of the binary16 encodings in the low half of each 32-bit lane of `bits`, through UnpackHalf2x16 |
 | [`callee_only`](#callee_only) | whether a value is used only as what calls call |
@@ -717,7 +717,8 @@ pub fun rewidened(e: *Emitter, ty: Type, id: u32, from: u32, to: u32) u32
 ```
 
 a scalar or vector of one layout in another: one of a width the build carries is held in 32 bits in a plain layout
-and at its width in any other (`types.held_int`), and every other is the same value in both
+and at its width in any other (`types.held_int`), a binary16 that is a float in a stage's interface and the integer
+of its bits elsewhere (`types.as_bits`) is converted through binary32, and every other is the same value in both
 
 | Parameter | |
 | :--- | :--- |

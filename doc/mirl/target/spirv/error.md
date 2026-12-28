@@ -533,6 +533,7 @@ an image an intrinsic call passes that its instruction does not take
 pub rec Signature {
     operand: Operand;
     admits:  str;
+    why:     str;
 }
 ```
 
@@ -542,6 +543,7 @@ an operand of a kind its instruction does not admit there
 | :--- | :--- | :--- |
 | `operand` | `Operand` | the call and the operand |
 | `admits` | `str` | what the operand admits, as gpu.md's operand kinds name it |
+| `why` | `str` | the rule that says so, as masc quotes it, nil where `admits` says all of it |
 
 ### Given
 
@@ -549,6 +551,7 @@ an operand of a kind its instruction does not admit there
 pub rec Given {
     at:    At;
     gives: str;
+    why:   str;
 }
 ```
 
@@ -558,6 +561,7 @@ a result of a type its instruction does not give
 | :--- | :--- | :--- |
 | `at` | `At` | the call |
 | `gives` | `str` | what the instruction gives |
+| `why` | `str` | the rule that says so, as masc quotes it, nil where `gives` says all of it |
 
 ### Executed
 

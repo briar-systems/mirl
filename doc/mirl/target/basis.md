@@ -41,6 +41,7 @@ Uses types from [`mirl.ir.form`](../ir/form.md), [`mirl.ir.type.format`](../ir/t
 | [`held`](#held) | the row of a format a build computes in natively: the target's row of it whose condition the build meets |
 | [`nans_of`](#nans_of) | the nan the operations of a format a build holds return: the rule of the mode that governs it where the build sets one, and the row's elsewhere |
 | [`rounds_of`](#rounds_of) | how a result of a format a build holds is rounded, read as `nans_of` reads its nan |
+| [`flushes_of`](#flushes_of) | whether a subnormal value of a format a build holds may be zero to an operation or from one, read as `nans_of` reads its nan |
 | [`nans`](#nans) | the nan a build's float operations in a format return: the rule of the row it holds the format under, or where it holds none and the target lowers the format, the rule its lowering gives |
 | [`through`](#through) | the format a build computes a lowered format's operations in: the narrowest format it holds that `computes` them, where the one rounding of the narrowing gives the correctly rounded narrow result, see `mirl.legal.half` |
 | [`binary`](#binary) | the binary encoding of a format that rounds to nearest even, none otherwise |
@@ -486,6 +487,21 @@ how a result of a format a build holds is rounded, read as `nans_of` reads its n
 | `b` | the build's basis, none when the build has none |
 | `h` | the row the build holds the format under |
 | **returns** | the rounding, or why a mode's condition could not be read |
+
+### flushes_of
+
+```mach
+pub fun flushes_of(b: opt[*Basis], h: *Held) res[bool, Error]
+```
+
+whether a subnormal value of a format a build holds may be zero to an operation or from one, read as `nans_of` reads
+its nan
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the build's basis, none when the build has none |
+| `h` | the row the build holds the format under |
+| **returns** | whether it may, or why a mode's condition could not be read |
 
 ### nans
 
