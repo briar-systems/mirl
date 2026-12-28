@@ -227,6 +227,8 @@ Source: [`src/target/register/x86/evex.mach`](../../../../../src/target/register
 | `E_REDUCE_XOR_W32_64` | `[11]Emit` | `[11]Emit{...}` |  |
 | `E_REDUCE_MUL_W32_SSE41_64` | `[11]Emit` | `[11]Emit{...}` |  |
 | `E_REDUCE_ADD_W64_64` | `[9]Emit` | `[9]Emit{...}` |  |
+| `E_JOIN_I` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_JOIN_F` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_REDUCE_AND_W64_64` | `[9]Emit` | `[9]Emit{...}` | what a bitwise reduction to 64 bits emits |
 | `E_REDUCE_OR_W64_64` | `[9]Emit` | `[9]Emit{...}` |  |
 | `E_REDUCE_XOR_W64_64` | `[9]Emit` | `[9]Emit{...}` |  |

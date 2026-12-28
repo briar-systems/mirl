@@ -54,9 +54,16 @@ and goes lane by lane where none does.
   put together from its lanes by a splat and inserts where no unit builds
   it and one splats and inserts, and otherwise through a stack slot. a
   shuffle of a held vector with itself taking its low or its high half in
-  order stays as it stands where the build states that vector's halves
-  (`Unit.halves`), and a run that is such a half of a held piece is cut by
-  that shuffle.
+  order, and one putting two halves together in order, stay as they stand
+  where the build states that vector's halves (`Unit.halves`), and a run that
+  is such a half of a held piece is cut by that shuffle.
+- a run of a shuffle that is no lanes in order is shuffles of the pieces of
+  the operands it reads, a piece being the largest vector of them a unit
+  shuffles: one of the one or two pieces it reads, and one more for each
+  further piece, with what is put together so far. a run no unit shuffles
+  whole is its halves put together. a run that reads more pieces than half
+  its lanes is taken lane by lane, as an extract and an insert each cost no
+  more there.
 - a load or a store is one access per run at the run's offset, lanes packed
   in memory, each carrying the access's flags, the last store in the place
   of the one it splits so a kept store stays kept. A lane of a

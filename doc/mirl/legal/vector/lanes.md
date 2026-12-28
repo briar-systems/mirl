@@ -71,7 +71,7 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 | [`runs_of`](#runs_of) | the runs of a type's layout, one whole run for a held vector |
 | [`packed`](#packed) | whether a unit the build meets computes an operation over packed lanes at a count, holding that many lanes of every lane type the operation reads and gives |
 | [`packed_each`](#packed_each) | whether one unit the build meets computes an operation over packed lanes, holding each vector it reads and gives at its own count, as a shuffle reads one count and gives another |
-| [`halved`](#halved) | whether selection takes either half of a vector of `count` lanes of a lane type, in order, into a vector of half its lanes: a unit the build meets holds the vector and states its halves (`units.halves`), and a unit holds the half |
+| [`halved`](#halved) | whether selection takes either half of a vector of `count` lanes of a lane type, in order, into a vector of half its lanes, and puts two such halves together: a unit the build meets holds the vector and states its halves (`Unit.halves`), and a unit holds the half |
 | [`half_run`](#half_run) | whether a run of `count` lanes from `from` of a vector of `lanes` lanes is one of its halves, which selection takes (`halved`) |
 | [`packed_at`](#packed_at) | whether a unit computes an operation, as the form `named`, that reads and gives only one lane type |
 | [`widened`](#widened) | the width of the integer lanes a comparison of `count` lanes of `lane` and the sign extension of its mask are computed at as one operation, as wide as those compared, or as those a lane of a format the build computes elsewhere is compared in (`mirl.target.lowered.mask_lanes`) |
@@ -416,7 +416,8 @@ pub fun halved(w: *Work, lane: Type, count: u32) bool
 ```
 
 whether selection takes either half of a vector of `count` lanes of a lane type, in order, into a vector of half
-its lanes: a unit the build meets holds the vector and states its halves (`units.halves`), and a unit holds the half
+its lanes, and puts two such halves together: a unit the build meets holds the vector and states its halves
+(`Unit.halves`), and a unit holds the half
 
 ### half_run
 

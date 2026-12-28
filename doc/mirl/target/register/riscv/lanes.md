@@ -90,6 +90,8 @@ Uses types from [`mirl.machine.vstate`](../../../machine/vstate.md).
 | [`low_run`](#low_run) | a shuffle taking the first lanes of its first operand in order, which stand at the bottom of the register as they are |
 | [`low_run_at_1`](#low_run_at_1) | the second node is a shuffle taking the first lanes of its first operand in order (`low_run`) |
 | [`high_run`](#high_run) | a shuffle taking lanes of its first operand in order from one vslidedown.vi moves to the bottom, whose offset holds five bits |
+| [`low_from_a`](#low_from_a) | a result of two lanes, the low one from the first operand and the high one from the second |
+| [`low_from_b`](#low_from_b) | a result of two lanes, the low one from the second operand and the high one from the first |
 | [`gathers_w8`](#gathers_w8) | a shuffle of byte lanes |
 | [`gathers_w8_single`](#gathers_w8_single) | a shuffle of byte lanes taking every lane from its first operand |
 | [`gathers_w16`](#gathers_w16) | a shuffle of 16 bit lanes |
@@ -666,6 +668,8 @@ Uses types from [`mirl.machine.vstate`](../../../machine/vstate.md).
 | `N_SLIDE` | `[1]Node` | `[1]Node{...}` | the patterns, tests and emits of a slide |
 | `N_VSHUFFLE` | `[1]Node` | `[1]Node{...}` |  |
 | `E_RUN` | `[1]Emit` | `[1]Emit{...}` | what a run of one operand's lanes emits |
+| `E_EACH_AB` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_EACH_BA` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_SHUFFLE_W8` | `[12]Emit` | `[12]Emit{...}` | what a shuffle emits, its lane numbers read from a datum |
 | `E_SHUFFLE_SINGLE_W8` | `[4]Emit` | `[4]Emit{...}` |  |
 | `E_SHUFFLE_W16` | `[12]Emit` | `[12]Emit{...}` |  |
@@ -855,6 +859,22 @@ pub fun high_run(mt: *Match) bool
 
 a shuffle taking lanes of its first operand in order from one vslidedown.vi moves to the bottom, whose offset holds
 five bits
+
+### low_from_a
+
+```mach
+pub fun low_from_a(mt: *Match) bool
+```
+
+a result of two lanes, the low one from the first operand and the high one from the second
+
+### low_from_b
+
+```mach
+pub fun low_from_b(mt: *Match) bool
+```
+
+a result of two lanes, the low one from the second operand and the high one from the first
 
 ### gathers_w8
 

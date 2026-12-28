@@ -950,7 +950,7 @@ a vector unit
 | `operations` | `Operations` | the operations it computes over packed lanes |
 | `masks` | `Masks` | how it holds a vector of conditions |
 | `constants` | `Constants` | how a vector constant it holds comes to be a value: made, as spir-v's OpConstantComposite, or loaded from read-only data |
-| `halves` | `Offered` | where selection takes the low or the high half of a vector the unit holds, in order, into a vector of half its lanes of the same lane type that a unit holds, which no row of the unit states: a `vshuffle` of the vector with itself whose lanes are the half's, as avx's vextractf128 and avx2's vextracti128 take a ymm register's xmm halves |
+| `halves` | `Offered` | where selection takes the low or the high half of a vector the unit holds, in order, into a vector of half its lanes of the same lane type that a unit holds, which no row of the unit states: a `vshuffle` of the vector with itself whose lanes are the half's, as avx's vextractf128 and avx2's vextracti128 take a ymm register's xmm halves, and puts two of them together in order, as vinsertf128 and vinserti128 do |
 
 ### Vectors
 
