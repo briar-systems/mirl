@@ -128,23 +128,26 @@ through memory at an offset it computes, a chain of store and load forwarding on
 
 ## What is left alone
 
-the rule by which a loop is left alone: it holds another loop, it holds more than SIZE instructions, a slot
-(`alloca`) or an inline assembly item (whose text may define a label once), its exits leave to more than one block
-and it takes no full form, a value of it is read after it while it has no exit, or its header is the function's
-entry. a loop headed by a dispatch, a multi-way branch or the chain of tests one is made from that the target takes
-through a table (`mirl.opt.switch.selector`), is left alone too where it takes no full form: every trip runs the
-dispatch, so a copy drops no test, and layout ends each arm in a dispatch of its own (`mirl.machine.layout.dispatch`),
-which it does for the dispatch at the loop's head alone, so a copy would double the arms and leave half of them
-sharing one jump. a full form's trips are known, and the trip may decide the case. a loop the pair form would take is left alone too where every edge into it enters it fewer trips from its bound
-than a pass runs (`few`), since no pass would ever run: the start the edge passes is where the trips were rounded down
-to a multiple of a power of two, or the edge is taken where they round down to none or where the loop's own test
-leaves. so the loop for the rest that a loop over vectors of four lanes leaves stays the one trip at a time it is.
-where the loop over vectors tests its arrays for an overlap first, the same loop runs every trip where they do
-overlap, so that edge enters it with any number of trips and it is copied as any other. a loop whose exits all leave
-to one block that code outside it enters too, as each version of a loop a guard chose between does, is first given a
-block of its own for them to enter (`mirl.ir.cfg.edge.gather`), which goes on to that block. a loop with no exit is
-copied as any other. a counted loop whose start or bound is secret is copied once, as the pair form would branch on
-them.
+the rule by which a loop is left alone: it holds another loop, it holds more than SIZE instructions, a slot (`alloca`)
+or an inline assembly item (whose text may define a label once), its exits leave to more than one block and it takes no
+full form, a value of it is read after it while it has no exit, or its header is the function's entry. a loop headed by
+a dispatch, a multi-way branch or the chain of tests one is made from that the target takes through a table
+(`mirl.opt.switch.dispatch_of`), is left alone too where it takes no full form, two blocks or more return to the header
+by a jump alone and no two arms run into one block of the loop before it, a block that only jumps on passed by. every
+trip runs the dispatch, so a copy drops no test. layout ends each of those blocks in a dispatch of its own
+(`mirl.machine.layout.dispatch`), which it does for the dispatch at the loop's head alone, so a copy would double the
+arms and leave half of them sharing one jump. arms that share a way back, as the step past each instruction where an
+interpreter's arms do not take it themselves, share its one dispatch, so such a loop is copied as any other, which gives
+them a second. a full form's trips are known, and the trip may decide the case. a loop the pair form would take is left
+alone too where every edge into it enters it fewer trips from its bound than a pass runs (`few`), since no pass would
+ever run: the start the edge passes is where the trips were rounded down to a multiple of a power of two, or the edge is
+taken where they round down to none or where the loop's own test leaves. so the loop for the rest that a loop over
+vectors of four lanes leaves stays the one trip at a time it is. where the loop over vectors tests its arrays for an
+overlap first, the same loop runs every trip where they do overlap, so that edge enters it with any number of trips and
+it is copied as any other. a loop whose exits all leave to one block that code outside it enters too, as each version of
+a loop a guard chose between does, is first given a block of its own for them to enter (`mirl.ir.cfg.edge.gather`),
+which goes on to that block. a loop with no exit is copied as any other. a counted loop whose start or bound is secret
+is copied once, as the pair form would branch on them.
 
 a loop that holds an instruction the invocations of a shader run together (`mirl.ir.together`), as a barrier or a group
 operation, takes neither the pair form nor the lane form's ring. both pick the copy a trip runs in by the trips left, so
