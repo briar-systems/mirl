@@ -351,6 +351,7 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | `E_VEXTRACT_W64_0` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VEXTRACT_W64_SSE41` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VEXTRACT_W64` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_VEXTRACT_LOW` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VEXTRACT_FS` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VEXTRACT_FD` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VINSERT_W8_SSE41` | `[1]Emit` | `[1]Emit{...}` |  |
