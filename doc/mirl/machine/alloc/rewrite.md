@@ -14,7 +14,10 @@ held in a 256-bit register copies as its 128-bit view, and an x86 i32 held
 whole as its 32-bit one (`function.copied_of`). an end that is a physical register,
 as a call's argument or a returned value, holds the value its virtual end
 gives it, so it is named at the view holding that value's bits as well, and a
-pair of two physical registers, which names no value, moves them whole
+pair of two physical registers, which names no value, moves them whole. no pair
+moves more than its destination holds, so a value held in more bits than its own,
+as selection widens one an expansion reads back, copies into a narrower
+register by the bits that register takes
 
 the result has the form's slots, blocks and placed instructions in the same
 order, numbered in that order, but for the copies the caller drops, and
