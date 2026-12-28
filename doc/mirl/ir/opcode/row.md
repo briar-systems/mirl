@@ -44,6 +44,7 @@ Source: [`src/ir/opcode/row.mach`](../../../../src/ir/opcode/row.mach)
 | [`states_memory`](#states_memory) | whether a row states the secrecy of the memory it reaches, as an access, a store or a copy does |
 | [`divides`](#divides) | whether a row traps on a zero operand, a signed overflow or a quotient that does not fit, as a division does |
 | [`divides_long`](#divides_long) | whether a row divides a two-word dividend by a word divisor, as its trap on a quotient that does not fit the word states |
+| [`lanewise`](#lanewise) | whether a row computes each lane of its one result from the same lane of its operands alone, giving a value of their type: a lanewise operation of ordinary values with no immediate, which never traps and touches no memory |
 
 ---
 
@@ -543,4 +544,15 @@ pub fun divides_long(r: *Row) bool
 
 whether a row divides a two-word dividend by a word divisor, as its trap on
 a quotient that does not fit the word states
+
+### lanewise
+
+```mach
+pub fun lanewise(r: *Row) bool
+```
+
+whether a row computes each lane of its one result from the same lane of its operands alone, giving a value of their
+type: a lanewise operation of ordinary values with no immediate, which never traps and touches no memory. a vector of
+such an operation gives in each lane what the scalar gave, so a pass that packs scalars takes any of them the
+target computes packed. a comparison, a conversion and a select are none, as a lane of theirs is no value of one type
 

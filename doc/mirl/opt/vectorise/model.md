@@ -37,6 +37,10 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 | [`Search`](#search) | `rec` | the search the pass extracted from a loop, as the run that takes it reads it: the search loop's header and the values its stepping parameter takes, the span of the loop it was extracted from (`search.extract`) |
 | [`Outcome`](#outcome) | `tag` | what one attempt on a loop did: the loop taken, or else a search extracted from it (`search.extract`) |
 
+| Functions | |
+| :--- | :--- |
+| [`read`](#read) | operand `k` of a step, below its count |
+
 ---
 
 ## Constants
@@ -326,8 +330,9 @@ what the pass made of each scalar value of the latch it carries out on vectors
 
 ```mach
 pub rec Via {
-    width: u32;
-    last:  Opcode;
+    width:  u32;
+    last:   Opcode;
+    length: u32;
 }
 ```
 
@@ -337,6 +342,7 @@ how a conversion is formed
 | :--- | :--- | :--- |
 | `width` | `u32` | the bits of the integer it goes through, zero where the conversion is formed itself |
 | `last` | `Opcode` | the conversion from that integer |
+| `length` | `u32` | the instructions all of it takes over the lanes it is formed at |
 
 ### Source
 
@@ -382,6 +388,7 @@ pub rec Step {
     code:   Opcode;
     first:  Source;
     second: Source;
+    third:  Source;
     count:  u32;
     lane:   Type;
     lanes:  u32;
@@ -395,7 +402,8 @@ one operation of the vector loop, over vectors of the loop's lane count
 | :--- | :--- | :--- |
 | `code` | `Opcode` | the operation |
 | `first` | `Source` | its first operand |
-| `second` | `Source` | its second, where it reads two |
+| `second` | `Source` | its second, where it reads two or more |
+| `third` | `Source` | its third, where it reads three |
 | `count` | `u32` | how many operands it reads |
 | `lane` | `Type` | the scalar type of its result's lanes |
 | `lanes` | `u32` | its result's lane count, the loop's but for a widening sum's (`summed`) |
@@ -577,6 +585,7 @@ pub rec Level {
     count:   u32;
     steps:   Plan;
     accs:    std.collections.vector.Vector[Accumulator];
+    length:  u64;
     once:    bool;
     carried: std.collections.vector.Vector[Carry];
     slid:    std.collections.vector.Vector[Slid];
@@ -590,6 +599,7 @@ one vector loop of the chain a lanewise loop runs its trips through, widest firs
 | `count` | `u32` | its lanes |
 | `steps` | `Plan` | the steps planned at that count |
 | `accs` | `std.collections.vector.Vector[Accumulator]` | the accumulators, each at the lanes `plan` gave it at that count |
+| `length` | `u64` | the instructions one of its trips takes (`mirl.opt.vectorise.price.vector_trip`) |
 | `once` | `bool` | the level before it runs twice its count, so it runs at most one vector and needs no loop |
 | `carried` | `std.collections.vector.Vector[Carry]` | the streams its loop carries from trip to trip (`mirl.opt.vectorise.slide`), read only where it has a loop |
 | `slid` | `std.collections.vector.Vector[Slid]` | the loads it forms from them |
@@ -628,4 +638,14 @@ what one attempt on a loop did: the loop taken, or else a search extracted from 
 | `kept` |  | took nothing and changed nothing, and the run's analyses still hold |
 | `taken` |  | took the loop or a search extracted from it, so the graph changed and the analyses are read again |
 | `undone` |  | extracted a search the pass did not take and rewound it, leaving the function as it was, the run's analyses dropped and the loop's header noted so no search is extracted from it again |
+
+## Functions
+
+### read
+
+```mach
+pub fun read(s: *Step, k: usize) Source
+```
+
+operand `k` of a step, below its count
 

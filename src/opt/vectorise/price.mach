@@ -1,0 +1,261 @@
+# what a trip of a loop takes in instructions, as it is and at the lanes of a level
+#
+# an operation takes what its row states (`mirl.target.vector.Price`): a step of a level takes its packed length for each
+# run of lanes the vector legalisation takes it over, and the operation of the trip it stands for its scalar length. a
+# load and a store take one instruction, a vector's one for each piece it is held in. the branch back and the step of the
+# index are left out of both, since either loop has them.
+
+use mirl.ir.form;
+use mirl.ir.form.Form;
+use mirl.ir.function.Body;
+use mirl.ir.id.Instruction;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use mirl.ir.type.table.Type;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.outside;
+use mirl.opt.vectorise.base.read_only_by;
+use mirl.opt.vectorise.base.settled;
+use mirl.opt.vectorise.model.Accesses;
+use mirl.opt.vectorise.model.Level;
+use mirl.opt.vectorise.model.Plan;
+use mirl.opt.vectorise.model.Ramp;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Source;
+use mirl.opt.vectorise.model.Step;
+use mirl.opt.vectorise.model.Tested;
+use mirl.opt.vectorise.model.read;
+use mirl.opt.vectorise.reduce.length_sum;
+use mirl.opt.vectorise.reduce.summing;
+use mirl.opt.vectorise.route.comparison;
+use mirl.opt.vectorise.route.conversion;
+use mirl.opt.vectorise.route.exit_tested;
+use mirl.opt.vectorise.route.lane_bits;
+use mirl.opt.vectorise.route.length_compare;
+use mirl.opt.vectorise.route.length_formed;
+use mirl.opt.vectorise.route.length_step;
+use mirl.opt.vectorise.route.narrowing;
+use mirl.opt.vectorise.steps.loaded;
+use mirl.opt.vectorise.steps.source_type;
+use mirl.pass.refusal;
+use mirl.target.vector.Price;
+use mirl.transform.packs;
+use std.collections.slice.Slice;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# whether an operation gives the bits it reads, so a vector of them takes no instruction
+fun kept_bits(code: Opcode) bool {
+    ret code == table.BITCAST || code == table.DECLASSIFY;
+}
+
+# whether operation `i` extends what a load gives and nothing else reads that, which the load of every target the pass runs for does
+fun extends_load(b: *Body, acc: *Accesses, i: Instruction) bool {
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (d.opcode != table.EXT_U && d.opcode != table.EXT_S) { ret false; }
+    ret loaded(acc, d.operands.data[0]) && read_only_by(b, d.operands.data[0], i);
+}
+
+# the instructions one trip of the loop takes as it is
+# ---
+# x:   the run
+# acc: the loads, stores and operations of a trip
+# ret: how many, or why a condition could not be read
+pub fun scalar_trip(x: *Run, acc: *Accesses) res[u64, refusal.Error] {
+    val b:     *Body = body_of(x);
+    var total: u64   = (acc.loads.len + acc.stores.len)::u64;
+    var k:     usize = 0;
+    for (k < acc.ops.len) {
+        val d: *InstructionData = ?b.instructions.data[acc.ops.data[k]];
+        k = k + 1;
+        if (d.opcode == table.DECLASSIFY || extends_load(b, acc, acc.ops.data[k - 1])) { cnt; }
+        val given: Type = b.values.data[d.results.data[0]].type;
+        var lane:  Type = given;
+        var to:    Type = given;
+        if (comparison(d.opcode)) {
+            lane = b.values.data[d.operands.data[0]].type;
+            to   = lane;
+        }
+        or (conversion(d.opcode) || narrowing(d.opcode)) { lane = b.values.data[d.operands.data[0]].type; }
+        var named: Form = form.WHOLE;
+        if (d.operands.len == 2) { named = packs.shift_form(x.c, b, d.opcode, lane, d.operands.data[1]); }
+        val res_length: res[u32, refusal.Error] = packs.scalar_length(x.c, x.f, d.opcode, named, lane, to);
+        if (sel res_length.err) { ret res[u64, refusal.Error].err{res_length.err}; }
+        total = total + res_length.ok::u64;
+    }
+    ret res[u64, refusal.Error].ok{total};
+}
+
+# the pieces a vector of `c` lanes of a type is held in
+fun pieces(x: *Run, ty: Type, c: u32) res[u64, refusal.Error] {
+    val res_piece: res[u32, refusal.Error] = packs.piece_of(x.c, x.f, ty, c);
+    if (sel res_piece.err) { ret res[u64, refusal.Error].err{res_piece.err}; }
+    if (res_piece.ok == 0) { ret res[u64, refusal.Error].err{unpriced()}; }
+    ret res[u64, refusal.Error].ok{(c / res_piece.ok)::u64};
+}
+
+# the refusal of a step a plan holds and no unit computes, which no plan does
+fun unpriced() refusal.Error {
+    ret refusal.Error.defect{"a step of a vector loop no unit computes packed"};
+}
+
+# the length of a step the plan found computed packed
+fun known(res_length: res[opt[u32], refusal.Error]) res[u64, refusal.Error] {
+    if (sel res_length.err)     { ret res[u64, refusal.Error].err{res_length.err}; }
+    if (sel res_length.ok.none) { ret res[u64, refusal.Error].err{unpriced()}; }
+    ret res[u64, refusal.Error].ok{res_length.ok.some::u64};
+}
+
+# the instructions step `k` of a plan takes, none where it is the same vector each trip (`settled`). a comparison is
+# counted with the extension of its mask, the step after it
+# ---
+# x: the run
+# n: the loop's number
+# p: the plan
+# k: the step's position
+fun step_length(x: *Run, n: u32, p: *Plan, k: usize) res[u64, refusal.Error] {
+    val s:    *Step                   = ?p.steps.data[k];
+    val none: res[u64, refusal.Error] = res[u64, refusal.Error].ok{0};
+    if (kept_bits(s.code) || comparison(s.code)) { ret none; }
+    if (settled(x, n, p, Source.step{k::u32}))   { ret none; }
+    val from: Type = source_type(x, p, s.first);
+    if (summing(s.code) || s.code == table.MUL_SUM_U || s.code == table.MUL_SUM_S) {
+        val read_lanes: u32 = s.lanes * lane_bits(x, s.lane) / lane_bits(x, from);
+        ret known(length_sum(x, s.code, from, s.lane, read_lanes));
+    }
+    val first: *Step = compared_by(p, s);
+    if (first != nil) {
+        val compared: Type = source_type(x, p, first.first);
+        ret known(length_compare(x, first.code, compared, s.lane, first.lane, s.lanes));
+    }
+    var types: [3]Type;
+    var j:     usize = 0;
+    for (j < s.count::usize) {
+        types[j] = source_type(x, p, read(s, j));
+        j        = j + 1;
+    }
+    var named:  Form   = form.WHOLE;
+    val second: Source = s.second;
+    if (sel second.value) {
+        if (s.count == 2 && outside(x, n, second.value)) { named = packs.shift_form(x.c, body_of(x), s.code, s.lane, second.value); }
+    }
+    ret known(length_formed(x, s.code, named, from, s.lane, Slice[Type]{data: ?types[0], size: s.count::usize}, s.lane, s.lanes));
+}
+
+# the comparison whose vector of conditions a step sign extends to a mask, nil for any other step
+fun compared_by(p: *Plan, s: *Step) *Step {
+    if (s.code != table.EXT_S) { ret nil; }
+    if (!(sel s.first.step))   { ret nil; }
+    val f: *Step = ?p.steps.data[s.first.step];
+    if (!comparison(f.code)) { ret nil; }
+    ret f;
+}
+
+# whether an operand of an earlier step, or an earlier one of this step, is the same ramp, which the loop makes once
+fun ramped_before(p: *Plan, k: usize, j: usize, r: Ramp) bool {
+    var i: usize = 0;
+    for (i <= k) {
+        val s: *Step = ?p.steps.data[i];
+        var o: usize = 0;
+        for (o < s.count::usize) {
+            if (i == k && o == j) { ret false; }
+            val src: Source = read(s, o);
+            if (sel src.ramp) {
+                if (src.ramp.offset == r.offset && src.ramp.lane == r.lane) { ret true; }
+            }
+            o = o + 1;
+        }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# the instructions the lanes of a ramp take: a splat of the index and the sum with the constant of each lane's number
+fun ramp_length(x: *Run, lane: Type, c: u32) res[u64, refusal.Error] {
+    var pair:    [2]Type                 = [2]Type{lane, lane};
+    val res_sum: res[u64, refusal.Error] = known(length_step(x, table.ADD, lane, lane, Slice[Type]{data: ?pair[0], size: $length_of(pair)}, lane, c));
+    if (sel res_sum.err) { ret res_sum; }
+    ret res[u64, refusal.Error].ok{res_sum.ok + 1};
+}
+
+# the instructions the test of a level's exits takes (`mirl.opt.vectorise.generate.any_exit`): the inversion of a mask
+# that leaves where it does not hold, the join of one exit's mask to the last one's, and one reduction
+fun exits_length(x: *Run, acc: *Accesses, c: u32) res[u64, refusal.Error] {
+    if (acc.exits.len == 0) { ret res[u64, refusal.Error].ok{0}; }
+    var total: u64   = 0;
+    var k:     usize = 0;
+    for (k < acc.exits.len) {
+        val res_tested: res[Tested, refusal.Error] = exit_tested(x, acc.exits.data[k], c);
+        if (sel res_tested.err) { ret res[u64, refusal.Error].err{res_tested.err}; }
+        val res_held: res[u64, refusal.Error] = pieces(x, res_tested.ok.lane, res_tested.ok.count);
+        if (sel res_held.err)         { ret res_held; }
+        if (!acc.exits.data[k].taken) { total = total + res_held.ok; }
+        if (k > 0)                    { total = total + res_held.ok; }
+        if (k + 1 == acc.exits.len)   { total = total + res_held.ok; }
+        k = k + 1;
+    }
+    ret res[u64, refusal.Error].ok{total};
+}
+
+# the instructions one trip of a level takes over all its lanes
+# ---
+# x:   the run
+# n:   the loop's number
+# acc: the loads, stores and exits of a trip
+# lv:  the level, its steps planned and its slid loads known
+# ret: how many, or why a condition could not be read
+pub fun vector_trip(x: *Run, n: u32, acc: *Accesses, lv: *Level) res[u64, refusal.Error] {
+    val b:     *Body = body_of(x);
+    var total: u64   = 0;
+    var k:     usize = 0;
+    for (k < acc.loads.len + acc.stores.len) {
+        var ty: Type = 0;
+        if (k < acc.loads.len) { ty = b.values.data[acc.loads.data[k].value].type; }
+        or                     { ty = b.values.data[acc.stores.data[k - acc.loads.len].value].type; }
+        val res_held: res[u64, refusal.Error] = pieces(x, ty, lv.count);
+        if (sel res_held.err) { ret res_held; }
+        total = total + res_held.ok;
+        k     = k + 1;
+    }
+
+    # a slide stands for the load it saves
+    k = 0;
+    for (k < lv.slid.len) {
+        var one:       [1]Type                        = [1]Type{b.values.data[acc.loads.data[lv.slid.data[k].load].value].type};
+        val res_slide: res[opt[Price], refusal.Error] = packs.price_any(x.c, x.f, table.VSHUFFLE, form.SLIDE, one[0], one[0], Slice[Type]{data: ?one[0], size: $length_of(one)}, lv.count);
+        if (sel res_slide.err)     { ret res[u64, refusal.Error].err{res_slide.err}; }
+        if (sel res_slide.ok.none) { ret res[u64, refusal.Error].err{unpriced()}; }
+        total = total - 1;
+        if (lv.slid.data[k].lanes != 0) { total = total + res_slide.ok.some.packed::u64; }
+        k = k + 1;
+    }
+
+    k = 0;
+    for (k < lv.steps.steps.len) {
+        val res_step: res[u64, refusal.Error] = step_length(x, n, ?lv.steps, k);
+        if (sel res_step.err) { ret res_step; }
+        total = total + res_step.ok;
+        val s: *Step = ?lv.steps.steps.data[k];
+        var j: usize = 0;
+        for (j < s.count::usize) {
+            val src: Source = read(s, j);
+            if (sel src.ramp) {
+                if (!ramped_before(?lv.steps, k, j, src.ramp)) {
+                    val res_ramp: res[u64, refusal.Error] = ramp_length(x, src.ramp.lane, lv.count);
+                    if (sel res_ramp.err) { ret res_ramp; }
+                    total = total + res_ramp.ok;
+                }
+            }
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    val res_exits: res[u64, refusal.Error] = exits_length(x, acc, lv.count);
+    if (sel res_exits.err) { ret res_exits; }
+    ret res[u64, refusal.Error].ok{total + res_exits.ok};
+}

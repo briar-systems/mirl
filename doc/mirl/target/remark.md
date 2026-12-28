@@ -19,7 +19,7 @@ Source: [`src/target/remark.mach`](../../../src/target/remark.mach)
 | [`Need`](#need) | `tag` | a fact an optimization needed |
 | [`Missing`](#missing) | `rec` | a missing fact and its evidence |
 | [`Shape`](#shape) | `rec` | a shape no form of the pass fits, in static text a front end shows as it is: "the loop ..." for a loop's |
-| [`Cost`](#cost) | `rec` | what the cost model compared, in the estimated instructions run over every trip of the loop |
+| [`Cost`](#cost) | `rec` | what the cost model compared, in estimated instructions: over every trip of a loop of known trips, and otherwise over one trip of the vector form |
 | [`Cause`](#cause) | `tag` | why an optimization was missed |
 | [`Subject`](#subject) | `rec` | the instruction a remark is about |
 | [`Remark`](#remark) | `rec` | one remark a compilation gave |
@@ -118,12 +118,13 @@ pub rec Cost {
 }
 ```
 
-what the cost model compared, in the estimated instructions run over every trip of the loop
+what the cost model compared, in estimated instructions: over every trip of a loop of known trips, and otherwise over
+one trip of the vector form
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `scalar` | `u64` | the loop as it is |
-| `vector` | `u64` | the cheapest vector form, its checks and tail included |
+| `scalar` | `u64` | the trips of the loop as it is |
+| `vector` | `u64` | the cheapest vector form of them, its checks and tail included where the trips are known |
 
 ### Cause
 

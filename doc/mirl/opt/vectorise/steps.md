@@ -12,6 +12,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | :--- | :--- |
 | [`made_of`](#made_of) | the vector a scalar value stands as, none where none was made |
 | [`note`](#note) | note that value `to` of the vector loop stands for value `from` of the scalar one |
+| [`loaded`](#loaded) | whether a value is a load's result of the latch |
 | [`valid`](#valid) | whether a scalar the vector loop reads as it stands is one it can give: a load's result, whose vector it loads, or a value the loop does not define, which a splat gives every lane |
 | [`push_step`](#push_step) | add a step to the plan, answering its position (`vector.push` answers the new length) |
 | [`stand`](#stand) | say that step `k` of the plan stands for value `v` of the latch, answering that it does (true) |
@@ -21,7 +22,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`operand_source`](#operand_source) | the operand a step reads for a scalar of the latch: the lanes of the stepping parameter where it counts by it, directly or truncated (`ramp_of`), at its own type, and otherwise `source_of`'s |
 | [`source_of`](#source_of) | what the vector loop reads for a scalar of the latch: the step standing for it, or the value itself |
 | [`source_type`](#source_type) | the scalar type of a source's lanes |
-| [`narrow`](#narrow) | the steps that form narrowing `code` of `s` from `from` to `to`, answering the last, none where no way is computed packed: by itself, or a truncation to half its width at a time, since the truncation of a truncation is the truncation, where that is packed and the whole is not |
+| [`narrow`](#narrow) | the steps that form narrowing `code` of `s` from `from` to `to` (`shrink`), answering the last, none where no way is computed packed |
 | [`widen`](#widen) | the steps that form conversion `code` of `s` from `from` to `to` (`route`), answering the last, none where no way is computed packed |
 
 ---
@@ -43,6 +44,14 @@ pub fun note(m: *Made, from: Value, to: Value) err[mirl.pass.refusal.Error]
 ```
 
 note that value `to` of the vector loop stands for value `from` of the scalar one
+
+### loaded
+
+```mach
+pub fun loaded(acc: *Accesses, v: Value) bool
+```
+
+whether a value is a load's result of the latch
 
 ### valid
 
@@ -129,10 +138,8 @@ the scalar type of a source's lanes
 pub fun narrow(x: *Run, p: *Plan, code: Opcode, s: Source, from: Type, to: Type, c: u32, origin: Instruction) res[opt[u32], mirl.pass.refusal.Error]
 ```
 
-the steps that form narrowing `code` of `s` from `from` to `to`, answering the last, none where no way is computed
-packed: by itself, or a truncation to half its width at a time, since the truncation of a truncation is the
-truncation, where that is packed and the whole is not. a truncation taken so works on each register it reads more than
-once, and a scalar store narrows for nothing, so none is formed over registers of two lanes
+the steps that form narrowing `code` of `s` from `from` to `to` (`shrink`), answering the last, none where no way is
+computed packed
 
 ### widen
 

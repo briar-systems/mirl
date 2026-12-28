@@ -8,12 +8,17 @@ Source: [`src/opt/vectorise/reduce.mach`](../../../../src/opt/vectorise/reduce.m
 
 Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 
+| Type | | |
+| :--- | :--- | :--- |
+| [`Summed`](#summed) | `rec` | how a widening sum is formed (`sum_route`) |
+
 | Functions | |
 | :--- | :--- |
 | [`summing`](#summing) | whether an operation is a widening sum, `ext.sum.u` or `ext.sum.s` |
 | [`sum_of`](#sum_of) | the widening sum of the kind of an extension |
-| [`sum_route`](#sum_route) | how widening sum `code` of `c` lanes of `from` into lanes of `to` is formed, none where no way is computed packed: by itself (a width of zero), or as the sum into a narrower integer, formed the same way, summed again into `to`, the widest such integer first |
-| [`summed`](#summed) | the steps that form widening sum `code` of `s`, `c` lanes of `from`, into lanes of `to` (`sum_route`), answering the last, none where no way is computed packed |
+| [`length_sum`](#length_sum) | the instructions widening sum `code` of `c` lanes of `from` into lanes of `to` takes packed, as the vector legalisation takes it: over the pieces of its result, each the sum of a piece of its operand (`units.price_regroups`) |
+| [`sum_route`](#sum_route) | how widening sum `code` of `c` lanes of `from` into lanes of `to` is formed in the fewest instructions, none where no way is computed packed: by itself, or as the sum into a narrower integer, formed the same way, summed again into `to` |
+| [`summed`](#summed-1) | the steps that form widening sum `code` of `s`, `c` lanes of `from`, into lanes of `to` (`sum_route`), answering the last, none where no way is computed packed |
 | [`deferred`](#deferred) | whether the vector loop forms no step of its own for extension `i`: read only by the sum of an accumulator that chooses by no condition, which sums runs of the extension's operand widened into fewer lanes in its place where a way is computed packed (`sum_route`), since the accumulator's lanes are only ever summed |
 | [`factors_of`](#factors_of) | the factors of multiply `i` of the latch where both are lanes of one narrower type extended one way, each extension read by nothing but the multiply, none for any other instruction |
 | [`product_of`](#product_of) | the widening product a multiply `i` of the latch is formed as at `c` lanes, none where it is not one: a product of widened lanes (`factors_of`) that a unit computes packed (`served_step`) |
@@ -26,6 +31,24 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`accumulators`](#accumulators) | the accumulators of the loop onto `into`: every header parameter but the index, false where one is not an accumulator |
 
 ---
+
+## Types
+
+### Summed
+
+```mach
+pub rec Summed {
+    width:  u32;
+    length: u32;
+}
+```
+
+how a widening sum is formed (`sum_route`)
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `width` | `u32` | the bits of the integer it is summed into first, zero where it is formed itself |
+| `length` | `u32` | the instructions all of it takes |
 
 ## Functions
 
@@ -45,15 +68,26 @@ pub fun sum_of(kind: Opcode) Opcode
 
 the widening sum of the kind of an extension
 
+### length_sum
+
+```mach
+pub fun length_sum(x: *Run, code: Opcode, from: Type, to: Type, c: u32) res[opt[u32], mirl.pass.refusal.Error]
+```
+
+the instructions widening sum `code` of `c` lanes of `from` into lanes of `to` takes packed, as the vector
+legalisation takes it: over the pieces of its result, each the sum of a piece of its operand
+(`units.price_regroups`). none where the function's code does not compute it packed
+
 ### sum_route
 
 ```mach
-pub fun sum_route(x: *Run, code: Opcode, from: Type, to: Type, c: u32, depth: u32) res[opt[u32], mirl.pass.refusal.Error]
+pub fun sum_route(x: *Run, code: Opcode, from: Type, to: Type, c: u32, depth: u32) res[opt[Summed], mirl.pass.refusal.Error]
 ```
 
-how widening sum `code` of `c` lanes of `from` into lanes of `to` is formed, none where no way is computed packed:
-by itself (a width of zero), or as the sum into a narrower integer, formed the same way, summed again into `to`,
-the widest such integer first. a sum of sums of runs is the sum of the runs joined
+how widening sum `code` of `c` lanes of `from` into lanes of `to` is formed in the fewest instructions, none where no
+way is computed packed: by itself, or as the sum into a narrower integer, formed the same way, summed again into
+`to`. a sum of sums of runs is the sum of the runs joined. of ways as short, the sum itself comes first and then the
+widest integer
 
 ### summed
 

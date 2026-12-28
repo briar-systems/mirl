@@ -13,8 +13,9 @@ passes such a value or the parameter itself, as the vectoriser carries a
 splat it takes once outside the loop. nothing else is taken for one,
 whatever its lanes hold when it runs. where that one value is a known
 integer, `bits` gives it, for a shift by an immediate, as aarch64's shl by
-one. what either answers picks instructions alone: whether a shift is
-packed is the vector legalisation's, by the operation and its lane types.
+one. what either answers picks instructions alone: whether a shift the
+source writes packed stays so is the vector legalisation's, by the operation
+and its lane types.
 
 Source: [`src/ir/uniform.mach`](../../../src/ir/uniform.mach)
 

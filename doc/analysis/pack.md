@@ -22,8 +22,9 @@ one value per lane (`Form`), and two operands that are one run share one node:
 - a load run: plain loads of the lanes' type, each read by the group alone, standing in the block, lane `k` loading the
   element `k` elements past lane 0's, which one vector load at lane 0's address reads in their place without waiting for
   a store (below).
-- an operation: the same operation in every lane, each read by the group alone and standing in the block, whose row
-  states it lanewise, never trapping, reading and writing no memory and taking no immediate, every operand of it and
+- an operation: the same operation of one to three operands in every lane, each read by the group alone and standing in
+  the block, whose row states it lanewise (`mirl.ir.opcode.row.lanewise`, which the vectoriser reads too), never
+  trapping, reading and writing no memory and taking no immediate, every operand of it and
   its result of the lanes' type, every lane with the same flags. its operands at each position are the lanes of a node
   below it. a lanewise operation gives each lane from the same lane of its operands, so each lane computes in the vector
   exactly what it computed alone, a float's rounding included: nothing is regrouped, so no float permission (`relax`)
@@ -33,12 +34,13 @@ one value per lane (`Form`), and two operands that are one run share one node:
 What the pass forms is the target's to answer, asked as the vector legalisation asks it of the function
 (`mirl.transform.packs`). a group takes a count of lanes, a power of two of at least two, only where the target holds a vector
 of that many lanes of the type whole in one piece (`piece_of`), a unit computes every operation of the tree packed by a
-row it does not mark expanded (`packed_any`), and every splat and gather by a row of its own (`served_whole`). so a
+row it states, and every splat and gather by a row of its own (`served_whole`). so a
 target with no vector unit packs nothing, and one adding a unit or a row packs more with no change here. the count is
 the most a run of stores holds that the target serves, and a run longer than it is taken again from where it stopped,
 so three floats on sse pack two and leave the third scalar. a tree whose vector form costs no fewer instructions than
-its lanes do alone is left (`served`): each node costs one instruction and each lane of it one where it is scalar, a
-long operation `HELD` in place of one in a loop that holds no other and makes no call, a gather one per lane and each lane of a long root its taking out (`vextract`),
+its lanes do alone is left (`served`): each node costs the instructions its row states for it packed, and each lane of
+it those the row states for the scalar (`mirl.target.capability.Operation`), a long operation `HELD` times them in a
+loop that holds no other and makes no call, a gather one per lane and each lane of a long root its taking out (`vextract`),
 so a group gathering what it stores is never packed. a tree that computes no operation, a run
 of loads stored as they were, is a move of bytes, which is left to the pass over moves below.
 

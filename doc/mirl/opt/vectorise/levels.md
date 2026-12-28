@@ -14,7 +14,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`narrowest`](#narrowest) | the narrowest lane type of the loop's elements, operations and accumulators, a condition aside, none where one is no type a lane is |
 | [`narrower`](#narrower) | the next count of the chain of units below `c` for a lane type (`mirl.target.vector.narrower_for`), zero for none |
 | [`accs_copy`](#accs_copy) | a copy of the accumulators, which `plan` gives the lanes of its count |
-| [`level_ok`](#level_ok) | whether level `lv` is taken at its count: a loop that only converts, selects and reduces fills some unit's register there (`reduces_only`), and no two of its accesses lie a constant distance apart that a vector of the count would cross (`mirl.opt.vectorise.pairs.crossed`) |
+| [`level_ok`](#level_ok) | whether a level of `count` lanes is taken at its count: no two of the loop's accesses lie a constant distance apart that a vector of the count would cross (`mirl.opt.vectorise.pairs.crossed`) |
 | [`loads_faultless`](#loads_faultless) | whether every load of a loop with exits stays inside memory it cannot fault on for every trip of its span, as a vector reads lanes past one that takes an exit, which the scalar loop never reaches: each stream indexes the stepping parameter and a constant alone, the start and the bound are constants (`Counter.span`), and every element from the start's to the one before the bound's lies inside a global `mirl.pass.analysis.memory.spans` takes |
 
 ---
@@ -57,12 +57,11 @@ a copy of the accumulators, which `plan` gives the lanes of its count
 ### level_ok
 
 ```mach
-pub fun level_ok(x: *Run, s: *Shape, acc: *Accesses, list: *std.collections.vector.Vector[Pair], narrow: Type, top: u32, lv: *Level) res[bool, mirl.pass.refusal.Error]
+pub fun level_ok(x: *Run, s: *Shape, list: *std.collections.vector.Vector[Pair], count: u32) bool
 ```
 
-whether level `lv` is taken at its count: a loop that only converts, selects and reduces fills some unit's register
-there (`reduces_only`), and no two of its accesses lie a constant distance apart that a vector of the count would
-cross (`mirl.opt.vectorise.pairs.crossed`)
+whether a level of `count` lanes is taken at its count: no two of the loop's accesses lie a constant distance apart
+that a vector of the count would cross (`mirl.opt.vectorise.pairs.crossed`)
 
 ### loads_faultless
 

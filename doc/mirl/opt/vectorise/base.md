@@ -10,6 +10,8 @@ Source: [`src/opt/vectorise/base.mach`](../../../../src/opt/vectorise/base.mach)
 | :--- | :--- |
 | [`body_of`](#body_of), [`no_values`](#no_values), [`no_immediates`](#no_immediates) | |
 | [`outside`](#outside) | whether value `v` stands outside loop `n`: a constant, or a parameter or result of a block the loop does not hold |
+| [`read_only_by`](#read_only_by) | whether every use of a value is by instruction `i` |
+| [`settled`](#settled) | whether an operand of a step is the same vector each trip of loop `n`: a constant, a value the loop does not define, or a step of nothing else, which the loop makes once, ahead of it |
 | [`idle`](#idle) | whether an instruction reads or writes no memory, traps never and nothing reads its results, so a copy of the loop may go without it |
 | [`plain`](#plain) | whether an instruction carries nothing the pass may not copy or drop: no volatile or kept mark |
 | [`scalar`](#scalar) | whether a type is a scalar integer or float, the types an element of a stream may be |
@@ -45,6 +47,23 @@ pub fun outside(x: *Run, n: u32, v: Value) bool
 ```
 
 whether value `v` stands outside loop `n`: a constant, or a parameter or result of a block the loop does not hold
+
+### read_only_by
+
+```mach
+pub fun read_only_by(b: *Body, v: Value, i: Instruction) bool
+```
+
+whether every use of a value is by instruction `i`
+
+### settled
+
+```mach
+pub fun settled(x: *Run, n: u32, p: *Plan, src: Source) bool
+```
+
+whether an operand of a step is the same vector each trip of loop `n`: a constant, a value the loop does not define, or
+a step of nothing else, which the loop makes once, ahead of it
 
 ### idle
 
