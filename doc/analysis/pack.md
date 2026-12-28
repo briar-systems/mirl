@@ -3,17 +3,26 @@
 Packing: isomorphic operations of one block on adjacent scalars of one object become vector operations of the lanes
 the target's units hold (`mirl.opt.pack`)
 
-A group is a run of stores of one block to adjacent scalars of one object, record fields or array elements at
-consecutive offsets, each of one integer or float type as wide as its bytes, plain (no volatile, kept, coherent or
-ordered access), the memory analysis placing each at one base and one offset form a whole number of elements past the
-first (`memory.distance`). a run starts at a store no other candidate within `WINDOW` of it lies one element below, and
-its stores are found within the same. the values the stores write are the lanes of a tree read down from them, each node a
-run of one value per lane (`Form`):
+A group is taken at its roots, one per lane, of which there are two kinds:
+- a run of stores of one block to adjacent scalars of one object, record fields or array elements at consecutive
+  offsets, each of one integer or float type as wide as its bytes, plain (no volatile, kept, coherent or ordered
+  access), the memory analysis placing each at one base and one offset form a whole number of elements past the first
+  (`memory.distance`). a run starts at a store no other candidate within `WINDOW` of it lies one element below, and its
+  stores are found within the same.
+- long operations of one block (`cost.LONG`: `fdiv` and `fsqrt`), alike and a fixed number of the block's long operations
+  apart, at most `APART`, as the copies of an unrolled trip stand. a unit holds each while it computes, over one lane or
+  many, so where the next trip of a loop asks for it again, computing two at once is worth taking their lanes out of the
+  vector for the scalars that read them, a sum whose order is stated among them. in straight code, or a trip that makes
+  a call or runs a loop, the unit stands idle and the first lane would only wait for the last, so there one costs what
+  any operation does. they are sought once the block's stores took theirs, from the last one up.
+
+The values the stores write, or the long operations give, are the lanes of a tree read down from them, each node a run of
+one value per lane (`Form`), and two operands that are one run share one node:
 - a splat: one value in every lane, made once.
-- a load run: plain loads of the lanes' type, each read by its lane alone, standing in the block, lane `k` loading the
+- a load run: plain loads of the lanes' type, each read by the group alone, standing in the block, lane `k` loading the
   element `k` elements past lane 0's, which one vector load at lane 0's address reads in their place without waiting for
   a store (below).
-- an operation: the same operation in every lane, each read by its lane alone and standing in the block, whose row
+- an operation: the same operation in every lane, each read by the group alone and standing in the block, whose row
   states it lanewise, never trapping, reading and writing no memory and taking no immediate, every operand of it and
   its result of the lanes' type, every lane with the same flags. its operands at each position are the lanes of a node
   below it. a lanewise operation gives each lane from the same lane of its operands, so each lane computes in the vector
@@ -28,11 +37,12 @@ row it does not mark expanded (`packed_any`), and every splat and gather by a ro
 target with no vector unit packs nothing, and one adding a unit or a row packs more with no change here. the count is
 the most a run of stores holds that the target serves, and a run longer than it is taken again from where it stopped,
 so three floats on sse pack two and leave the third scalar. a tree whose vector form costs no fewer instructions than
-its lanes do alone is left (`served`): each node costs one instruction and each lane of it one where it is scalar, and
-a gather one per lane, so a group gathering what it stores is never packed. a tree that computes no operation, a run
+its lanes do alone is left (`served`): each node costs one instruction and each lane of it one where it is scalar, a
+long operation `HELD` in place of one in a loop that holds no other and makes no call, a gather one per lane and each lane of a long root its taking out (`vextract`),
+so a group gathering what it stores is never packed. a tree that computes no operation, a run
 of loads stored as they were, is a move of bytes, which is left to the pass over moves below.
 
-The vector form is made just ahead of the group's last store and stands for every load, operation and store of the
+The vector form is made just ahead of the group's last root and stands for every load, operation and store of the
 tree, so each load moves down to it, and each store but the last moves down to it too, after the loads. an instruction
 between a moved access and that point that is not of the group may touch none of its bytes (`memory.conflicts`), and
 one between a moved store and it must besides never trap or leave the block another way (`quiet`: an operation that
@@ -43,6 +53,10 @@ at lane 0's address, states the flags every lane stated alike, and the alignment
 (`memory.place_align`) or the first lane stated, at most the vector's size. one below the vector's size is made only
 where the target carries out a misaligned access, as the vectoriser requires. the instructions the group took are
 erased once nothing reads them, since dead code removal keeps a load.
+
+A long root's value may be read between it and the last one. what reads it there goes past the last root, in order, with
+what reads that and what must stay behind either, the accesses that touch one byte and those neither of which is
+`quiet` (`mirl.opt.pack.late`). the group is left where a root is among them, so where one lane reads another.
 
 A load run is no node where its vector load would wait (`mirl.opt.pack.stall`): a processor forwards a store still on
 its way to memory to a load only where the one store holds every byte the load reads, so a store of some of the bytes the
@@ -59,11 +73,16 @@ nearest and as many blocks:
   narrower store lies, modulo the stride both move by, in the bytes the load reads (`memory.moving`). they are taken to
   be on their way still where the ranges bound the places the two move over, and as many stores as lie between for each
   of them come to no more than `WINDOW`. an array of unknown or of many elements has left for memory by then.
-The blocks are taken in their order, so a store of a later block the walk meets around a loop is read as it stands ahead
-of its own packing.
+The stores of a group that will be taken write as one, and whether one is taken may rest on another, as two bodies of a
+loop's trip each write what the other's next trip loads. so the groups that store are judged before any is made
+(`pack.judge`): each is taken first as though no load waited, then judged by what the stores would write were all of them
+made, again until none is dropped. the first judging cuts each run anew, so one lane that would wait leaves the lanes
+past it a group of their own, and a later one takes only the groups the one before it took, or parts of them, so it
+ends.
 
 The pass runs after the vectoriser, which takes the loops it can take whole, and ahead of unrolling, which then copies
-the packed body, and of contraction, which fuses only what a unit packs. a function that states `vectorise(never)` is
+the packed body, and of contraction, which fuses only what a unit packs. It runs again over the functions unrolling changed
+(`mirl.pass.rows`), since the copies of a trip put the long operations of several trips in one block. a function that states `vectorise(never)` is
 left alone.
 
 A move of a record is made of words by the legalisations of aggregates and of the convention
@@ -87,12 +106,14 @@ in a function that requires constant time what the function's proof accepts:
 
 Growth: a node's form is the axis new members join along, each stating what it costs and which question the target
 answers for it: a conversion of the lanes, a comparison and a select, the operands of a commutative operation taken in
-the order that matches, loads in another order through a shuffle, and a lane extracted for a reader outside the tree,
-which today makes its value a gather. the stores of a block are the seeds; a reduction of the lanes into one value is
-the other seed a member may add, under the reassociation rules the vectoriser's reductions read
+the order that matches, loads in another order through a shuffle, and a lane extracted for a reader outside the tree
+below its root, which today makes its value a gather. the roots are the other axis: a kind states where its lanes end,
+what the vector form does with them and what that costs. a long operation is one more row of `LONG`, and a reduction of
+the lanes into one value is a kind a member may add, under the reassociation rules the vectoriser's reductions read
 (`mirl.transform.reduction`).
 
-Cost: per block a compare of each candidate store with those within `WINDOW` of it, and per group a tree of at most
-`NODES` nodes and a walk of the instructions between the group's first access and its last store. the instructions of a
-block that holds two candidates are numbered once, which tells a group's first and last members. a load run's walk reads
-at most `WINDOW` stores and as many blocks.
+Cost: per block a compare of each candidate store with those within `WINDOW` of it, again at each judging of a block that
+holds a group, and per group a tree of at most `NODES` nodes and a walk of the instructions between the group's first
+access and its last root. the instructions of a block that holds two candidates are numbered once, which tells a group's
+first and last members. a load run's walk reads at most `WINDOW` stores and as many blocks, and a loop with a long
+operation is read once for the length of its trip.

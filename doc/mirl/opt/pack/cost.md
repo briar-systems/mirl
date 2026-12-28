@@ -10,24 +10,42 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
-| [`served`](#served) | whether the function's code computes every node of the group's tree packed, the tree is of the kind the visit seeks, computing some operation or a move of a run of loads, and its vector form costs fewer instructions than its lanes do alone, each node one and each lane of it one where it is scalar, a gather one per lane |
+| [`long`](#long) | whether an operation is a long one |
+| [`served`](#served) | whether the function's code computes every node of the group's tree packed, the tree is of the kind the visit seeks, computing some operation or a move of a run of loads, and its vector form costs less than its lanes do alone |
 
 ---
 
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `LONG` | `[2]Opcode` | `[2]Opcode{...}` | the operations a unit takes one after another, or nearly so, each holding it while it computes: an operation of floats that steps through its result's bits |
+
 ## Functions
+
+### long
+
+```mach
+pub fun long(code: Opcode) bool
+```
+
+whether an operation is a long one
 
 ### served
 
 ```mach
-pub fun served(w: *Work) res[bool, mirl.pass.refusal.Error]
+pub fun served(w: *Work, at: Block) res[bool, mirl.pass.refusal.Error]
 ```
 
 whether the function's code computes every node of the group's tree packed, the tree is of the kind the visit seeks,
-computing some operation or a move of a run of loads, and its vector form costs fewer instructions than its lanes do
-alone, each node one and each lane of it one where it is scalar, a gather one per lane
+computing some operation or a move of a run of loads, and its vector form costs less than its lanes do alone. each
+node costs one and each lane of it one where it is scalar, a gather one per lane, and a long operation `HELD` either
+way in a block that `turns`.
+a root that stores costs the same, and one whose lanes are read costs the taking out of each lane
 
 | Parameter | |
 | :--- | :--- |
 | `w` | the visit, holding the tree |
+| `at` | the group's block |
 | **returns** | whether the group pays, or why the target could not be read |
 

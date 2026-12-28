@@ -13,6 +13,9 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`Seat`](#seat) | `rec` | a store a group may take |
 | [`Form`](#form) | `tag` | how a node makes its lanes |
 | [`Node`](#node) | `rec` | one node of a tree |
+| [`Share`](#share) | `rec` | what a store writes as a lane of a group |
+| [`Stage`](#stage) | `tag` | how a visit takes the groups that store |
+| [`Pace`](#pace) | `rec` | what is known of the length of a loop's trip |
 | [`Work`](#work) | `rec` | one visit |
 
 | Functions | |
@@ -29,7 +32,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `WINDOW` | `usize` | `64` | how far apart in a block's list of candidate stores two stores of one group may stand |
+| `WINDOW` | `usize` | `64` | how far apart in a block's list of candidate stores two stores of one group may stand, and how many stores ahead of a load are taken to be on their way to memory still |
 | `NODES` | `usize` | `32` | the most nodes one tree holds |
 
 ## Types
@@ -85,6 +88,7 @@ pub rec Node {
     operands: [2]usize;
     arity:    usize;
     made:     Value;
+    held:     bool;
 }
 ```
 
@@ -96,7 +100,60 @@ one node of a tree
 | `lanes` | `*Value` | the scalar each lane stands for, `count` of the group's |
 | `operands` | `[2]usize` | the node of each operand of an operation |
 | `arity` | `usize` | how many operands it reads |
-| `made` | `Value` | the vector made of it |
+| `made` | `Value` | the vector made of it, once `held` |
+| `held` | `bool` | it was made |
+
+### Share
+
+```mach
+pub rec Share {
+    lane:  u32;
+    count: u32;
+}
+```
+
+what a store writes as a lane of a group
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `lane` | `u32` | its lane |
+| `count` | `u32` | the group's lanes, zero for a store no group takes |
+
+### Stage
+
+```mach
+pub tag Stage: u8 {
+    hope;
+    cut;
+    judge;
+    make;
+}
+```
+
+how a visit takes the groups that store
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `hope` |  | noted, as though no vector load waited for a store |
+| `cut` |  | noted, each run cut anew into groups whose loads wait for nothing the groups noted before would write |
+| `judge` |  | noted, those of the groups noted before, or parts of them, whose loads wait for nothing those would write |
+| `make` |  | made |
+
+### Pace
+
+```mach
+pub rec Pace {
+    loop:  u32;
+    short: bool;
+}
+```
+
+what is known of the length of a loop's trip
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `loop` | `u32` | the loop |
+| `short` | `bool` | it holds no other loop and makes no call, so its trip takes no longer than its own code |
 
 ### Work
 
@@ -107,12 +164,22 @@ pub rec Work {
     moves:   bool;
     site:    Site;
     mem:     *Memory;
+    graph:   *Graph;
+    loops:   *Loops;
     a:       *std.allocator.Allocator;
     nodes:   std.collections.vector.Vector[Node];
+    roots:   *Instruction;
     count:   u32;
     lane:    Type;
     taken:   std.collections.vector.Vector[Instruction];
-    ranks:   Slice[u32];
+    ranks:   std.collections.vector.Vector[u32];
+    marks:   std.collections.vector.Vector[u32];
+    mark:    u32;
+    paced:   opt[Pace];
+    stage:   Stage;
+    shares:  std.collections.vector.Vector[Share];
+    judged:  std.collections.vector.Vector[Share];
+    groups:  u32;
     changed: bool;
 }
 ```
@@ -126,13 +193,23 @@ one visit
 | `moves` | `bool` | the groups sought are moves of bytes, a run of loads stored as they were, and else those that compute |
 | `site` | `Site` | the function being rewritten |
 | `mem` | `*Memory` | its memory analysis |
+| `graph` | `*Graph` | its blocks and edges |
+| `loops` | `*Loops` | its loops |
 | `a` | `*std.allocator.Allocator` | storage for one group, given back after it |
-| `nodes` | `std.collections.vector.Vector[Node]` | the nodes of the group's tree, its root first and every node ahead of the nodes below it |
+| `nodes` | `std.collections.vector.Vector[Node]` | the nodes of the group's tree, its root first |
+| `roots` | `*Instruction` | the group's root of each lane, its stores or the long operations it computes, `count` of them |
 | `count` | `u32` | the group's lanes |
 | `lane` | `Type` | their type |
 | `taken` | `std.collections.vector.Vector[Instruction]` | the instructions the group stands for |
-| `ranks` | `Slice[u32]` | by instruction, its place in the order of the block being visited, of those the function held before the pass |
-| `changed` | `bool` | a group was taken |
+| `ranks` | `std.collections.vector.Vector[u32]` | by instruction, its place in the order of the block being visited |
+| `marks` | `std.collections.vector.Vector[u32]` | by instruction, `mark` for one that goes past the group's last root (`mirl.opt.pack.late`) |
+| `mark` | `u32` | the group's, no other group's |
+| `paced` | `opt[Pace]` | the loop asked of last, none before any is |
+| `stage` | `Stage` | how it takes groups |
+| `shares` | `std.collections.vector.Vector[Share]` | by instruction, what each store writes once the groups noted last are made |
+| `judged` | `std.collections.vector.Vector[Share]` | by instruction, what each store writes by the groups noted since |
+| `groups` | `u32` | how many groups were noted |
+| `changed` | `bool` | a group was made |
 
 ## Functions
 
