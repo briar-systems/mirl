@@ -19,6 +19,7 @@ Source: [`src/machine/select/shuffle.mach`](../../../../src/machine/select/shuff
 | [`side`](#side) | which operand lane `i` of the result comes from, 0 or 1, 0 where the two are one value |
 | [`source_lane`](#source_lane) | the lane of that operand lane `i` of the result comes from |
 | [`one_sided`](#one_sided) | whether every lane of the result comes from operand `which` |
+| [`one_of_each`](#one_of_each) | whether the result is two lanes, the low one from operand `first` and the high one from the other, which may be the same vector |
 
 ---
 
@@ -71,4 +72,13 @@ pub fun one_sided(s: *Shuffle, which: u32) bool
 ```
 
 whether every lane of the result comes from operand `which`
+
+### one_of_each
+
+```mach
+pub fun one_of_each(s: *Shuffle, first: u32) bool
+```
+
+whether the result is two lanes, the low one from operand `first` and the high one from the other, which may be the same
+vector
 

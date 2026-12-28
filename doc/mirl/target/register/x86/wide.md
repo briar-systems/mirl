@@ -95,6 +95,8 @@ Source: [`src/target/register/x86/wide.mach`](../../../../../src/target/register
 | `E_LT_U_W64` | `[5]Emit` | `[5]Emit{...}` |  |
 | `E_LE_U_W64` | `[7]Emit` | `[7]Emit{...}` |  |
 | `E_SPLAT_W8` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_JOIN_I` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_JOIN_F` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_HALF_I` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_HALF_F` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VEXTRACT_W8` | `[2]Emit` | `[2]Emit{...}` |  |

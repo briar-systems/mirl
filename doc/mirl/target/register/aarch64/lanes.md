@@ -60,6 +60,8 @@ Source: [`src/target/register/aarch64/lanes.mach`](../../../../../src/target/reg
 | [`dup_b_16`](#dup_b_16) | a broadcast of a lane of the second operand into a result of 16 bytes |
 | [`dup_lane_a`](#dup_lane_a) | the lane dup broadcasts |
 | [`dup_lane_b`](#dup_lane_b) | the lane of the second operand dup broadcasts |
+| [`low_from_a`](#low_from_a) | a result of two lanes, the low one from the first operand and the high one from the second |
+| [`low_from_b`](#low_from_b) | a result of two lanes, the low one from the second operand and the high one from the first |
 | [`low_a`](#low_a) | a run of the first operand's lanes from its lane 0, which stands at the bottom of the register as it is |
 | [`low_at_1`](#low_at_1) | the second node takes the low half of a vector of 16 bytes |
 | [`high_at_1`](#high_at_1) | the second node takes the high half of a vector of 16 bytes |
@@ -96,6 +98,8 @@ Source: [`src/target/register/aarch64/lanes.mach`](../../../../../src/target/reg
 | [`single_b_16`](#single_b_16) | a shuffle tbl looks up in the second operand, a result of 16 bytes |
 | [`pair_8`](#pair_8) | a shuffle tbl and tbx look up in both operands |
 | [`pair_16`](#pair_16) | a shuffle tbl and tbx look up in both operands, a result of 16 bytes |
+| [`kept_8`](#kept_8) | a shuffle that keeps the first operand's lanes where they are, a result of at most 8 bytes |
+| [`kept_16`](#kept_16) | a shuffle that keeps the first operand's lanes where they are, a result of 16 bytes |
 | [`operand_2_at_1`](#operand_2_at_1) | the shuffle a half form halves reads a vector of 2, 4 or 8 bytes |
 | [`operand_4_at_1`](#operand_4_at_1) | the same of 4 bytes |
 | [`operand_8_at_1`](#operand_8_at_1) | the same of 8 bytes |
@@ -143,7 +147,11 @@ Source: [`src/target/register/aarch64/lanes.mach`](../../../../../src/target/reg
 | `T_X00_LW64` | `[1]Test` | `[1]Test{...}` |  |
 | `T_X00_LW8` | `[1]Test` | `[1]Test{...}` |  |
 | `T_X00_VEC` | `[1]Test` | `[1]Test{...}` |  |
-| `E_EXT_S_W16` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_VSHUFFLE_EACH_AB_32` | `[2]Emit` | `[2]Emit{...}` | what a shuffle to a lane of each operand emits |
+| `E_VSHUFFLE_EACH_BA_32` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_VSHUFFLE_EACH_AB_64` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_VSHUFFLE_EACH_BA_64` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_EXT_S_W16` | `[1]Emit` | `[1]Emit{...}` | what the lane rules emit |
 | `E_EXT_S_W32` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_EXT_S_W8` | `[1]Emit` | `[1]Emit{...}` |  |
 | `N_EXT_LOW_U` | `[2]Node` | `[2]Node{...}` |  |
@@ -441,7 +449,9 @@ Source: [`src/target/register/aarch64/lanes.mach`](../../../../../src/target/reg
 | `E_VSHUFFLE_TBL_A_8` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_VSHUFFLE_TBL_B_16` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_VSHUFFLE_TBL_B_8` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_VSHUFFLE_TBX_16` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_VSHUFFLE_TBL_TBX_16` | `[6]Emit` | `[6]Emit{...}` |  |
+| `E_VSHUFFLE_TBX_8` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_VSHUFFLE_TBL_TBX_8` | `[6]Emit` | `[6]Emit{...}` |  |
 | `E_VSHUFFLE_TRN1_FD_16` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VSHUFFLE_TRN1_FS_16` | `[1]Emit` | `[1]Emit{...}` |  |
@@ -808,6 +818,22 @@ the lane of the second operand dup broadcasts
 | :--- | :--- |
 | `mt` | the match the immediate is computed from |
 | **returns** | the lane, none when the shuffle is no broadcast of one lane of operand 1 |
+
+### low_from_a
+
+```mach
+pub fun low_from_a(mt: *Match) bool
+```
+
+a result of two lanes, the low one from the first operand and the high one from the second
+
+### low_from_b
+
+```mach
+pub fun low_from_b(mt: *Match) bool
+```
+
+a result of two lanes, the low one from the second operand and the high one from the first
 
 ### low_a
 
@@ -1261,6 +1287,22 @@ a shuffle tbl and tbx look up in both operands, a result of 16 bytes
 | :--- | :--- |
 | `mt` | the match the guard reads |
 | **returns** | whether the root states a shuffle and its result holds more than 8 bytes |
+
+### kept_8
+
+```mach
+pub fun kept_8(mt: *Match) bool
+```
+
+a shuffle that keeps the first operand's lanes where they are, a result of at most 8 bytes
+
+### kept_16
+
+```mach
+pub fun kept_16(mt: *Match) bool
+```
+
+a shuffle that keeps the first operand's lanes where they are, a result of 16 bytes
 
 ### operand_2_at_1
 
