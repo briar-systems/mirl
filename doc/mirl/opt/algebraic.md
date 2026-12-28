@@ -90,9 +90,7 @@ any-lane operation each target's rules read as one (x86's `pmovmskb` or `ptest`,
 a build whose every lane is a `vextract` of one or two vectors of one type is their `vshuffle`, or the one vector
 where the lanes are its own in order, where the shuffle takes fewer shuffles, extracts and inserts than the build and
 the extracts nothing else reads, as the vector legalisation will take it (`mirl.target.shuffled.steps`). this runs
-only ahead of the legalisations, which take a wide shuffle apart (`Context.family`). a secret build in a function that
-requires constant time stays, since a rule may load the indices of a shuffle into a register of its own, which
-selection marks as secret as the result, and risc-v's `vrgather.vv` takes no secret index.
+only ahead of the legalisations, which take a wide shuffle apart (`Context.family`).
 
 truths (`mirl.opt.truth`): an equality or inequality of a truth widened by `ext.u` or `ext.s` against zero or its true
 value is the truth or its negation, an equality or inequality with a constant of a `select` whose arms are constants,

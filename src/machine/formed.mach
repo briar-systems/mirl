@@ -31,6 +31,7 @@ use std.collections.vector;
 
 use mink.model.reloc;
 
+use mirl.ir.global;
 use mirl.ir.id;
 use mirl.ir.module;
 use mirl.ir.module.Module;
@@ -48,7 +49,8 @@ use mirl.machine.vstate;
 
 use core_config: masc.core.config;
 use masc.core.effect;
-use mo:   masc.core.operand;
+use mo: masc.core.operand;
+use masc.core.query;
 use rf:   masc.core.register;
 use rows: masc.core.row;
 
@@ -59,6 +61,16 @@ use rows: masc.core.row;
 pub rec Formed {
     at:      u32;
     virtual: operand.Virtual;
+}
+
+# what is known of the virtual registers an instruction reads
+# ---
+# constant: per virtual register, whether it holds a value built from constants, nil where none is asked
+# cells:    per virtual register, whether it holds the address of a cell, nil outside an expansion, whose reader follows
+#           its instructions in order (`derived`)
+pub rec Held {
+    constant: *vector.Vector[bool];
+    cells:    *vector.Vector[bool];
 }
 
 # whether no member of `s` is set
@@ -78,20 +90,24 @@ fun untouched(regs: effect.Registers) bool {
 }
 
 # whether row `r` of instruction `d` of `f` touches no register beside its operands but those the configuration state
-# `d` states is held in, and keeps that state
+# `d` states is held in, and keeps that state. a row whose operand values decide what it touches is asked with those of
+# `d`, as an unmasked risc-v vector load reads no v0
 fun configures(f: *Function, d: *InstructionData, r: *rows.Row, room: *instruction.Room) bool {
     val st: opt[vstate.State] = d.state;
     if (sel st.none) { ret false; }
     val hooks: *core_config.Hooks = f.set.config;
     val file:  *rf.File           = function.file(f);
     if (hooks == nil || file == nil) { ret false; }
-    val regs: effect.Registers = r.effect.implicit;
-    var may:  effect.Touched   = effect.NO_TOUCHED;
-    if (sel regs.ruled)                                                                            { may = regs.ruled.may; }
-    or                                                                                             { may = regs.opaque.may; }
+    val values: mo.Values        = instruction.values_of(file, r, d.operands, ?room.values[0]);
+    var may:    effect.Touched   = effect.NO_TOUCHED;
+    val regs:   effect.Registers = r.effect.implicit;
+    if (sel regs.ruled) { may = regs.ruled.may; }
+    or                  { may = regs.opaque.may; }
+    val touched: query.Answer[effect.Touched] = query.implicit(file, r.operands.at, r.effect, values);
+    if (sel touched.decided)                                                                       { may = touched.decided; }
     if (!core_config.holds(hooks, file, may.read) || !core_config.holds(hooks, file, may.written)) { ret false; }
     val held: opt[core_config.State]  = opt[core_config.State].some{st.some.config};
-    val kept: core_config.Established = hooks.establish(r, instruction.values_of(file, r, d.operands, ?room.values[0]), held);
+    val kept: core_config.Established = hooks.establish(r, values, held);
     ret sel kept.keeps;
 }
 
@@ -114,40 +130,43 @@ fun zero(f: *Function, p: class.Physical) bool {
 }
 
 # whether an address names no register but a base `constant` marks, no frame slot, and leaves none written
-fun fixed_address(a: operand.Address, constant: *vector.Vector[bool]) bool {
+fun fixed_address(a: operand.Address, held: Held) bool {
     if (sel a.index.some || sel a.segment.some || sel a.partner.some || sel a.frame.some) { ret false; }
     val opt_base: opt[Register] = a.base;
-    if (sel opt_base.some && !holds(constant, opt_base.some)) { ret false; }
+    if (sel opt_base.some && !holds(held.constant, opt_base.some)) { ret false; }
     ret !operand.writes_back(a);
 }
 
 # whether an address names no register but one `constant` marks and reads memory the program never writes: a symbol's
-# cell the linker reserves and the loader fills, or a fixed global (`fixed`)
-fun cell(m: *Module, a: operand.Address, constant: *vector.Vector[bool]) bool {
-    if (!fixed_address(a, constant)) { ret false; }
+# cell the linker reserves and the loader fills, or a fixed global that holds no secret (`named_cell`)
+fun cell(m: *Module, a: operand.Address, held: Held) bool {
+    if (!fixed_address(a, held)) { ret false; }
     val opt_symbol: opt[operand.Symbol] = a.symbol;
-    if (sel opt_symbol.none) { ret false; }
+    if (sel opt_symbol.none) {
+        val opt_base: opt[Register] = a.base;
+        ret sel opt_base.some && holds(held.cells, opt_base.some);
+    }
     ret named_cell(m, opt_symbol.some);
 }
 
-# whether symbol `s` names a cell: a slot of the global offset table or a fixed global
+# whether symbol `s` names a cell: a slot of the global offset table or a fixed global that holds no secret
 fun named_cell(m: *Module, s: operand.Symbol) bool {
     if (reloc.has(s.kind, reloc.TLS)) { ret false; }
     if (reloc.has(s.kind, reloc.GOT)) { ret true; }
     val at: id.Symbol = s.symbol;
     if (!(sel at.global)) { ret false; }
-    ret module.fixed(m, at.global);
+    ret module.fixed(m, at.global) && !global.secret(?m.globals.data[at.global].data);
 }
 
 # whether access `acc` of `d` reads a cell from a register `constant` marks, offset by a symbol naming the cell among
 # the operands forming its address, as aarch64's load through the global offset table adds the low bits of the slot
-# to the page adrp formed
-fun register_cell(m: *Module, d: *InstructionData, acc: effect.Access, constant: *vector.Vector[bool]) bool {
+# to the page adrp formed, or through a register that holds a cell's address
+fun register_cell(m: *Module, d: *InstructionData, acc: effect.Access, held: Held) bool {
     val o: Operand = d.operands.data[acc.operand::usize];
     if (!(sel o.virtual))                                                   { ret false; }
-    if (!holds(constant, Register.virtual{o.virtual}))                      { ret false; }
+    if (!holds(held.constant, Register.virtual{o.virtual}))                 { ret false; }
     if (acc.base != effect.NO_ROW || !(sel acc.index.none) || acc.pop != 0) { ret false; }
-    var named: bool = false;
+    var named: bool = holds(held.cells, Register.virtual{o.virtual});
     var n:     u32  = 0;
     for (n < d.operands.size::u32 && n < 32) {
         if (((acc.forming >> n) & 1) != 0) {
@@ -163,7 +182,7 @@ fun register_cell(m: *Module, d: *InstructionData, acc: effect.Access, constant:
 }
 
 # whether every memory access of `r` reads a cell (`cell`, `register_cell`) through an operand of `d`
-fun reads_cells(m: *Module, d: *InstructionData, r: *rows.Row, constant: *vector.Vector[bool]) bool {
+fun reads_cells(m: *Module, d: *InstructionData, r: *rows.Row, held: Held) bool {
     val e: *effect.Effect = r.effect;
     var k: u32            = 0;
     for (k < e.memory.len) {
@@ -172,9 +191,9 @@ fun reads_cells(m: *Module, d: *InstructionData, r: *rows.Row, constant: *vector
         if ((rows.access_role(r, ?acc) & mo.WRITE) != 0 || acc.operand::usize >= d.operands.size) { ret false; }
         val o: Operand = d.operands.data[acc.operand::usize];
         if (sel o.address) {
-            if (!cell(m, o.address, constant)) { ret false; }
+            if (!cell(m, o.address, held)) { ret false; }
         }
-        or (!register_cell(m, d, acc, constant)) { ret false; }
+        or (!register_cell(m, d, acc, held)) { ret false; }
     }
     ret true;
 }
@@ -186,7 +205,7 @@ fun reads_cells(m: *Module, d: *InstructionData, r: *rows.Row, constant: *vector
 # d:   the instruction
 # ret: the value, or none
 pub fun formed(m: *Module, f: *Function, d: *InstructionData, room: *instruction.Room) opt[Formed] {
-    ret forming(m, f, d, nil, room);
+    ret unmarked(f, d, forming(m, f, d, Held{}, room));
 }
 
 # the value `d` of function `f` builds from constants: one it forms (`formed`), or one it forms as `formed` does but
@@ -199,22 +218,72 @@ pub fun formed(m: *Module, f: *Function, d: *InstructionData, room: *instruction
 # constant: per virtual register, whether it holds a value built from constants
 # ret:      the value, or none
 pub fun built(m: *Module, f: *Function, d: *InstructionData, constant: *vector.Vector[bool], room: *instruction.Room) opt[Formed] {
-    ret forming(m, f, d, constant, room);
+    ret unmarked(f, d, forming(m, f, d, Held{constant: constant}, room));
 }
 
-# the value `d` forms from constants and the registers `constant` marks, none where `constant` is nil
-fun forming(m: *Module, f: *Function, d: *InstructionData, constant: *vector.Vector[bool], room: *instruction.Room) opt[Formed] {
+# `x`, but none where `d` or the register it writes is marked secret
+fun unmarked(f: *Function, d: *InstructionData, x: opt[Formed]) opt[Formed] {
+    if (sel x.none)                                                 { ret x; }
+    if (d.metadata.secret || function.secret_of(f, x.some.virtual)) { ret opt[Formed].none{}; }
+    ret x;
+}
+
+# the value `d` of an expansion derives from constants alone, whatever marks it carries: as `built` does, and also
+# through a register that holds a cell's address, and by the low part of an address naming the instruction of its high
+# part, as risc-v's `addi` after `auipc`. a reader follows the expansion in order and states in `held` what each
+# register holds where `d` stands, so a mark is what this gives and never what it reads
+# ---
+# m:    the module `f` is selected from
+# f:    the function
+# d:    the instruction
+# held: what the registers it reads hold there
+# ret:  the value, or none
+pub fun derived(m: *Module, f: *Function, d: *InstructionData, held: Held, room: *instruction.Room) opt[Formed] {
+    ret forming(m, f, d, held, room);
+}
+
+# whether the value `x` that `d` derives (`derived`) is a cell's address, or the high part of one: `d` accesses no
+# memory and reads nothing but symbols naming cells, the partner of one and registers `held` says hold such an address
+pub fun addresses(m: *Module, f: *Function, d: *InstructionData, x: Formed, held: Held) bool {
+    if (!(sel d.opcode.row))                 { ret false; }
+    if (d.opcode.row.effect.memory.len != 0) { ret false; }
+    var found: bool = false;
+    var n:     u32  = 0;
+    for (n < d.operands.size::u32) {
+        val o: Operand = d.operands.data[n::usize];
+        n = n + 1;
+        if (n - 1 == x.at) { cnt; }
+        if (sel o.symbol) {
+            if (!named_cell(m, o.symbol)) { ret false; }
+            found = true;
+        }
+        or (sel o.address) {
+            if (!cell(m, o.address, held)) { ret false; }
+            found = true;
+        }
+        or (sel o.virtual) {
+            if (!holds(held.cells, Register.virtual{o.virtual})) { ret false; }
+            found = true;
+        }
+        or (!(sel o.partner)) { ret false; }
+    }
+    ret found;
+}
+
+# the value `d` forms from constants and the registers `held` marks, whatever secrecy is stated of it
+fun forming(m: *Module, f: *Function, d: *InstructionData, held: Held, room: *instruction.Room) opt[Formed] {
     val op: Opcode = d.opcode;
-    if (!(sel op.row))                                               { ret opt[Formed].none{}; }
-    if (d.metadata.secret || d.declassifies || d.implicit.size != 0) { ret opt[Formed].none{}; }
-    if (d.places.size != 0 || d.label != instruction.NO_LABEL)       { ret opt[Formed].none{}; }
+    if (!(sel op.row))                                        { ret opt[Formed].none{}; }
+    if (d.declassifies || d.implicit.size != 0)               { ret opt[Formed].none{}; }
+    if (d.places.size != 0)                                   { ret opt[Formed].none{}; }
+    if (d.label != instruction.NO_LABEL && held.cells == nil) { ret opt[Formed].none{}; }
     val r: *rows.Row = op.row;
     if (r.effect == nil) { ret opt[Formed].none{}; }
     val e: *effect.Effect = r.effect;
     if (e.control.transfer != effect.NONE)                                                  { ret opt[Formed].none{}; }
     if (!nothing(e.flags.read) || !nothing(e.flags.written) || !nothing(e.flags.undefined)) { ret opt[Formed].none{}; }
     if (!untouched(e.implicit) && !configures(f, d, r, room))                               { ret opt[Formed].none{}; }
-    if (!reads_cells(m, d, r, constant))                                                    { ret opt[Formed].none{}; }
+    if (!reads_cells(m, d, r, held))                                                        { ret opt[Formed].none{}; }
     val opt_self: opt[live.SelfConstant] = live.self_constant(f, d, room);
     if (sel opt_self.some) { ret self_formed(f, d, opt_self.some); }
     var at: u32             = 0xffffffff;
@@ -225,9 +294,8 @@ fun forming(m: *Module, f: *Function, d: *InstructionData, constant: *vector.Vec
         val role: mo.Role = instruction.stated_role(f.set, d, n);
         n = n + 1;
         if (sel o.virtual) {
-            if ((role & mo.WRITE) == 0 && constant != nil) {
-                if ((role & mo.READ) == 0 || o.virtual::usize >= constant.len) { ret opt[Formed].none{}; }
-                if (!constant.data[o.virtual::usize])                          { ret opt[Formed].none{}; }
+            if ((role & mo.WRITE) == 0 && held.constant != nil) {
+                if ((role & mo.READ) == 0 || !holds(held.constant, Register.virtual{o.virtual})) { ret opt[Formed].none{}; }
                 cnt;
             }
             if ((role & mo.READ) != 0 || (role & mo.WRITE) == 0 || at != 0xffffffff) { ret opt[Formed].none{}; }
@@ -237,18 +305,25 @@ fun forming(m: *Module, f: *Function, d: *InstructionData, constant: *vector.Vec
         or (sel o.physical) {
             if ((role & mo.WRITE) != 0 || !zero(f, o.physical)) { ret opt[Formed].none{}; }
         }
-        or (sel o.tied || sel o.list || sel o.member || sel o.slot || sel o.partner) { ret opt[Formed].none{}; }
+        or (sel o.tied || sel o.list || sel o.member || sel o.slot) { ret opt[Formed].none{}; }
         or (sel o.address) {
             # an address computed alone names no register but a built one, and one that is accessed is read from a cell
-            if ((role & mo.WRITE) != 0 || !fixed_address(o.address, constant) || n > r.operands.len) { ret opt[Formed].none{}; }
+            if ((role & mo.WRITE) != 0 || !fixed_address(o.address, held) || n > r.operands.len) { ret opt[Formed].none{}; }
             val desc: *mo.Operand = ?r.operands.at[n - 1];
-            if (sel desc.shape.memory && !cell(m, o.address, constant)) { ret opt[Formed].none{}; }
+            if (sel desc.shape.memory && !cell(m, o.address, held)) { ret opt[Formed].none{}; }
         }
-        or ((role & mo.WRITE) != 0) { ret opt[Formed].none{}; }
+        or (sel o.partner && held.cells == nil)              { ret opt[Formed].none{}; }
+        or ((role & mo.WRITE) != 0 || names_state(r, n - 1)) { ret opt[Formed].none{}; }
     }
-    if (at == 0xffffffff)                                            { ret opt[Formed].none{}; }
-    if (function.secret_of(f, v) || live.partly(f, d.opcode, at, v)) { ret opt[Formed].none{}; }
+    if (at == 0xffffffff || live.partly(f, d.opcode, at, v)) { ret opt[Formed].none{}; }
     ret opt[Formed].some{Formed{at: at, virtual: v}};
+}
+
+# whether operand `n` of row `r` names a register of the machine's state by its number, as a system register's
+fun names_state(r: *rows.Row, n: u32) bool {
+    if (n >= r.operands.len) { ret false; }
+    val shape: mo.Shape = r.operands.at[n].shape;
+    ret sel shape.id && sel shape.id.state.some;
 }
 
 # the value a self-constant register operation forms, as `xorps r, r` makes zero: every operand names the register it
@@ -264,7 +339,6 @@ fun self_formed(f: *Function, d: *InstructionData, sc: live.SelfConstant) opt[Fo
         or { ret opt[Formed].none{}; }
         n = n + 1;
     }
-    if (function.secret_of(f, sc.virtual)) { ret opt[Formed].none{}; }
     ret opt[Formed].some{Formed{at: sc.to, virtual: sc.virtual}};
 }
 
@@ -296,39 +370,35 @@ pub fun same(f: *Function, a: *InstructionData, at_a: Formed, b: *InstructionDat
     ret true;
 }
 
+# the virtual register operand `n` of `d` writes, none where it writes none
+pub fun written(f: *Function, d: *InstructionData, n: u32) opt[operand.Virtual] {
+    val o: Operand = d.operands.data[n::usize];
+    if (sel o.tied) { ret virtual_of(o.tied.dest); }
+    if (sel o.address) {
+        val opt_base: opt[Register] = o.address.base;
+        if (sel opt_base.none)               { ret opt[operand.Virtual].none{}; }
+        if (!operand.writes_back(o.address)) { ret opt[operand.Virtual].none{}; }
+        ret virtual_of(opt_base.some);
+    }
+    if ((instruction.stated_role(f.set, d, n) & mo.WRITE) == 0) { ret opt[operand.Virtual].none{}; }
+    if (sel o.virtual)                                          { ret opt[operand.Virtual].some{o.virtual}; }
+    if (sel o.member)                                           { ret opt[operand.Virtual].some{o.member.virtual}; }
+    if (sel o.list)                                             { ret virtual_of(o.list.first); }
+    ret opt[operand.Virtual].none{};
+}
+
+# the virtual register `r` is, none for a physical one
+fun virtual_of(r: Register) opt[operand.Virtual] {
+    if (sel r.virtual) { ret opt[operand.Virtual].some{r.virtual}; }
+    ret opt[operand.Virtual].none{};
+}
+
 # add one to `counts`, by virtual register, for each operand of `d` that writes one
 pub fun count(f: *Function, d: *InstructionData, counts: *vector.Vector[u32]) {
     var n: u32 = 0;
     for (n < d.operands.size::u32) {
-        val o:      Operand = d.operands.data[n::usize];
-        val writes: bool    = (instruction.stated_role(f.set, d, n) & mo.WRITE) != 0;
+        val opt_written: opt[operand.Virtual] = written(f, d, n);
+        if (sel opt_written.some) { counts.data[opt_written.some::usize] = counts.data[opt_written.some::usize] + 1; }
         n = n + 1;
-        var v: u32 = 0xffffffff;
-        if (sel o.virtual) {
-            if (writes) { v = o.virtual; }
-        }
-        or (sel o.member) {
-            if (writes) { v = o.member.virtual; }
-        }
-        or (sel o.list) {
-            val first: Register = o.list.first;
-            if (sel first.virtual) {
-                if (writes) { v = first.virtual; }
-            }
-        }
-        or (sel o.tied) {
-            val dest: Register = o.tied.dest;
-            if (sel dest.virtual) { v = dest.virtual; }
-        }
-        or (sel o.address) {
-            val opt_base: opt[Register] = o.address.base;
-            if (sel opt_base.some) {
-                val base: Register = opt_base.some;
-                if (sel base.virtual) {
-                    if (operand.writes_back(o.address)) { v = base.virtual; }
-                }
-            }
-        }
-        if (v != 0xffffffff) { counts.data[v::usize] = counts.data[v::usize] + 1; }
     }
 }

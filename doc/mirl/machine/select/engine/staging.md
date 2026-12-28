@@ -11,7 +11,8 @@ Uses types from [`mirl.machine.instruction`](../../instruction.md).
 
 | Functions | |
 | :--- | :--- |
-| [`fresh_secret`](#fresh_secret) | whether every register a rule's expansion makes of its own may hold a secret: a result of the instruction it is rooted at may be, or its secret mark states its results |
+| [`fresh_secret`](#fresh_secret) | whether every register a rule's expansion makes of its own may hold a secret, but for those the instructions made prove public after (`publish`): a result of the instruction it is rooted at may be, or its secret mark states its results |
+| [`publish`](#publish) | state public each register of `fresh` that an expansion's instructions prove holds no secret: every instruction writing it derives it from immediates, symbols, fixed globals and other registers proved so alone (`formed.derived`), as the indices of a shuffle loaded from read-only data |
 | [`moves_secret`](#moves_secret) | whether the memory a rule's expansion reads holds what its root's secret mark states: the root gives no results, so the mark states its memory, and its row reads memory, as a copy's source |
 | [`accesses`](#accesses) | whether an instruction of `count` operands accesses memory in `role`: through a memory operand or a frame slot at a position of that role, or by an access its row's effect states |
 | [`staged`](#staged) | whether an instruction of an expansion writes what may be a secret, and if so each temporary and fixed register it writes marked as holding one: it reads a value that may be one, or memory whose bytes `moved` states secret |
@@ -29,10 +30,30 @@ Uses types from [`mirl.machine.instruction`](../../instruction.md).
 pub fun fresh_secret(st: *State, mt: *Match, dest: u32, md: Metadata) bool
 ```
 
-whether every register a rule's expansion makes of its own may hold a secret: a result of the instruction it is
-rooted at may be, or its secret mark states its results. a materialisation into `dest` makes a constant, public
-whoever uses it. the mark of an instruction that gives no results, as a store, a copy or a fill, states the memory it
-writes and reads, never its addresses or length, so there each holds what the instructions writing it read (`staged`)
+whether every register a rule's expansion makes of its own may hold a secret, but for those the instructions made
+prove public after (`publish`): a result of the instruction it is rooted at may be, or its secret mark states its
+results. a materialisation into `dest` makes a constant, public whoever uses it. the mark of an instruction that gives
+no results, as a store, a copy or a fill, states the memory it writes and reads, never its addresses or length, so
+there each holds what the instructions writing it read (`staged`)
+
+### publish
+
+```mach
+pub fun publish(st: *State, list: Slice[Instruction], fresh: *u32) err[*Error]
+```
+
+state public each register of `fresh` that an expansion's instructions prove holds no secret: every instruction
+writing it derives it from immediates, symbols, fixed globals and other registers proved so alone (`formed.derived`),
+as the indices of a shuffle loaded from read-only data. it is read off the instructions made, never stated by a rule.
+each keeps its mark where one of its writes derives nothing, and all do in an expansion that transfers control, whose
+instructions do not run in order
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the selection |
+| `list` | the instructions made, in order |
+| `fresh` | the registers the expansion made of its own, NONE where it made none |
+| **returns** | ok, or why the marks could not be made |
 
 ### moves_secret
 

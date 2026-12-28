@@ -164,6 +164,8 @@ pub rec State {
     todo:      std.collections.vector.Vector[u32];
     firsts:    std.collections.vector.Vector[u32];
     stored:    std.collections.vector.Vector[Stored];
+    constant:  std.collections.vector.Vector[bool];
+    cells:     std.collections.vector.Vector[bool];
     frames:    std.collections.vector.Vector[u32];
     direct:    std.collections.vector.Vector[u32];
     views:     std.collections.vector.Vector[u32];
@@ -212,6 +214,8 @@ the state of one function's selection
 | `todo` | `std.collections.vector.Vector[u32]` | the parallel copy's destinations |
 | `firsts` | `std.collections.vector.Vector[u32]` | per ir instruction, the first machine instruction made with it as the root of a rule, NONE for one made with none |
 | `stored` | `std.collections.vector.Vector[Stored]` | the variables bound to the storage of a slot selection made |
+| `constant` | `std.collections.vector.Vector[bool]` | per virtual register, whether the expansion that made it derived it from constants so far (`mirl.machine.select.engine.staging.publish`) |
+| `cells` | `std.collections.vector.Vector[bool]` | per virtual register, whether what it derived is the address of a cell |
 | `frames` | `std.collections.vector.Vector[u32]` | per ir instruction, the frame slot made for it as an alloca, NONE for none yet |
 | `direct` | `std.collections.vector.Vector[u32]` | per ir instruction, 1 or 0, NONE when not yet asked: of a load or a store, whether it reads or writes bytes of a stack slot in place, and of an alloca or an address past one, whether no code is made for it |
 | `views` | `std.collections.vector.Vector[u32]` | the slots made within other slots, for those loads and stores |
