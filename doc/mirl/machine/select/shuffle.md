@@ -16,7 +16,7 @@ Source: [`src/machine/select/shuffle.mach`](../../../../src/machine/select/shuff
 
 | Functions | |
 | :--- | :--- |
-| [`side`](#side) | which operand lane `i` of the result comes from, 0 or 1 |
+| [`side`](#side) | which operand lane `i` of the result comes from, 0 or 1, 0 where the two are one value |
 | [`source_lane`](#source_lane) | the lane of that operand lane `i` of the result comes from |
 | [`one_sided`](#one_sided) | whether every lane of the result comes from operand `which` |
 
@@ -29,6 +29,7 @@ Source: [`src/machine/select/shuffle.mach`](../../../../src/machine/select/shuff
 ```mach
 pub rec Shuffle {
     list:    Slice[u32];
+    same:    bool;
     inputs:  u32;
     outputs: u32;
     bits:    u32;
@@ -40,6 +41,7 @@ a shuffle the root states
 | Field | Type | |
 | :--- | :--- | :--- |
 | `list` | `Slice[u32]` | its lane list, each lane of the result by its index in the two operands taken as one run |
+| `same` | `bool` | whether its two operands are one value, whose every lane is then the first's |
 | `inputs` | `u32` | the lanes of one operand |
 | `outputs` | `u32` | the lanes of the result |
 | `bits` | `u32` | the bits of a lane of the result |
@@ -52,7 +54,7 @@ a shuffle the root states
 pub fun side(s: *Shuffle, i: u32) u32
 ```
 
-which operand lane `i` of the result comes from, 0 or 1
+which operand lane `i` of the result comes from, 0 or 1, 0 where the two are one value
 
 ### source_lane
 
