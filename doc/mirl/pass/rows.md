@@ -75,7 +75,8 @@ reads the bounds motion and carrying made values of the loop's outside, ahead
 of every row that reads an access as a step of its counter, then the
 unswitching of a loop that branches on a value defined outside it, which
 reads the tests motion moved out and leaves a version of the loop per way
-with folding over the functions it changed, ahead of every row that reads a
+with folding, algebraic simplification and dead code removal over the
+functions it changed, ahead of every row that reads a
 loop's body whole, then the
 vectorisation of a counted loop over arrays, which reads the loop as licm
 left it and before unrolling copies its body, then the copying of a
