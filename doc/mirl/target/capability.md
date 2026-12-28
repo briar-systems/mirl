@@ -1038,8 +1038,8 @@ value
 pub tag Rounds: u8 {
     unstated;
     nearest;
+    flushed;
     chosen;
-    computed;
 }
 ```
 
@@ -1048,8 +1048,8 @@ how a result of a held format that it does not hold exactly is rounded
 | Case | Payload | |
 | :--- | :--- | :--- |
 | `nearest` |  | to nearest with ties to even, as the ir states |
-| `chosen` |  | in a direction the consumer of the module chooses, as vulkan leaves a correctly rounded operation and conversion with no rounding mode stated |
-| `computed` |  | as chosen, but a conversion to it from another float format is rounded to nearest even on their encodings instead (`mirl.legal.half`) |
+| `flushed` |  | to nearest with ties to even, but one below the format's normal range may be zero, so a conversion to it that can give one is made on encodings instead (`mirl.legal.half`) |
+| `chosen` |  | in a direction the consumer of the module chooses, as vulkan leaves a correctly rounded operation and conversion with no rounding mode stated, and one below the normal range may be zero, so a conversion to it that may round is made on encodings instead |
 
 ### Held
 
