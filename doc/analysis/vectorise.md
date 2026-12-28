@@ -263,6 +263,13 @@ over as any early exit's are (`Search`). where the pass does not take the search
 back and the function left as it was (`mirl.ir.body.rewind`). a function that requires constant time is left
 alone.
 
+A loop left scalar keeps one remark, of the first thing that stops it. one the pass does not count, or whose body
+branches within a trip, is named by its shape (`remark_scalar`). past that the reading of the trip refuses it at one
+instruction (`shape.accesses`), an access that is no stream, a call or an operation the vector loop does not carry, and
+the choice of a plan (`choose.choose`) at a value no accumulator holds, an operation the target computes no vector form
+of or a store too close to another access. the remark names that operation, load or store and its place
+(`mirl.target.remark.Stop`), as the loop's own line tells little of which statement is in the way.
+
 The driver (`visit`) gives each loop one attempt (`attempt`): the loop taken in a vector form, or else a search
 extracted from it, and reports the outcome (`Outcome`) once: a take withdraws the loop's remark, and anything but
 `kept` ends the sweep so the analyses are read again. The extraction owns the analyses its edits invalidate: it

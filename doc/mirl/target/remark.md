@@ -18,7 +18,8 @@ Source: [`src/target/remark.mach`](../../../src/target/remark.mach)
 | [`Missed`](#missed) | `tag` | the optimization a remark says was missed |
 | [`Need`](#need) | `tag` | a fact an optimization needed |
 | [`Missing`](#missing) | `rec` | a missing fact and its evidence |
-| [`Shape`](#shape) | `rec` | a shape no form of the pass fits, in static text a front end shows as it is: "the loop ..." for a loop's |
+| [`Stop`](#stop) | `rec` | the instruction that stops an optimization, by what a front end shows of it, as a later pass may rewrite or remove it |
+| [`Shape`](#shape) | `rec` | a shape no form of the pass fits |
 | [`Cost`](#cost) | `rec` | what the cost model compared, in estimated instructions: over every trip of a loop of known trips, and otherwise over one trip of the vector form |
 | [`Cause`](#cause) | `tag` | why an optimization was missed |
 | [`Subject`](#subject) | `rec` | the instruction a remark is about |
@@ -28,6 +29,8 @@ Source: [`src/target/remark.mach`](../../../src/target/remark.mach)
 | :--- | :--- |
 | [`same_missed`](#same_missed) | whether two remarks miss the same optimization |
 | [`of`](#of) | the remark that optimization `missed` was missed at instruction `i` of function `f` of body `b`, for `cause` |
+| [`whole`](#whole) | the cause that no form of a pass fits a shape as a whole |
+| [`stopped`](#stopped) | the cause that no form of a pass fits a shape for one instruction of it |
 | [`kept`](#kept) | the remark that `store` keeps `load` in their loop, both of function `f` of body `b`: the load stays only because the store may write the bytes it reads |
 | [`root`](#root) | the position among the function's parameters of the one address `v` is computed from by address arithmetic alone, none where it is computed otherwise |
 | [`against`](#against) | the instruction that stands against a remark's missing fact, none for a remark of another cause or one nothing stands against |
@@ -99,15 +102,37 @@ a missing fact and its evidence
 | `against` | `opt[Instruction]` | the instruction that stands against the fact, as the store that may write the bytes the access reads, none where nothing in the code contradicts it and it is only unproved |
 | `at` | `opt[Location]` | the location of `against`, none where it is none or the module was lowered without locations |
 
+### Stop
+
+```mach
+pub rec Stop {
+    code: Opcode;
+    at:   opt[Location];
+}
+```
+
+the instruction that stops an optimization, by what a front end shows of it, as a later pass may rewrite or remove it
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `code` | `Opcode` | its opcode |
+| `at` | `opt[Location]` | the source location it was built for, or none |
+
 ### Shape
 
 ```mach
 pub rec Shape {
     what: str;
+    by:   opt[Stop];
 }
 ```
 
-a shape no form of the pass fits, in static text a front end shows as it is: "the loop ..." for a loop's
+a shape no form of the pass fits
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `what` | `str` | the reason, in static text a front end shows as it is: "the loop ..." for a loop's |
+| `by` | `opt[Stop]` | the operation, load or store the reason is about, none where it is about the loop as a whole |
 
 ### Cost
 
@@ -199,6 +224,34 @@ pub fun of(missed: Missed, f: Function, b: *Body, i: Instruction, cause: Cause) 
 ```
 
 the remark that optimization `missed` was missed at instruction `i` of function `f` of body `b`, for `cause`
+
+### whole
+
+```mach
+pub fun whole(what: str) Cause
+```
+
+the cause that no form of a pass fits a shape as a whole
+
+| Parameter | |
+| :--- | :--- |
+| `what` | the reason, in static text |
+| **returns** | the cause |
+
+### stopped
+
+```mach
+pub fun stopped(what: str, b: *Body, i: Instruction) Cause
+```
+
+the cause that no form of a pass fits a shape for one instruction of it
+
+| Parameter | |
+| :--- | :--- |
+| `what` | the reason, in static text |
+| `b` | the body the instruction is of |
+| `i` | the instruction |
+| **returns** | the cause |
 
 ### kept
 
