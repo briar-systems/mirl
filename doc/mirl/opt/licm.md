@@ -36,7 +36,9 @@ row says it may:
 - a call that reaches no memory beyond its callee's frame (`mirl.opt.instance.pure_call`), as a call of a pure
   function, moves anywhere where its declaration states it may neither trap nor run forever, and otherwise only
   from the header's prefix, by the rule above: equal arguments give an equal call, and the memory analysis reads
-  it as touching nothing, so it ends no load's availability either.
+  it as touching nothing, so it ends no load's availability either. a call an argument of which may hold the
+  address of a slot the loop marks (`slot.begin`, `slot.end`) stays, as a call that is given a slot's address stands
+  where the slot is begun (the ir spec's storage rule), which the preheader need not be.
 - a row that only reads memory states a fault, so it follows the header rule
   above, unless the memory analysis holds every byte it reads inside a
   global the module defines or declares, at a constant offset (`memory.contained`),

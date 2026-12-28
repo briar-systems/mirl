@@ -10,34 +10,41 @@ the blocks are walked one at a time in order, keeping the stores whose bytes not
 the list, and an instruction that may read a byte a listed store wrote takes that store off it, as the memory
 analysis places both (an access through no address that reads, as a call, takes off every one but those of a slot
 whose address never escapes, and an ordered access takes off every one). a plain store whose place is exactly a
-listed store's (`must`) ends that store, which goes. a fill of a known length joins the list as a store does, and
-a listed write of at most `TRACKED` bytes also goes once later plain stores and fills have written every byte of it
-between them, each lying within it at a known offset (`memory.lies_in`), as a zeroed array then stored element by
-element is. where the block ends in a return, every listed store into a
-slot whose address never escapes goes too, since nothing can read that slot once the function has returned.
+listed store's (`must`) ends that store, which goes. a fill or a copy of a known length joins the list as a store
+does, a copy past reading what it copies, and a listed write of at most `TRACKED` bytes also goes once later plain
+stores, fills and copies have written every byte of it between them, each lying within it at a known offset
+(`memory.lies_in`), as a zeroed array then stored element by element is. where the block ends in a return, every
+listed store into a slot whose address never escapes goes too, since nothing can read that slot once the function
+has returned.
 
 across blocks, a slot whose address never escapes is reached only by accesses whose address is formed from it
 (`mirl.pass.analysis.slots`). the memory analysis places such an access in the slot, or, where it cannot follow
 the address, in no known base, which its alias rule lets reach any slot, so whether a later instruction may read a
-slot is a fact of the slot and of those unresolved reads. a slot is live where some path reads it before a marker of its own storage
-(`slot.begin` or `slot.end`) or the function's end: a backward problem over the blocks (`mirl.ir.cfg.flow`), whose
-facts are the slots some removable store writes. a block gens a slot it may read before a marker of it, and kills
-a slot it marks. an ordered access, which may read anything, gens every slot. each block is then walked from its
-end, the slots live out of it in hand, and a plain store into a slot not live just after it goes: on no path does
-anything read what it wrote before the slot's storage ends, the function returns, or the path never leaves a loop.
-a read through no address never reaches such a slot, and a call that is handed its address makes it escape, so
-neither keeps a store.
+slot is a fact of the slot and of those unresolved reads, and a read through any pointer value formed from no slot
+is none of it. a slot is live where some path reads it before a marker of its own storage (`slot.begin` or
+`slot.end`) or the function's end, and a plain store, fill or copy into a slot not live just after it goes: on no
+path does anything read what it wrote before the slot's storage ends, the function returns, or the path never leaves
+a loop. an ordered access may read anything, so it reads every slot. a read through no address never reaches such a
+slot, and a call that is handed its address makes it escape, so neither keeps a write.
 
-the rule by which a store is left alone: it is volatile, ordered or kept (a kept write is a fixed fact no pass
-removes), it is overwritten only in part, past `TRACKED` bytes, or by a write whose place only may be its own, a read that may reach its
-bytes comes first, or its block ends in anything but a return while the store is listed, since a later block may
-read it. a write that is no plain store or fill, as a call, ends nothing.
+a copy that goes reads its source no more, so it counts as a read of it only where the slot it writes is live after
+it. what is live is the least set those rules give: each act on a slot some removable write writes is noted in its
+block, and from each read that is no such copy the slot is followed up its block and into the predecessors, to a
+marker of it or to where it was found live already. a copy into it met on the way is a read of what it copies, which
+is followed up from there in turn. so a chain of copies nothing reads goes whole, across any blocks, and so do slots
+only copied into each other around a loop.
+
+the rule by which a write is left alone: it is volatile, ordered or kept (a kept write is a fixed fact no pass
+removes), it is a copy whose source may fault, it is overwritten only in part, past `TRACKED` bytes, or by a write
+whose place only may be its own, a read that may reach its bytes comes first, or its block ends in anything but a
+return while the store is listed, since a later block may read it. a write that is no plain store, fill or copy, as
+a call, ends nothing.
 
 it costs, per block, its instructions times the listed stores each may alias (`mirl.opt.held`), and across blocks
-one walk of the body to gather what each block gens and kills, one solve of the problem, and one walk back of each
-block. it reads the memory analysis (and through it ranges, loops, slots and inductions). it removes stores, which
-changes when a function's memory traffic happens, so it breaks constant time and every function that requires it
-is skipped.
+two walks of the body to number the slots and note what is done to them, then one step for each of those acts and for
+each predecessor of each block a slot is live into. it reads the memory analysis (and through it ranges, loops, slots
+and inductions). it removes stores, which changes when a function's memory traffic happens, so it breaks constant
+time and every function that requires it is skipped.
 
 Source: [`src/opt/dse.mach`](../../../src/opt/dse.mach)
 

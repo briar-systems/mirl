@@ -32,7 +32,9 @@
 # - a call that reaches no memory beyond its callee's frame (`mirl.opt.instance.pure_call`), as a call of a pure
 #   function, moves anywhere where its declaration states it may neither trap nor run forever, and otherwise only
 #   from the header's prefix, by the rule above: equal arguments give an equal call, and the memory analysis reads
-#   it as touching nothing, so it ends no load's availability either.
+#   it as touching nothing, so it ends no load's availability either. a call an argument of which may hold the
+#   address of a slot the loop marks (`slot.begin`, `slot.end`) stays, as a call that is given a slot's address stands
+#   where the slot is begun (the ir spec's storage rule), which the preheader need not be.
 # - a row that only reads memory states a fault, so it follows the header rule
 #   above, unless the memory analysis holds every byte it reads inside a
 #   global the module defines or declares, at a constant offset (`memory.contained`),
@@ -74,15 +76,19 @@ use std.types.result.res;
 use std.types.size.usize;
 
 use std.allocator;
+use std.collections.map;
 use std.collections.slice.Slice;
 use std.collections.vector;
 
+use mirl.base.fail.keep;
 use mirl.fold.word;
 use mirl.fold.word.Wide;
+use mirl.ir.block.BlockData;
 use mirl.ir.body;
 use mirl.ir.body.Source;
 use mirl.ir.cfg.loops;
 use mirl.ir.cfg.loops.Loops;
+use cfg_storage: mirl.ir.cfg.storage;
 use mirl.ir.function.Body;
 use mirl.ir.function.Effects;
 use mirl.ir.id.Block;
@@ -97,7 +103,9 @@ use mirl.ir.opcode.row;
 use mirl.ir.opcode.row.Row;
 use mirl.ir.opcode.row.Traps;
 use mirl.ir.opcode.rule.Trap;
+use opcode_table: mirl.ir.opcode.table;
 use mirl.ir.type.table;
+use mirl.ir.value.Def;
 use mirl.ir.value.ValueData;
 use mirl.opt.instance;
 use mirl.opt.instance.Prefix;
@@ -156,6 +164,10 @@ val NOT_LEAST: u8 = 2;
 # outside:  the block each of those edges leaves
 # barriers: the loop's instructions that write or order an access
 # indexed:  barriers describes the loop
+# scoped:   the allocas of the slots the loop's markers name
+# scanned:  scoped describes the loop
+# apart:    the values found to hold no address of a scoped slot, and in a trace those it has met
+# trace:    the values a trace has still to read
 rec Run {
     m:        *Module;
     f:        Function;
@@ -173,6 +185,10 @@ rec Run {
     outside:  vector.Vector[Block];
     barriers: Barriers;
     indexed:  bool;
+    scoped:   vector.Vector[Instruction];
+    scanned:  bool;
+    apart:    map.Map[Value, bool];
+    trace:    vector.Vector[Value];
 }
 
 # forget the loop worked on
@@ -186,7 +202,10 @@ fun reset(s: *Run) {
     vector.truncate[Instruction](?s.picks, 0);
     vector.truncate[Source](?s.sources, 0);
     vector.truncate[Block](?s.outside, 0);
+    vector.truncate[Instruction](?s.scoped, 0);
+    map.clear[Value, bool](?s.apart);
     s.indexed = false;
+    s.scanned = false;
     s.mem     = nil;
     s.ranges  = nil;
 }
@@ -199,6 +218,9 @@ fun run_dnit(s: *Run) {
     vector.dnit[Instruction](?s.picks);
     vector.dnit[Source](?s.sources);
     vector.dnit[Block](?s.outside);
+    vector.dnit[Instruction](?s.scoped);
+    map.dnit[Value, bool](?s.apart);
+    vector.dnit[Value](?s.trace);
 }
 
 # have the memory analysis in the run, computed the first time it is asked for
@@ -332,6 +354,94 @@ fun pure_movable(s: *Run, d: *InstructionData, prefix: Prefix) bool {
     ret sel prefix.clear;
 }
 
+# find the allocas of the slots the loop's markers name, the first time they are asked for
+fun need_scoped(s: *Run) err[allocator.Error] {
+    if (s.scanned) { ret err[allocator.Error].ok{}; }
+    val blocks: Slice[u32] = loops.body(s.l, s.lp);
+    var k:      usize      = 0;
+    for (k < blocks.size) {
+        var i: Instruction = s.b.blocks.data[blocks.data[k]].first;
+        for (i != NO_INSTRUCTION) {
+            val d: *InstructionData = ?s.b.instructions.data[i];
+            if (opcode_table.marks(d.opcode)) {
+                val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](?s.scoped, cfg_storage.alloca_of(s.b, d));
+                if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+            }
+            i = d.next;
+        }
+        k = k + 1;
+    }
+    s.scanned = true;
+    ret err[allocator.Error].ok{};
+}
+
+# have a trace read value `v` in turn, unless it met it before
+fun trace_into(s: *Run, v: Value) err[allocator.Error] {
+    val res_met: res[bool, allocator.Error] = map.insert[Value, bool](?s.apart, v, true);
+    if (sel res_met.err) { ret err[allocator.Error].err{res_met.err}; }
+    if (!res_met.ok)     { ret err[allocator.Error].ok{}; }
+    val res_pushed: res[usize, allocator.Error] = vector.push[Value](?s.trace, v);
+    if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
+    ret err[allocator.Error].ok{};
+}
+
+# whether an argument of call `d` may hold the address of a slot the loop marks: it is formed from the slot's alloca by
+# instructions that touch no memory and by edge arguments, the ways the storage rule follows an address
+fun given_scoped(s: *Run, d: *InstructionData) res[bool, allocator.Error] {
+    val err_scoped: err[allocator.Error] = need_scoped(s);
+    if (sel err_scoped.err) { ret res[bool, allocator.Error].err{err_scoped.err}; }
+    if (s.scoped.len == 0)  { ret res[bool, allocator.Error].ok{false}; }
+
+    var err_failed: err[allocator.Error] = err[allocator.Error].ok{};
+    vector.truncate[Value](?s.trace, 0);
+    var n: usize = 0;
+    for (n < d.operands.len) {
+        keep(?err_failed, trace_into(s, d.operands.data[n]));
+        n = n + 1;
+    }
+    for (s.trace.len > 0 && !(sel err_failed.err)) {
+        val def: Def = s.b.values.data[s.trace.data[s.trace.len - 1]].def;
+        vector.truncate[Value](?s.trace, s.trace.len - 1);
+        if (sel def.result) {
+            val from: *InstructionData = ?s.b.instructions.data[def.result.instruction];
+            if (from.opcode == opcode_table.ALLOCA) {
+                n = 0;
+                for (n < s.scoped.len) {
+                    if (s.scoped.data[n] == def.result.instruction) {
+                        # what this trace met is not known to be apart
+                        map.clear[Value, bool](?s.apart);
+                        ret res[bool, allocator.Error].ok{true};
+                    }
+                    n = n + 1;
+                }
+                cnt;
+            }
+            val opt_row: opt[*Row] = opcode_table.at(from.opcode);
+            if (sel opt_row.some && (opt_row.some.effects.reads || opt_row.some.effects.writes)) { cnt; }
+            n = 0;
+            for (n < from.operands.len) {
+                keep(?err_failed, trace_into(s, from.operands.data[n]));
+                n = n + 1;
+            }
+        }
+        or (sel def.parameter) {
+            val into: *BlockData = ?s.b.blocks.data[def.parameter.block];
+            n = 0;
+            for (n < into.predecessors.len) {
+                val from: *InstructionData = ?s.b.instructions.data[into.predecessors.data[n].instruction];
+                var e:    usize            = 0;
+                for (e < from.edges.len) {
+                    if (from.edges.data[e].block == def.parameter.block) { keep(?err_failed, trace_into(s, from.edges.data[e].arguments.data[def.parameter.index])); }
+                    e = e + 1;
+                }
+                n = n + 1;
+            }
+        }
+    }
+    if (sel err_failed.err) { ret res[bool, allocator.Error].err{err_failed.err}; }
+    ret res[bool, allocator.Error].ok{false};
+}
+
 # whether an instruction of the loop moves
 # ---
 # s:      the run
@@ -348,7 +458,12 @@ fun movable(s: *Run, i: Instruction, prefix: Prefix) res[bool, refusal.Error] {
         if (!invariant(s, d.operands.data[n])) { ret res[bool, refusal.Error].ok{false}; }
         n = n + 1;
     }
-    if (instance.pure_call(s.c.m, s.b, d)) { ret res[bool, refusal.Error].ok{pure_movable(s, d, prefix)}; }
+    if (instance.pure_call(s.c.m, s.b, d)) {
+        if (!pure_movable(s, d, prefix)) { ret res[bool, refusal.Error].ok{false}; }
+        val res_given: res[bool, allocator.Error] = given_scoped(s, d);
+        if (sel res_given.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_given.err}}; }
+        ret res[bool, refusal.Error].ok{!res_given.ok};
+    }
     val e: row.Effects = r.effects;
     if (e.writes)                  { ret res[bool, refusal.Error].ok{false}; }
     if (e.speculatable)            { ret res[bool, refusal.Error].ok{true}; }
@@ -526,6 +641,9 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     s.sources  = vector.init[Source](c.m.a);
     s.outside  = vector.init[Block](c.m.a);
     s.barriers = memory.barriers_init(c.m.a);
+    s.scoped   = vector.init[Instruction](c.m.a);
+    s.apart    = map.init[Value, bool](c.m.a);
+    s.trace    = vector.init[Value](c.m.a);
     fin { run_dnit(?s); }
     val err_listed: err[refusal.Error] = list_headers(?s);
     if (sel err_listed.err) { ret res[bool, refusal.Error].err{err_listed.err}; }
