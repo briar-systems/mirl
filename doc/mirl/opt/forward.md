@@ -26,6 +26,13 @@ tag returned whole is read case and payload, so its slot is never read. a wider 
 through extracts it would be taken apart into its leaves, and a result returned by reference would no longer be
 built in place where it is stored.
 
+a fill of the byte zero (`mem.fill`) at a constant offset, of a stated size, joins the list as a run of zero bytes,
+and a load inside a run is the zero of its type (`member_of`). a write that may reach some of a run's bytes leaves the
+run those before the least offset it may start at and past the greatest it may end at, where the ranges bound it
+(`spared`), so a field beside an array written at a variable index is still known. a block starts with the bytes every
+edge into it leaves zero (`zeros`), with nothing to pass, since a zero needs no register. this is the record a
+function clears and fills in part, which is not split where it is too large or its address is passed on.
+
 a value crosses every edge forward: a value the branch ending its block tests equal to a constant (`eq` or `ne`
 against one) crosses the edge that branch takes when they are equal, as that constant, since on that edge the bytes
 hold the value and the value is the constant, and any other value crosses as itself (`arriving`). a value held so
