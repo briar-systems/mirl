@@ -29,9 +29,11 @@ admits, which `mirl.target.basis.through` states and argues:
   value. a conversion from an integer converts to the wide format and narrows,
   after the integer is made one the wide format holds and the narrow one rounds
   alike (`trimmed`), where it holds not all and one past it is no infinity of the
-  narrow format.
+  narrow format. on lanes either may go through integers as wide as the wide
+  format (`mirl.target.lowered.integer_bits`).
 - a conversion to another format widens, then converts from the wide format
-  natively, which is exact. a conversion from another format narrows from its
+  natively, which is exact, or is the one instruction the target states
+  between the two. a conversion from another format narrows from its
   own encoding, one rounding.
 
 a format the build holds is computed in as it is but for one thing. where its
@@ -50,8 +52,10 @@ narrowing between the two is that conversion of
 the format, a reinterpretation of the encoding, and a widening to a format
 past it widens that one again, which is exact. a narrowing from a format past
 it is not taken through it, as two roundings are not one. the instruction
-quiets a nan, so it widens no operand of an operation whose format gives a
-signalling nan before a quiet one.
+quiets a nan, so it widens no operand of an operation of several whose format
+gives a signalling nan before a quiet one. `mirl.target.lowered` decides which
+conversions are instructions, and answers a pass that packs an operation on a
+vector of the format ahead of this one.
 
 every other widening and narrowing is integer code on the encodings: sign,
 exponent and significand are taken apart and put together. between two formats

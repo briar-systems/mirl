@@ -17,6 +17,7 @@
 | [`folding`](folding.md) | whether a target's selection takes the steps forming an address into the memory operand of the load or store that reads it |
 | [`head`](head.md) | the selection an inline assembly block states, read over the context of the function it stands in |
 | [`layout`](layout.md) | data layout: the size, alignment and member offsets of any ir type |
+| [`lowered`](lowered.md) | how a function's code computes a format the build holds no unit for in a wider one it holds |
 | [`options`](options.md) | how a module is compiled for a target, the one record every layer of a compilation reads: the pass schedule, the family's back end and the register machine's steps |
 | [`record`](record.md) | the target record: which architecture and system, and what they declare |
 | [`remark`](remark.md) | missed loop optimizations and why, retained only while the instructions they are about remain in a loop |

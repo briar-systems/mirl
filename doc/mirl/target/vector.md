@@ -31,6 +31,7 @@ Uses types from [`mirl.target.basis`](basis.md).
 | [`Error`](#error) | `tag` | why a split was not read |
 | [`Piece`](#piece) | `rec` | the pieces a vector splits into |
 | [`Split`](#split) | `tag` | how a build legalises a vector |
+| [`Asked`](#asked) | `rec` | what a function's code asks of the units as it packs an operation |
 
 | Functions | |
 | :--- | :--- |
@@ -53,7 +54,9 @@ Uses types from [`mirl.target.basis`](basis.md).
 | [`untimed`](#untimed) | whether a function of `time` on `b` finds some rule of a row of `code` at lane type `lane` that depends on a value under the modes its code is read under (`basis.Judged.untimed`), so a pass that would form the operation where the function's code held none leaves the code as it was |
 | [`timed_lanewise`](#timed_lanewise) | whether a function of `time` on `b` takes lane by lane, by the basis's verdict, the vectors of lane type `lane` some unit holds or a row of `code` at that lane type |
 | [`regroups_for`](#regroups_for) | whether a function's code computes a conversion packed on a unit that reads `from` lanes of `lane` and gives `count` lanes of `to`, as a half extension (the form `ext.low.u` and the rest) or a widening sum (`ext.sum.u`) does: the unit packs the row (`packed`), and with `formed` by a row that is not expanded and that no rule of serves dependent on a value (`untimed`), as a pass forming the operation asks, and the function's code holds both vectors on the unit (`holds_for`) |
-| [`converts`](#converts) | whether some unit packs a conversion for a function: it holds `lanes` lanes of either type whole and computes the conversion over them, whichever unit a vector of either type splits to |
+| [`packed_any`](#packed_any) | whether one unit packs an operation for a function and holds each vector it reads and gives at its own count, as a shuffle reads one count and gives another |
+| [`packed_at`](#packed_at) | whether a unit packs an operation for a function over `lanes` lanes of both the type it reads and the one it gives, whichever unit a vector of either type splits to (`packed_any`) |
+| [`widens_mask`](#widens_mask) | whether a unit that widens its masks computes a comparison of `lanes` lanes and the sign extension of its mask to integer lanes as wide as those compared as one operation for a function: a row states the comparison, and the unit holds that many lanes of both types |
 | [`staged_for`](#staged_for) | whether a function's code takes a zero or sign extension of `lanes` integers of `from` bits to `to` bits stage by stage, as the vector legalisation then forms it: each stage doubles the lanes' width, and each piece of a stage is the extension of the piece of the stage before holding the same lanes, where the two hold as many, or the low or high half of a piece holding twice as many (the form `ext.low.u` and the rest), the stages' pieces dividing the vector whole, and at least one stage halves |
 
 ---
@@ -109,6 +112,28 @@ how a build legalises a vector
 | :--- | :--- | :--- |
 | `scalar` |  | one lane at a time, as no unit the build meets packs its lane type in a piece of more than none |
 | `pieces` | `Piece` | in pieces a unit holds, a single one when it holds the vector whole |
+
+### Asked
+
+```mach
+pub rec Asked {
+    basis:  opt[*Basis];
+    time:   ConstantTime;
+    caps:   *Capabilities;
+    direct: bool;
+    formed: bool;
+}
+```
+
+what a function's code asks of the units as it packs an operation
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `basis` | `opt[*Basis]` | the function's basis, none when the build has none |
+| `time` | `ConstantTime` | how the function requires constant time |
+| `caps` | `*Capabilities` | the target's declarations |
+| `direct` | `bool` | a row that is expanded is refused (`direct`) |
+| `formed` | `bool` | a pass forms the operation, so one the code would take a value's time for is refused (`untimed`) |
 
 ## Functions
 
@@ -436,25 +461,52 @@ the row (`packed`), and with `formed` by a row that is not expanded and that no 
 | `formed` | whether a pass forming the operation asks |
 | **returns** | whether it does, or why the rows, a condition or a width could not be read |
 
-### converts
+### packed_any
 
 ```mach
-pub fun converts(b: opt[*Basis], time: ConstantTime, c: *Capabilities, code: Opcode, lane: LaneType, to: LaneType, lanes: u32) res[bool, Error]
+pub fun packed_any(a: *Asked, code: Opcode, named: Form, lane: LaneType, to: LaneType, lanes: Slice[LaneType], counts: Slice[u32]) res[bool, Error]
 ```
 
-whether some unit packs a conversion for a function: it holds `lanes` lanes of either type whole and computes the
-conversion over them, whichever unit a vector of either type splits to
+whether one unit packs an operation for a function and holds each vector it reads and gives at its own count, as a
+shuffle reads one count and gives another
 
 | Parameter | |
 | :--- | :--- |
-| `b` | the function's basis, none when the build has none |
-| `time` | how the function requires constant time |
-| `c` | the target's declarations |
-| `code` | the conversion |
+| `a` | what the function's code asks |
+| `code` | the operation |
+| `named` | the form it computes the operation as, `form.WHOLE` for the opcode itself |
 | `lane` | the lanes it reads |
-| `to` | the lanes it gives |
+| `to` | the lanes a conversion gives, lane for any other operation |
+| `lanes` | the lane type of each vector it reads and gives, a mask's condition among them |
+| `counts` | the lane count of each, one for each lane type |
+| **returns** | whether one does, or why a unit's condition or width could not be read |
+
+### packed_at
+
+```mach
+pub fun packed_at(a: *Asked, code: Opcode, lane: LaneType, to: LaneType, lanes: u32) res[bool, Error]
+```
+
+whether a unit packs an operation for a function over `lanes` lanes of both the type it reads and the one it gives,
+whichever unit a vector of either type splits to (`packed_any`)
+
+### widens_mask
+
+```mach
+pub fun widens_mask(a: *Asked, code: Opcode, lane: LaneType, lanes: u32) res[bool, Error]
+```
+
+whether a unit that widens its masks computes a comparison of `lanes` lanes and the sign extension of its mask to
+integer lanes as wide as those compared as one operation for a function: a row states the comparison, and the unit
+holds that many lanes of both types
+
+| Parameter | |
+| :--- | :--- |
+| `a` | what the function's code asks |
+| `code` | the comparison |
+| `lane` | the lanes it compares |
 | `lanes` | how many |
-| **returns** | whether one does, or why a unit's condition could not be read |
+| **returns** | whether one does, or why a unit's condition or width could not be read |
 
 ### staged_for
 
