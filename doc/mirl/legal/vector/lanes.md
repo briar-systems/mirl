@@ -41,11 +41,10 @@ as the builder does, so a rewrite reads it once at its end.
 
 Source: [`src/legal/vector/lanes.mach`](../../../../src/legal/vector/lanes.mach)
 
-Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refusal`](../../pass/refusal.md).
+Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.target.shuffled`](../../target/shuffled.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Run`](#run) | `rec` | a run of a vector's lanes |
 | [`Part`](#part) | `rec` | a run of a value's lanes and the value that holds it |
 | [`Laid`](#laid) | `tag` | how a type is laid out |
 | [`Work`](#work) | `rec` | a function whose vectors are being legalised |
@@ -57,12 +56,14 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 | [`operand`](#operand) | start a rewrite of operand x of origin, as `begin` does, whose values are as secret as x |
 | [`fail`](#fail) | keep the first failure |
 | [`finished`](#finished) | the end of one rewrite: ok, or its first failure, the builder's included |
+| [`unplanned`](#unplanned) | fail with why a shuffle could not be planned |
 | [`type_of`](#type_of) | the type of a value |
 | [`vector_of`](#vector_of) | the vector a type is, none for any other type |
 | [`intern`](#intern) | the type a shape interns as |
 | [`run_type`](#run_type) | the vector type of a count of lanes of a lane type, or the lane type for a scalar run |
 | [`integer`](#integer) | the integer type of a width |
 | [`lane_bits`](#lane_bits) | the bits of a lane type: an integer's width, a float's format width and a pointer's size, zero for any other |
+| [`lane_type`](#lane_type) | the same for a lane type |
 | [`any_unit`](#any_unit) | whether the build meets any vector unit of the target |
 | [`whole`](#whole) | whether a function's code holds a vector whole on a unit of its build, read before any walk of the function, as the abi legalisation reads it, so it keeps whole at a boundary only what the vector legalisation keeps whole |
 | [`holder`](#holder) | the unit of its build a function's code holds a vector whole on, none where it holds it on none, its arguments as `whole` takes them |
@@ -78,6 +79,7 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 | [`regrouped`](#regrouped) | whether a unit the build meets computes a conversion packed that reads `from` lanes of `lane` and gives `count` lanes of `to`, as a half extension or a widening sum does (`units.regroups_for`) |
 | [`staged`](#staged) | whether the function being legalised takes an extension `code` of `count` lanes of `from` to `to` stage by stage (`units.staged_for`) |
 | [`timed`](#timed) | whether the function being legalised takes an operation `code` at the vector type `ty` lane by lane as it requires constant time, by its basis's verdict on the lanes of the type or the operation at them |
+| [`asked`](#asked) | what the function's code asks of the units |
 | [`fresh`](#fresh) | room for n parts that live until the visit ends |
 | [`hold`](#hold) | record the parts a value is split into |
 | [`parts_of`](#parts_of) | the parts a value was split into, empty when it was not |
@@ -93,7 +95,7 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 | [`slot_store`](#slot_store) | a store of a value to a slot of `slot`, marked secret where the value is |
 | [`slot_parts`](#slot_parts) | store parts into a slot of `slot`, each at its first lane's offset, in order, so a later part writes a lane an earlier one covers, each marked secret where its value is |
 | [`slot_load`](#slot_load) | a load from a slot of `slot`, marked secret where what was stored there is |
-| [`run`](#run-1) | the run of a value's lanes from..from+count, a vector of them or the scalar lane where the run is scalar |
+| [`run`](#run) | the run of a value's lanes from..from+count, a vector of them or the scalar lane where the run is scalar |
 | [`assemble`](#assemble) | a whole value of a vector type put together from parts that cover its lanes, the later of two covering a lane giving it: the one part where it covers them all, a build of scalar lanes where a unit computes one, a splat of lane 0 with each other lane inserted where a unit computes those, and otherwise through a slot of the type |
 | [`cut`](#cut) | the parts of a value by a type's layout: the runs it holds each read from it |
 
@@ -106,24 +108,6 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 | `MOST_LANES` | `usize` | `8` | the most lane types one operation reads and gives |
 
 ## Types
-
-### Run
-
-```mach
-pub rec Run {
-    from:   u32;
-    count:  u32;
-    scalar: bool;
-}
-```
-
-a run of a vector's lanes
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `from` | `u32` | its first lane |
-| `count` | `u32` | how many lanes it holds |
-| `scalar` | `bool` | it is one lane held as a scalar of the lane type, not as a vector |
 
 ### Part
 
@@ -250,6 +234,14 @@ pub fun finished(w: *Work) err[mirl.pass.refusal.Error]
 
 the end of one rewrite: ok, or its first failure, the builder's included
 
+### unplanned
+
+```mach
+pub fun unplanned(w: *Work, e: mirl.target.shuffled.Error)
+```
+
+fail with why a shuffle could not be planned
+
 ### type_of
 
 ```mach
@@ -299,6 +291,14 @@ pub fun lane_bits(w: *Work, lane: Type) u32
 
 the bits of a lane type: an integer's width, a float's format width and a
 pointer's size, zero for any other
+
+### lane_type
+
+```mach
+pub fun lane_type(w: *Work, lane: Type, format: *Format) opt[LaneType]
+```
+
+the same for a lane type
 
 ### any_unit
 
@@ -475,6 +475,14 @@ pub fun timed(w: *Work, code: Opcode, ty: Type) bool
 whether the function being legalised takes an operation `code` at the
 vector type `ty` lane by lane as it requires constant time, by its basis's
 verdict on the lanes of the type or the operation at them
+
+### asked
+
+```mach
+pub fun asked(w: *Work) Asked
+```
+
+what the function's code asks of the units
 
 ### fresh
 

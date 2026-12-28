@@ -22,6 +22,7 @@
 | [`record`](record.md) | the target record: which architecture and system, and what they declare |
 | [`remark`](remark.md) | missed loop optimizations and why, retained only while the instructions they are about remain in a loop |
 | [`routine`](routine.md) | a routine a target's declarations name, whose code is text of the target's own instruction set, which mirl delivers into the modules that need it (`mirl.legal.helper.deliver`) |
+| [`shuffled`](shuffled.md) | how a function's code takes a shuffle of vectors, run by run of its result |
 | [`steps`](steps.md) | how an address is formed: the value it starts from, the steps past it, and how far each moves it under a layout |
 | [`vector`](vector.md) | the vector unit a build splits a fixed-length vector to |
 | [`warning`](warning.md) | the warnings a compilation gives, which it returns as data and never writes, so a front end decides how to show them, or to refuse one its build does not accept |

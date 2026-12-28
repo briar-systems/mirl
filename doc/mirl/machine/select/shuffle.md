@@ -20,6 +20,7 @@ Source: [`src/machine/select/shuffle.mach`](../../../../src/machine/select/shuff
 | [`source_lane`](#source_lane) | the lane of that operand lane `i` of the result comes from |
 | [`one_sided`](#one_sided) | whether every lane of the result comes from operand `which` |
 | [`one_of_each`](#one_of_each) | whether the result is two lanes, the low one from operand `first` and the high one from the other, which may be the same vector |
+| [`broadcast`](#broadcast) | the lane of operand `which` every lane of the result is, none for any other shuffle |
 
 ---
 
@@ -81,4 +82,12 @@ pub fun one_of_each(s: *Shuffle, first: u32) bool
 
 whether the result is two lanes, the low one from operand `first` and the high one from the other, which may be the same
 vector
+
+### broadcast
+
+```mach
+pub fun broadcast(s: *Shuffle, which: u32) opt[u32]
+```
+
+the lane of operand `which` every lane of the result is, none for any other shuffle
 

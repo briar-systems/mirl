@@ -91,6 +91,7 @@ pub rec Driver {
     cache:   Cache;
     options: Options;
     legal:   bool;
+    family:  bool;
     changed: std.collections.vector.Vector[bool];
     whole:   bool;
     tally:   Tally;
@@ -111,6 +112,7 @@ a run in progress
 | `cache` | `Cache` | the analyses of the module's functions |
 | `options` | `Options` | how it runs |
 | `legal` | `bool` | whether the run has reached the last legalisation of its plan, so the module is verified as legal code from that pass on |
+| `family` | `bool` | whether the run has reached the family's rows of its plan |
 | `changed` | `std.collections.vector.Vector[bool]` | a mark per function the running pass changed |
 | `whole` | `bool` | whether the next verification walks every body, since no earlier one holds the bodies the pass did not mark |
 | `tally` | `Tally` | what the running pass counted, where the run is asked for a report |
