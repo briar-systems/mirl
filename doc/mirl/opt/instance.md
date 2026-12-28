@@ -20,6 +20,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | [`reads_only`](#reads_only) | whether a row only reads memory, with no ordering to state |
 | [`plain`](#plain) | whether an instance gives results, ends nothing, and is neither volatile nor kept, so it may stand for another or move |
 | [`pure_call`](#pure_call) | whether a call reaches no memory beyond its callee's frame, as the declaration it trusts states (`read.call_effects`), so its results depend on its arguments alone: an equal call it dominates gives the same results, and returned where it did |
+| [`may_stop`](#may_stop) | whether the program may stop at instruction `d`, or never come back from it, so what stands after it may not run: a division whose traps nothing tested before it, a call whose callee may trap or never return, or one that states nothing, and an inline block or a target's own op, which may leave the function |
 | [`row_of`](#row_of) | the row of an instruction's opcode, or why it has none |
 | [`past`](#past) | the prefix past instruction `d`, which stays, where the prefix before it is `p` |
 
@@ -74,6 +75,18 @@ whether a call reaches no memory beyond its callee's frame, as the declaration i
 (`read.call_effects`), so its results depend on its arguments alone: an equal call it dominates gives the same
 results, and returned where it did. a call that may trap or never return keeps the place it runs at, since its
 trap or its endlessness is its arguments' too, so it moves only where it runs on every path it ran on
+
+### may_stop
+
+```mach
+pub fun may_stop(m: *Module, b: *Body, d: *InstructionData) bool
+```
+
+whether the program may stop at instruction `d`, or never come back from it, so what stands after it may not run: a
+division whose traps nothing tested before it, a call whose callee may trap or never return, or one that states
+nothing, and an inline block or a target's own op, which may leave the function. a write that stands before it has
+happened when it stops (doc/ir.md 6.1), so none is removed for one after it or moved past it. the fault of an access
+is not counted, since the address a program reads or writes is one it may
 
 ### row_of
 

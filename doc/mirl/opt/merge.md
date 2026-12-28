@@ -21,19 +21,20 @@ none, as a store of a value is one the pass that makes vectors of the stores of 
 with its neighbours, and it has run by then.
 
 a run is the plain stores, none volatile, kept or coherent, of integers of whole bytes, constants or, in the later
-run, values that are not secret, that follow one
-another in a block with nothing between them that reads, writes or orders memory, as the memory analysis states
-each instruction (`memory.effect_of`), and that the analysis places at one base and one offset form within `SPAN`
-bytes of the first, no two writing the same byte. a merged store takes the bytes of whole stores of the run, and
-stands where the last of them stood, so every address it reads is made before it and nothing between reads the
-bytes it moves later. every merged store stands ahead of that last store, so the stores it takes go only once each
-store of the run is made. it is made at a width where the bytes are known aligned to it: by the alignment the analysis
-places the first store at (`memory.place_align`), by the one a store it takes states, or by a slot that states its alignment, which the pass raises to
-the width where the bytes lie at a multiple of it in the slot, since the frame lays out its slots, or misaligned
-where the target carries out a misaligned access as one access (`Target.misaligned` and `Bytes.unaligned`). it
-states the alignment its address has, and is public where every store it takes is. it removes stores, which changes
-when a function's memory traffic happens, so it breaks constant time and every function that requires it is
-skipped. it costs one walk of each block, and per run at most `SPAN` bytes either side of its first store.
+run, values that are not secret, that follow one another in a block with nothing between them that reads, writes or
+orders memory, as the memory analysis states each instruction (`memory.effect_of`), or that the program may stop at
+(`mirl.opt.instance.may_stop`), and that the analysis places at one base and one offset form within `SPAN` bytes of
+the first, no two writing the same byte. a merged store takes the bytes of whole stores of the run, and stands where
+the last of them stood, so every address it reads is made before it and nothing between reads the bytes it moves
+later. every merged store stands ahead of that last store, so the stores it takes go only once each store of the run
+is made. it is made at a width where the bytes are known aligned to it: by the alignment the analysis places the
+first store at (`memory.place_align`), by the one a store it takes states, or by a slot that states its alignment,
+which the pass raises to the width where the bytes lie at a multiple of it in the slot, since the frame lays out its
+slots, or misaligned where the target carries out a misaligned access as one access (`Target.misaligned` and
+`Bytes.unaligned`). it states the alignment its address has, and is public where every store it takes is. it removes
+stores, which changes when a function's memory traffic happens, so it breaks constant time and every function that
+requires it is skipped. it costs one walk of each block, and per run at most `SPAN` bytes either side of its first
+store.
 
 Source: [`src/opt/merge.mach`](../../../src/opt/merge.mach)
 
