@@ -1,0 +1,318 @@
+# idle loop removal: a loop that ends, has no effect and computes nothing read after it is entered no more, each edge
+# into it going on to the block it leaves to (doc/analysis/idle.md)
+#
+# a loop is idle where three things hold:
+#
+# - it ends. it is counted (`mirl.pass.analysis.induction`), its stepping parameter reaches a value its test leaves at
+#   (`ends`), and no path of one trip goes round inside it, so each trip comes to the test.
+# - each instruction of it is one dead code removal takes where nothing reads it (`mirl.opt.dce.removable`): it writes
+#   nothing, may trap on no path, is not volatile and calls nothing that may write, trap or not return. its branches
+#   are plain ones.
+# - nothing outside it reads a value it defines, and every edge out of it enters one block with the same arguments, so
+#   what runs after it is the same whichever trip left it and by whichever edge.
+#
+# the edges into the loop then enter a block that jumps to the block after it, passing what the loop passed, and the
+# loop's blocks go. a variable the loop bound is unavailable from there on, since no value holds what the loop left in it
+# and the one from before the loop is stale.
+#
+# a loop around an idle one may be idle once that one is gone, so the pass goes over the function again until it
+# removes none, one level of nesting each time.
+#
+# it costs each counted loop its instructions up to the first that stays, and the uses of its values. it removes
+# branches and the time their loop took, so it breaks constant time and every function that requires it is skipped.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.allocator.arena;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use constants: mirl.ct.global;
+use mirl.ir.body;
+use mirl.ir.body.Source;
+use mirl.ir.cfg.dominance;
+use mirl.ir.cfg.dominance.Dominance;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.cfg.membership;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Edge;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.opcode.table;
+use mirl.ir.point.Reads;
+use mirl.ir.type.table.integer_bits;
+use mirl.opt.dce.removable;
+use mirl.opt.unroll.counted.Stay;
+use mirl.opt.unroll.counted.leaves;
+use mirl.opt.unroll.counted.stay_of;
+use mirl.opt.unroll.counted.wrapped;
+use mirl.pass.analysis;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Counted;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.pass.refusal.pushed;
+use mirl.pass.refusal.refused;
+use mirl.target.basis;
+use mirl.target.layout;
+use mirl.target.layout.Layout;
+use mirl.transform.described;
+use mirl.transform.described.Told;
+use mirl.transform.preheader;
+use mirl.transform.region;
+
+# the pass: it removes blocks and edges
+pub val IDLE: Pass = Pass{name: "idle", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_DOMINANCE, time: Time.breaks{}, counts: "loops removed"};
+
+# whether the test of counted loop `ct` leaves on some trip, whatever a start or bound that is no constant is
+#
+# the stepping operand takes, over the trips, every value of its width that differs from its start by a multiple of
+# `apart`, the power of two in the step, before it takes one twice. so the loop ends where the test leaves at one of
+# them. a test for order leaves at every value from some one on to an end of the order, so it does where it leaves at
+# the last value `apart` leaves room for before that end. a step of odd distance takes every value, and the test
+# leaves at one of them where it stays while the two differ or stays strictly on one side of the bound.
+# ---
+# x:   the run over the function
+# ind: the inductions of its loops
+# ct:  the loop's count
+# ret: whether it does, false where nothing here shows it
+fun ends(x: *region.Run, ind: *Inductions, ct: Counted) bool {
+    val b:    *Body          = region.body_of(x);
+    val st:   induction.Step = ind.steps.data[ct.step];
+    val bits: u32            = integer_bits(?x.c.m.types, b.values.data[st.value].type);
+    if (bits == 0 || bits > 64) { ret false; }
+    val by:    u64 = wrapped(st.step::u64, bits);
+    val apart: u64 = by & (0 - by);
+    if (apart == 0) { ret false; }
+
+    val opt_stay: opt[Stay] = stay_of(ct);
+    if (apart == 1 && sel opt_stay.some) { ret true; }
+    val equal: bool = ct.compare == table.EQ || ct.compare == table.NE;
+    # one that stays while the two are equal leaves on the trip after the one they are
+    if (equal && sel opt_stay.none) { ret true; }
+    val opt_bound: opt[i64] = constants.constant_of(x.c.m, b, ct.bound);
+    if (sel opt_bound.none) { ret false; }
+    val bound: u64 = opt_bound.some::u64;
+    if (equal) {
+        if (sel ct.start.none) { ret false; }
+        val opt_start: opt[i64] = constants.constant_of(x.c.m, b, ct.start.some);
+        if (sel opt_start.none) { ret false; }
+        ret ((opt_start.some::u64 ^ bound) & (apart - 1)) == 0;
+    }
+
+    var least: u64 = 0;
+    if (ct.compare == table.LT_S || ct.compare == table.LE_S) { least = 1::u64 << (bits - 1)::u64; }
+    ret leaves(ct, least + (apart - 1), bound, bits) || leaves(ct, least - apart, bound, bits);
+}
+
+# whether two edges enter one block with the same arguments
+fun alike(p: *Edge, q: *Edge) bool {
+    if (p.block != q.block) { ret false; }
+    var a: usize = 0;
+    for (a < p.arguments.len) {
+        if (p.arguments.data[a] != q.arguments.data[a]) { ret false; }
+        a = a + 1;
+    }
+    ret true;
+}
+
+# whether a loop defines a value, by its marks
+fun made(x: *region.Run, v: Value) bool {
+    val home: Block = membership.home(region.body_of(x), v);
+    ret home::usize < x.inside.len && x.inside.data[home];
+}
+
+# the edge an idle loop leaves by, any of them where it has several, as they are alike
+# ---
+# x:   the run over the function, given the loop's marks
+# lay: the target's layout
+# l:   the function's loops
+# ind: their inductions
+# d:   its dominance, its blocks ranked
+# n:   the loop
+# ret: the edge, none for a loop that is not idle, or why the body could not be read
+fun way_out(x: *region.Run, lay: *Layout, l: *Loops, ind: *Inductions, d: *Dominance, n: u32) res[opt[Source], refusal.Error] {
+    val none:        res[opt[Source], refusal.Error] = res[opt[Source], refusal.Error].ok{opt[Source].none{}};
+    val b:           *Body                           = region.body_of(x);
+    val head:        Block                           = loops.loop(l, n).header;
+    val opt_counted: opt[Counted]                    = induction.counted(ind, n);
+    if (sel opt_counted.none)            { ret none; }
+    if (head == 0)                       { ret none; }
+    if (!ends(x, ind, opt_counted.some)) { ret none; }
+
+    val blocks:     Slice[u32]           = loops.body(l, n);
+    val err_marked: err[allocator.Error] = region.mark(x, blocks);
+    if (sel err_marked.err) { ret refused[opt[Source]](err_marked.err); }
+    var out: opt[Source] = opt[Source].none{};
+    var k:   usize       = 0;
+    for (k < blocks.size) {
+        val at:   Block       = blocks.data[k];
+        val last: Instruction = b.blocks.data[at].last;
+        var p:    usize       = 0;
+        for (p < b.blocks.data[at].parameters.len) {
+            if (region.escapes(x, b.blocks.data[at].parameters.data[p])) { ret none; }
+            p = p + 1;
+        }
+
+        var i: Instruction = b.blocks.data[at].first;
+        for (i != last) {
+            val i_data:  *InstructionData         = ?b.instructions.data[i];
+            val res_may: res[bool, refusal.Error] = removable(x.c.m, lay, b, i_data);
+            if (sel res_may.err) { ret res[opt[Source], refusal.Error].err{res_may.err}; }
+            if (!res_may.ok)     { ret none; }
+            var r: usize = 0;
+            for (r < i_data.results.len) {
+                if (region.escapes(x, i_data.results.data[r])) { ret none; }
+                r = r + 1;
+            }
+            i = i_data.next;
+        }
+
+        val branch: *InstructionData = ?b.instructions.data[last];
+        if (branch.opcode != table.BR && branch.opcode != table.CBR && branch.opcode != table.SWITCH) { ret none; }
+        if (branch.metadata.flags.volatile || branch.metadata.flags.kept)                             { ret none; }
+        var e: usize = 0;
+        for (e < branch.edges.len) {
+            val to: *Edge = ?branch.edges.data[e];
+            if (x.inside.data[to.block]) {
+                # an edge back to a block of the same trip closes a cycle the count says nothing of
+                if (to.block != head && dominance.rank(d, to.block) <= dominance.rank(d, at)) { ret none; }
+            }
+            or (sel out.some) {
+                if (!alike(to, ?b.instructions.data[out.some.branch].edges.data[out.some.edge])) { ret none; }
+            }
+            or {
+                var a: usize = 0;
+                for (a < to.arguments.len) {
+                    if (made(x, to.arguments.data[a])) { ret none; }
+                    a = a + 1;
+                }
+                out = opt[Source].some{Source{branch: last, edge: e::u32}};
+            }
+            e = e + 1;
+        }
+        k = k + 1;
+    }
+    ret res[opt[Source], refusal.Error].ok{out};
+}
+
+# take an idle loop out: every edge into it enters a block that jumps along `way`, the edge the loop leaves by
+fun remove(x: *region.Run, blocks: Slice[Block], head: Block, way: Source) err[refusal.Error] {
+    val b: *Body = region.body_of(x);
+
+    # what the loop bound, read by nothing from here on
+    var told: vector.Vector[Told] = vector.init[Told](x.scratch);
+    var k:    usize               = 0;
+    for (k < blocks.size) {
+        val err_told: err[refusal.Error] = described.tell(b, blocks.data[k], ?told);
+        if (sel err_told.err) { ret err_told; }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < told.len) {
+        told.data[k].reads = Reads.unavailable{};
+        k                  = k + 1;
+    }
+
+    # the block and arguments of the way out, copied as the edits below move the edge
+    val to:   Block                = b.instructions.data[way.branch].edges.data[way.edge].block;
+    var args: vector.Vector[Value] = vector.init[Value](x.scratch);
+    k = 0;
+    for (k < b.instructions.data[way.branch].edges.data[way.edge].arguments.len) {
+        val err_pushed: err[refusal.Error] = pushed[Value](?args, b.instructions.data[way.branch].edges.data[way.edge].arguments.data[k]);
+        if (sel err_pushed.err) { ret err_pushed; }
+        k = k + 1;
+    }
+
+    var sources:     vector.Vector[Source] = vector.init[Source](x.scratch);
+    var outside:     vector.Vector[Block]  = vector.init[Block](x.scratch);
+    val err_entries: err[allocator.Error]  = region.entries(x, head, ?sources);
+    if (sel err_entries.err) { ret refusal.lost(err_entries.err); }
+    k = 0;
+    for (k < sources.len) {
+        val err_pushed: err[refusal.Error] = pushed[Block](?outside, membership.block_of(b, sources.data[k].branch));
+        if (sel err_pushed.err) { ret err_pushed; }
+        k = k + 1;
+    }
+    val res_ahead: res[Block, refusal.Error] = preheader.make(x.c.m, x.f, b, head, Slice[Source]{data: sources.data, size: sources.len}, Slice[Block]{data: outside.data, size: outside.len});
+    if (sel res_ahead.err) { ret err[refusal.Error].err{res_ahead.err}; }
+
+    val jump:          Instruction        = b.blocks.data[res_ahead.ok].last;
+    val err_forgotten: err[refusal.Error] = described.passed_by(x.c.m, x.f, jump, to, Slice[Told]{data: told.data, size: told.len});
+    if (sel err_forgotten.err) { ret err_forgotten; }
+    val err_moved: err[refusal.Error] = edit(body.retarget(x.c.m, x.f, jump, 0, to, Slice[Value]{data: args.data, size: args.len}));
+    if (sel err_moved.err) { ret err_moved; }
+    ret edit(body.erase_unreached(x.c.m, x.f, blocks));
+}
+
+# remove each idle loop that holds no other, answering how many
+fun round(x: *region.Run, ar: *arena.Arena, lay: *Layout) res[u64, refusal.Error] {
+    # a loop holds no block of another here and only its own go, so the analyses answer for each as of the first
+    val res_was: res[cache.Set, refusal.Error] = cache.pin(x.c.cache, x.f, analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_DOMINANCE);
+    if (sel res_was.err) { ret res[u64, refusal.Error].err{res_was.err}; }
+    fin { cache.unpin(x.c.cache, res_was.ok); }
+    val res_loops: res[*Loops, refusal.Error] = analysis.loops_of(x.c.cache, x.f);
+    if (sel res_loops.err)              { ret res[u64, refusal.Error].err{res_loops.err}; }
+    if (loops.count(res_loops.ok) == 0) { ret res[u64, refusal.Error].ok{0}; }
+    val res_inductions: res[*Inductions, refusal.Error] = analysis.inductions_of(x.c.cache, x.f);
+    if (sel res_inductions.err) { ret res[u64, refusal.Error].err{res_inductions.err}; }
+    val res_dominance: res[*Dominance, refusal.Error] = analysis.ordered_of(x.c.cache, x.f);
+    if (sel res_dominance.err) { ret res[u64, refusal.Error].err{res_dominance.err}; }
+
+    var gone: u64 = 0;
+    var n:    u32 = 0;
+    for (n < loops.count(res_loops.ok)) {
+        arena.reset(ar);
+        val res_way: res[opt[Source], refusal.Error] = way_out(x, lay, res_loops.ok, res_inductions.ok, res_dominance.ok, n);
+        if (sel res_way.err) { ret res[u64, refusal.Error].err{res_way.err}; }
+        if (sel res_way.ok.some) {
+            val err_removed: err[refusal.Error] = remove(x, loops.body(res_loops.ok, n), loops.loop(res_loops.ok, n).header, res_way.ok.some);
+            if (sel err_removed.err) { ret res[u64, refusal.Error].err{err_removed.err}; }
+            gone = gone + 1;
+        }
+        n = n + 1;
+    }
+    ret res[u64, refusal.Error].ok{gone};
+}
+
+# remove every idle loop of one function
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context             = u.context;
+    var ar:       arena.Arena;
+    val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
+    fin { arena.dnit(?ar); }
+    var scratch: allocator.Allocator;
+    arena.allocator(?scratch, ?ar);
+    var x: region.Run = region.init(c, u.f, ?scratch);
+    fin { region.dnit(?x); }
+    var lay: Layout = layout.of(c.t, ?c.m.types, basis.context_of(c.basis));
+
+    var changed: bool = false;
+    for {
+        val res_round: res[u64, refusal.Error] = round(?x, ?ar, ?lay);
+        if (sel res_round.err) { ret res[bool, refusal.Error].err{res_round.err}; }
+        if (res_round.ok == 0) { ret res[bool, refusal.Error].ok{changed}; }
+        did(c, u.f, res_round.ok);
+        changed = true;
+    }
+}

@@ -18,7 +18,7 @@ The parts sit under `mirl.opt.unroll`, one module per form and one per kind of k
 | `mirl.opt.unroll.once` | the once form (`run_once`) |
 | `mirl.opt.unroll.spread` | the plan of a loop run as copies at known trips (`Spread`), which the full and lane forms make, and its run (`run_spread`) |
 | `mirl.opt.lanes` | the lane pass, the lane form's plan (`lanes_of`) and the judging of a function's plans together |
-| `mirl.opt.unroll.counted` | what every form reads of a counted loop: the relation it stays under and its bound as it stands |
+| `mirl.opt.unroll.counted` | what every form reads of a counted loop: the relation it stays under, whether its test leaves at a number and its bound as it stands |
 | `mirl.opt.unroll.bits` | what a copy knows of an integer's low bits |
 | `mirl.opt.unroll.copies` | the edits every form makes on its copies |
 
