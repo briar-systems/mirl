@@ -37,6 +37,7 @@ Uses types from [`mirl.ir.module`](../../ir/module.md), [`mirl.pass.refusal`](..
 | [`Valued`](#valued) | `rec` | an operand value an intrinsic call passes that its instruction does not admit |
 | [`Imaged`](#imaged) | `rec` | an image an intrinsic call passes that its instruction does not take |
 | [`Signature`](#signature) | `rec` | an operand of a kind its instruction does not admit there |
+| [`Given`](#given) | `rec` | a result of a type its instruction does not give |
 | [`Executed`](#executed) | `rec` | an instruction an entry point of an execution model it does not execute in reaches, as masc's typing of its row states the models |
 | [`Encoding`](#encoding) | `rec` | what masc refused of the module |
 | [`Import`](#import) | `tag` | what an image imports, which no other object defines for it |
@@ -542,6 +543,22 @@ an operand of a kind its instruction does not admit there
 | `operand` | `Operand` | the call and the operand |
 | `admits` | `str` | what the operand admits, as gpu.md's operand kinds name it |
 
+### Given
+
+```mach
+pub rec Given {
+    at:    At;
+    gives: str;
+}
+```
+
+a result of a type its instruction does not give
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `at` | `At` | the call |
+| `gives` | `str` | what the instruction gives |
+
 ### Executed
 
 ```mach
@@ -649,6 +666,7 @@ pub tag Error: u8 {
     operand_value: Valued;
     not_constant:  Operand;
     signature:     Signature;
+    result:        Given;
     flow:          At;
     unstructured:  Function;
     recursion:     At;
@@ -696,6 +714,7 @@ why a module was not compiled
 | `operand_value` | `Valued` | an intrinsic call's operand value its instruction does not admit |
 | `not_constant` | `Operand` | an intrinsic call's operand that must be a constant and is not one |
 | `signature` | `Signature` | an intrinsic call's operand of a kind its instruction does not admit there |
+| `result` | `Given` | an intrinsic call's result of a type its instruction does not give |
 | `flow` | `At` | an intrinsic call whose result is used where its instruction's result cannot flow |
 | `unstructured` | `Function` | a function whose region tree the emitter cannot follow |
 | `recursion` | `At` | a call an entry point's call tree holds back to the function that makes it, which no static call graph of spir-v holds |
