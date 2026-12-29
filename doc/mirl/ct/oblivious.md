@@ -14,9 +14,9 @@ through every row that propagates secrecy and every edge. a `declassify`
 propagates none: its result is public for every purpose, so what it feeds is
 checked as the public value the author declared it, a division's trap test
 included. these are the secrecy facts, which `facts` gives of any function
-and `public` answers of a value, so a pass that may choose a faster form for
-public operands asks here. selection asks what the walk of the code can tell
-(`told`), which is less where an access states nothing.
+and `public` answers of a value. a step that may choose a faster form for
+public operands asks what the walk of the code can tell (`told`), which is
+less where an access states nothing.
 
 which instruction's timing depends on its operands is masc's to state, so
 the latency of an instruction is the machine form's question, never this
