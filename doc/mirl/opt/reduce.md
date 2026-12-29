@@ -28,7 +28,9 @@ volatile, or in a function that requires constant time marked secret or of a sec
 an unsigned quotient or remainder by a value the power analysis (`mirl.pass.analysis.power`) proves a power of two
 where the division reads it, as a dominating test of the divisor proves it, is the dividend shifted right by the
 divisor's trailing zeros, a count the range analysis holds below the width, or masked by the divisor less one. the
-divisor is not zero there, so no division that traps is taken away, and a secret divisor keeps its division.
+divisor is not zero there, so no division that traps is taken away. a secret divisor keeps its division, and so does
+a quotient by one the walk of a constant-time function's code takes as secret (`mirl.ct.oblivious.told`), as a count
+of trailing zeros may take a time that depends on it.
 
 it adds no branch, no memory access and no edge, so it keeps constant time.
 
