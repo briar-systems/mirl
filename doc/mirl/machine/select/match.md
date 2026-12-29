@@ -32,6 +32,7 @@ Uses types from [`mirl.ir.function`](../../ir/function.md), [`mirl.ir.id`](../..
 | [`ordered`](#ordered) | whether an opcode's row states an ordering immediate, which `ordering` joins |
 | [`constant`](#constant) | the constant a value is, none for any other value |
 | [`callee_address`](#callee_address) | whether the callee of a call, the first operand of the root, is the address of a symbol, the constant a direct call reaches by name |
+| [`through_cell`](#through_cell) | whether a call reaches the symbol its callee is the address of only through the cell the loader fills with its address as it loads the image, the global offset table's, and never by a branch to it |
 | [`zero_built`](#zero_built) | whether the constant a materialisation rule builds is zero in every bit, as a vector a target makes by an instruction of an immediate zero |
 | [`address`](#address) | the address a value is at link time: an address constant, or the result of a row that forms the address of the function its immediate names, none for any other value |
 | [`built`](#built) | the value a rule builds: the constant a materialisation rule builds, or the first result of the root of any other |
@@ -197,6 +198,19 @@ pub fun callee_address(mt: *Match) bool
 whether the callee of a call, the first operand of the root, is the address of a symbol, the constant a direct call
 reaches by name. any other callee, a value or a constant that is no address as the null pointer, is called through
 a register
+
+### through_cell
+
+```mach
+pub fun through_cell(mt: *Match) bool
+```
+
+whether a call reaches the symbol its callee is the address of only through the cell the loader fills with its address
+as it loads the image, the global offset table's, and never by a branch to it
+
+a branch to a symbol another image may define goes through the linker's procedure linkage table, which a loader may
+bind on the first call by a routine that keeps what the platform's own convention relies on and nothing more. that is
+as good as a direct call unless the call's convention relies on more (`convention.outside`)
 
 ### zero_built
 
