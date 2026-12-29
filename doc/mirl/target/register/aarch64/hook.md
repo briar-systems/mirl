@@ -116,7 +116,7 @@ Source: [`src/target/register/aarch64/hook.mach`](../../../../../src/target/regi
 | [`descriptor`](#descriptor) | a thread-local variable reached through its tls descriptor |
 | [`variable`](#variable) | a thread-local variable reached through the thunk of its variable descriptor |
 | [`thread_indexed`](#thread_indexed) | a thread-local variable reached through the module's block in the thread's table, at the index the loader writes in the cell the model names |
-| [`indirect`](#indirect) | a call whose callee is in a register: any callee no direct call takes |
+| [`indirect`](#indirect) | a call whose callee is in a register: any callee no direct call takes, a symbol's address loaded from its cell among them where the call's convention needs that (`match.through_cell`) |
 | [`direct`](#direct) | a call of a symbol, by its address, under any object format |
 | [`elf_direct`](#elf_direct) | a call of a symbol, under each object format's branch relocation |
 | [`macho_direct`](#macho_direct) | a call of a symbol under mach-o's branch relocation |
@@ -1340,7 +1340,8 @@ table, at the index the loader writes in the cell the model names
 pub fun indirect(mt: *Match) bool
 ```
 
-a call whose callee is in a register: any callee no direct call takes
+a call whose callee is in a register: any callee no direct call takes, a symbol's address loaded from its cell among
+them where the call's convention needs that (`match.through_cell`)
 
 ### direct
 

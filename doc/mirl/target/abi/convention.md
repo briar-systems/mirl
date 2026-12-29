@@ -95,6 +95,7 @@ Uses types from [`mirl.target.abi.piece`](piece.md), [`mirl.target.abi.view`](vi
 | [`position`](#position) | the position of the row a function type's convention picks among every row of a set, the default first and then the others in order, none when it picks none |
 | [`stated_rows`](#stated_rows) | whether a set states every row and no two rows of one abi and role |
 | [`kept_of`](#kept_of) | what a row keeps of a register it preserves, none for one it does not |
+| [`outside`](#outside) | whether a call of a function of row `c` may lose what it relies on when code that knows only row `platform` runs between the caller and the function, as the routine a loader binds a lazily bound call by does |
 | [`stated`](#stated) | whether a row states every field, consistently |
 | [`requirements_within`](#requirements_within) | whether every requirement a row and the rows it brings beside it state names only atoms below `atoms`, as `mirl.target.capability.stated.conditions_within` tests a target's declarations |
 | [`unresolved`](#unresolved) | the fact a row did not resolve on, for diagnostics |
@@ -1328,6 +1329,19 @@ pub fun kept_of(c: *Convention, reg: masc.core.register.Id) opt[Kept]
 ```
 
 what a row keeps of a register it preserves, none for one it does not
+
+### outside
+
+```mach
+pub fun outside(c: *Convention, platform: *Convention) bool
+```
+
+whether a call of a function of row `c` may lose what it relies on when code that knows only row `platform` runs
+between the caller and the function, as the routine a loader binds a lazily bound call by does
+
+such code keeps every register `platform` hands a callee, so that the function gets its arguments, and every one a
+callee of `platform` preserves. a register row `c` hands a callee beyond both, or one a caller of row `c` trusts its
+callee to keep more of, is lost. a register is the same one only by its own id, so a view of another counts as lost
 
 ### stated
 

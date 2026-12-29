@@ -17,7 +17,9 @@ Uses types from [`mirl.ir.id`](../../../ir/id.md).
 | :--- | :--- |
 | [`near`](#near) | whether x86-64 reaches a symbol from the instruction's own address, rip-relative: one the model reaches by its distance from the code, or absolutely, which the small code model keeps within 2 GiB of it |
 | [`plain_built`](#plain_built) | the address a rule builds, a constant's or a func.addr's, is reached rip-relative |
-| [`callee_00`](#callee_00) | the callee of a call is the address of a symbol other than a thread-local variable's |
+| [`callee_00`](#callee_00) | a call of a symbol through the branch relocation, under every model, which a format routes through the procedure linkage table where the symbol may be in another image, unless its convention needs the symbol's cell (`match.through_cell`) |
+| [`elf_cell`](#elf_cell) | a call of a symbol through its cell of the global offset table, under each object format's relocation for it |
+| [`macho_cell`](#macho_cell) | a call of a symbol through its cell of the global offset table on mach-o |
 | [`elf_table`](#elf_table) | the address a rule builds is loaded from the global offset table, under each object format's relocation for it |
 | [`macho_table`](#macho_table) | the address a rule builds is loaded from the global offset table on mach-o |
 | [`local_exec`](#local_exec) | a thread-local variable at a link-time offset from the thread pointer |
@@ -98,10 +100,28 @@ the address a rule builds, a constant's or a func.addr's, is reached rip-relativ
 pub fun callee_00(mt: *Match) bool
 ```
 
-the callee of a call is the address of a symbol other than a thread-local
-variable's. a call reaches it through the branch relocation under every
-model, which a format routes through the procedure linkage table where the
-symbol may be in another image
+a call of a symbol through the branch relocation, under every model, which a
+format routes through the procedure linkage table where the symbol may be in
+another image, unless its convention needs the symbol's cell
+(`match.through_cell`)
+
+### elf_cell
+
+```mach
+pub fun elf_cell(mt: *Match) bool
+```
+
+a call of a symbol through its cell of the global offset table, under each
+object format's relocation for it. a link that finds the symbol in its own
+image makes it a direct call again
+
+### macho_cell
+
+```mach
+pub fun macho_cell(mt: *Match) bool
+```
+
+a call of a symbol through its cell of the global offset table on mach-o
 
 ### elf_table
 

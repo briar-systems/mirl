@@ -90,7 +90,7 @@ Source: [`src/target/register/riscv/hook.mach`](../../../../../src/target/regist
 | [`initial_exec_32`](#initial_exec_32) | a thread-local variable at an offset the global offset table holds, on a 32 bit register |
 | [`general_dynamic`](#general_dynamic) | a thread-local variable reached through the runtime's lookup |
 | [`direct`](#direct) | a call of a symbol, by its address |
-| [`indirect`](#indirect) | a call whose callee is in a register: any callee no direct call takes |
+| [`indirect`](#indirect) | a call whose callee is in a register: any callee no direct call takes, a symbol's address loaded from its cell among them where the call's convention needs that (`match.through_cell`) |
 
 ---
 
@@ -949,5 +949,6 @@ a call of a symbol, by its address
 pub fun indirect(mt: *Match) bool
 ```
 
-a call whose callee is in a register: any callee no direct call takes
+a call whose callee is in a register: any callee no direct call takes, a symbol's address loaded from its cell among
+them where the call's convention needs that (`match.through_cell`)
 
