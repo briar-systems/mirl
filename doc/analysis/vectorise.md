@@ -270,6 +270,12 @@ the choice of a plan (`choose.choose`) at a value no accumulator holds, an opera
 of or a store too close to another access. the remark names that operation, load or store and its place
 (`mirl.target.remark.Stop`), as the loop's own line tells little of which statement is in the way.
 
+A loop around another is never taken itself, and has no remark while it holds one: the loop inside it has its own.
+Where a later pass runs the inner loop out, as the lane form (`mirl.opt.lanes`) and unrolling (`mirl.opt.unroll`) do
+one of few trips, the outer loop is left an innermost one, and its remark says that it held a loop when the vectoriser
+read it and names that loop's branch (`remark_nests`). The driver drops it where the inner loop is still there at the
+end of the run. A loop with a vector form inside it has none.
+
 The driver (`visit`) gives each loop one attempt (`attempt`): the loop taken in a vector form, or else a search
 extracted from it, and reports the outcome (`Outcome`) once: a take withdraws the loop's remark, and anything but
 `kept` ends the sweep so the analyses are read again. The extraction owns the analyses its edits invalidate: it
