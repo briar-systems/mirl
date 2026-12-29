@@ -9,6 +9,25 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.14] - 2026-12-29
+
+### Added
+
+- A loop that stays scalar around a constant inner loop, which later passes run out, has a remark. It had none (#1533).
+
+### Changed
+
+- mirl requires mink `^0.11.11` and masc `^0.10.10`.
+- A function that requires its loops vectorised is refused over such a loop, where it passed silently (#1533).
+- x86-64: a shuffle of secret lanes in a function that requires constant time takes vector instructions of guaranteed timing in any order, for integers and floats. Integers of some orders were moved lane by lane, and eight secret 32-bit integers on x86-64-v3 took 42.5 instructions on average and take 8.8 (#1534).
+- A shuffle that is one of its operands whole and in order is that operand, and takes no instruction (#1574).
+
+### Fixed
+
+- x86-64 Linux and macOS: the first call of an imported function of mach's convention could lose the arguments passed in `r10` and `r11`, where the dynamic linker binds it on that call, as its resolver does not keep them. Such a call goes through the function's cell, which is bound at load (#1570).
+- x86-64: a shuffle, a build or an insert of secret float lanes was refused in a function that requires constant time (#1534).
+- A division of a value from a load that states nothing of its secrecy was refused in a function that requires constant time, though it compiled for a stated secret. It is taken as a secret, and calls the constant-time helper (#1574).
+
 ## [0.35.13] - 2026-12-28
 
 ### Added
