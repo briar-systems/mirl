@@ -12,8 +12,9 @@ each cost no more there.
 
 this module decides and makes nothing. the vector legalisation makes what it answers (`mirl.legal.vector`), and
 algebraic simplification asks what that takes before it makes a shuffle of a build (`mirl.opt.algebraic`), so the two
-never differ. a run here is of lanes, and an operand its place in the shuffle, so neither the values nor the ir is
-read.
+never differ. a function requiring constant time plans no shuffle that every rule for takes a time its lanes decide
+(`takes_order`), and takes the run another way, at worst lane by lane. a run here is of lanes, and an operand its place
+in the shuffle, so neither the values nor the ir is read.
 
 Source: [`src/target/shuffled.mach`](../../../src/target/shuffled.mach)
 
@@ -32,7 +33,10 @@ Uses types from [`mirl.target.vector`](vector.md).
 | :--- | :--- |
 | [`layout`](#layout) | the runs a function's code lays a vector out in, one whole run for a vector it holds |
 | [`source`](#source-1) | where lane `i` of the result comes from |
-| [`direct`](#direct) | whether a unit shuffles vectors of `reads` lanes into one of `gives` |
+| [`direct`](#direct) | whether a unit shuffles vectors of `reads` lanes into one of `gives`, in some order |
+| [`takes_order`](#takes_order) | whether a function's code takes a shuffle by a rule that depends on no value it reads (`mirl.target.vector.takes_order`), true of every shuffle for one that requires no constant time |
+| [`link`](#link) | the lanes shuffle `to` of the chain of a run takes (`Taken.chain`), the first being shuffle 1, of the first two pieces the run reads or of the one |
+| [`picked`](#picked) | the lanes a run takes of the lanes `span` of the one operand it reads (`Taken.span`) |
 | [`taken`](#taken-1) | how a run of the result is taken |
 | [`half`](#half) | half `h` of a run, 0 the low one |
 | [`steps`](#steps) | the shuffles, extracts and inserts a run of the result takes (`taken`), one for each |
@@ -193,7 +197,8 @@ where lane `i` of the result comes from
 pub fun direct(a: *Asked, lowers: bool, lane: LaneType, reads: u32, gives: u32) res[bool, mirl.target.vector.Error]
 ```
 
-whether a unit shuffles vectors of `reads` lanes into one of `gives`
+whether a unit shuffles vectors of `reads` lanes into one of `gives`, in some order. whether a function that requires
+constant time takes the order at hand is asked of each shuffle (`takes_order`), one a pass forms too
 
 | Parameter | |
 | :--- | :--- |
@@ -203,6 +208,57 @@ whether a unit shuffles vectors of `reads` lanes into one of `gives`
 | `reads` | the lanes of each operand |
 | `gives` | the lanes of the result |
 | **returns** | whether one does, or why the units could not be read |
+
+### takes_order
+
+```mach
+pub fun takes_order(a: *Asked, lowers: bool, lane: LaneType, named: Form, s: *Shuffle) res[bool, mirl.target.vector.Error]
+```
+
+whether a function's code takes a shuffle by a rule that depends on no value it reads
+(`mirl.target.vector.takes_order`), true of every shuffle for one that requires no constant time
+
+| Parameter | |
+| :--- | :--- |
+| `a` | what the function's code asks of the units |
+| `lowers` | whether the half precision legalisation is still to run |
+| `lane` | the lane type |
+| `named` | the form the shuffle is computed as, `form.WHOLE` for the opcode itself |
+| `s` | the shuffle |
+| **returns** | whether it does, or why the units could not be read |
+
+### link
+
+```mach
+pub fun link(o: *Order, r: Run, q: *Reads, to: u32) res[Slice[u32], Error]
+```
+
+the lanes shuffle `to` of the chain of a run takes (`Taken.chain`), the first being shuffle 1, of the first two pieces
+the run reads or of the one. it puts each lane of its pieces where the run has it, and one past it reads what is put
+together so far, whose lanes stay, and then its piece
+
+| Parameter | |
+| :--- | :--- |
+| `o` | the shuffle |
+| `r` | the run |
+| `q` | the pieces it reads |
+| `to` | which shuffle |
+| **returns** | the lane of its two operands joined each lane of the run is, or why no storage held them |
+
+### picked
+
+```mach
+pub fun picked(o: *Order, r: Run, span: Run) res[Slice[u32], Error]
+```
+
+the lanes a run takes of the lanes `span` of the one operand it reads (`Taken.span`)
+
+| Parameter | |
+| :--- | :--- |
+| `o` | the shuffle |
+| `r` | the run |
+| `span` | the lanes of the operand put together first |
+| **returns** | the lane of `span` each lane of the run is, or why no storage held them |
 
 ### taken
 

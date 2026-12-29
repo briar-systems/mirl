@@ -41,17 +41,17 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | [`operand_64`](#operand_64) | the root reads a vector of 64 bytes |
 | [`half_taken`](#half_taken) | the half of a vector a shuffle of it with itself takes in order into a vector of half its lanes, 0 for the low half and 1 for the high, none for any other shuffle |
 | [`low_half_at_1`](#low_half_at_1) | the second node takes the low half of a vector an xmm register holds in order (`low_half`) |
-| [`half_32`](#half_32) | the root is a shuffle of a vector of 32 bytes with itself taking its low or its high half in order, which vextracti128 and vextractf128 take out |
+| [`half_32`](#half_32) | a shuffle of a vector of 32 bytes with itself taking its low or its high half in order, which vextracti128 and vextractf128 take out |
 | [`taken_half`](#taken_half) | the immediate of vextracti128 and vextractf128 naming the half a shuffle takes (`half_32`) |
-| [`half_64`](#half_64) | the root is a shuffle of a vector of 64 bytes with itself taking its low or its high half in order, which vextracti64x4 and vextractf64x4 take out |
+| [`half_64`](#half_64) | a shuffle of a vector of 64 bytes with itself taking its low or its high half in order, which vextracti64x4 and vextractf64x4 take out |
 | [`taken_half_64`](#taken_half_64) | the immediate of vextracti64x4 and vextractf64x4 naming the half a shuffle takes (`half_64`) |
-| [`low_half`](#low_half) | the root is a shuffle of a vector with itself taking its low half in order, which stands in the register's low bytes as it is, whatever register holds the vector |
-| [`high_half`](#high_half) | the root is a shuffle of a vector an xmm register holds with itself taking its high half in order, which psrldq moves to the register's low bytes |
-| [`join_4`](#join_4) | the root puts two vectors of 2 bytes together in order, which punpcklwd does |
-| [`join_8`](#join_8) | the root puts two vectors of 4 bytes together in order, which punpckldq does |
-| [`join_16`](#join_16) | the root puts two vectors of 8 bytes together in order, which punpcklqdq does |
-| [`join_32`](#join_32) | the root puts two xmm registers together in order, which vinserti128 and vinsertf128 do |
-| [`join_64`](#join_64) | the root puts two ymm registers together in order, which vinserti64x4 and vinsertf64x4 do |
+| [`low_half`](#low_half) | a shuffle of a vector with itself taking its low half in order, which stands in the register's low bytes as it is, whatever register holds the vector |
+| [`high_half`](#high_half) | a shuffle of a vector an xmm register holds with itself taking its high half in order, which psrldq moves to the register's low bytes |
+| [`join_4`](#join_4) | a shuffle that puts two vectors of 2 bytes together in order, which punpcklwd does |
+| [`join_8`](#join_8) | a shuffle that puts two vectors of 4 bytes together in order, which punpckldq does |
+| [`join_16`](#join_16) | a shuffle that puts two vectors of 8 bytes together in order, which punpcklqdq does |
+| [`join_32`](#join_32) | a shuffle that puts two xmm registers together in order, which vinserti128 and vinsertf128 do |
+| [`join_64`](#join_64) | a shuffle that puts two ymm registers together in order, which vinserti64x4 and vinsertf64x4 do |
 | [`half_bytes`](#half_bytes) | the immediate of psrldq that moves the high half of operand 0 of the root to the bottom (`high_half`) |
 | [`uniform_count`](#uniform_count) | the root is a shift whose count is one value in every lane, which sse2's shifts by a register take from the count's low quadword |
 | [`truth`](#truth) | the truth table the root, a `logic`, names: vpternlog's immediate, whose bit `4a + 2b + c` is the function at destination bit a, second source bit b and third source bit c, the root's first, second and third operand |
@@ -70,25 +70,27 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | [`within`](#within) | that lane, the immediate of pextr and pinsr, and the doubleword pshufd moves to the bottom |
 | [`within_quad`](#within_quad) | the pshufd immediate that moves that quadword lane to the bottom |
 | [`within_insertps`](#within_insertps) | the insertps immediate that writes that binary32 lane from the bottom of its source |
+| [`within_words`](#within_words) | the pblendw immediate that takes that doubleword lane |
 | [`wide_low`](#wide_low) | the root's lane is the low quadword of its half of a vector of 32 bytes |
 | [`wide_high`](#wide_high) | the root's lane is the high quadword of its half of a vector of 32 bytes |
 | [`quarter`](#quarter) | the quarter of a vector of 64 bytes the root's lane lies in, the immediate of vextracti32x4 and vinserti32x4 |
 | [`within_quarter`](#within_quarter) | that lane, the immediate of pextr and pinsr, and the doubleword pshufd moves to the bottom |
 | [`within_quarter_quad`](#within_quarter_quad) | the pshufd immediate that moves that quadword lane to the bottom |
 | [`within_quarter_insertps`](#within_quarter_insertps) | the insertps immediate that writes that binary32 lane from the bottom of its source |
+| [`within_quarter_words`](#within_quarter_words) | the pblendw immediate that takes that doubleword lane |
 | [`quarter_low`](#quarter_low) | the root's lane is the low quadword of its quarter of a vector of 64 bytes |
 | [`quarter_high`](#quarter_high) | the root's lane is the high quadword of its quarter of a vector of 64 bytes |
 | [`insertps`](#insertps) | the insertps immediate that writes a binary32 lane from the bottom of its source |
-| [`single_a`](#single_a) | every lane of the shuffle's result comes from the first operand |
-| [`single_b`](#single_b) | every lane of the shuffle's result comes from the second operand |
-| [`wide`](#wide) | a shuffle avx2 permutes across its halves (`wide_shuffle`) |
+| [`single_a`](#single_a) | a shuffle whose every lane comes from its first operand |
+| [`single_b`](#single_b) | a shuffle whose every lane comes from its second operand |
+| [`wide`](#wide) | a shuffle avx2 permutes across its halves: of operands and a result of at most 32 bytes, one of them 32 bytes |
 | [`wide_single_a`](#wide_single_a) | a shuffle avx2 permutes whose every lane comes from the first operand |
 | [`wide_single_b`](#wide_single_b) | a shuffle avx2 permutes whose every lane comes from the second operand |
 | [`wide_quads_a`](#wide_quads_a) | the vpermq immediate over the first operand |
 | [`wide_quads_b`](#wide_quads_b) | the vpermq immediate over the second operand |
 | [`wide_indices`](#wide_indices) | the vpermd indices, the doubleword of its operand each lane of the result is |
 | [`wide_blend_a`](#wide_blend_a) | the vpblendd immediate taking from its second source each doubleword of a lane of the result from the first operand |
-| [`full`](#full) | a shuffle avx-512 permutes from two tables (`full_shuffle`) |
+| [`full`](#full) | a shuffle avx-512 permutes from two tables: of operands and a result of at most 64 bytes, one of them more than 32 |
 | [`full_indices`](#full_indices) | the vpermt2d or vpermt2q indices, the second operand's lanes past those a register of the first holds |
 | [`slide_16`](#slide_16) | a slide of vectors of 16 bytes, which palignr of the second operand over the first takes |
 | [`slide_16_shifted`](#slide_16_shifted) | a slide of vectors of 16 bytes where palignr is not, the first operand shifted down by psrldq and or'd with the second shifted up by pslldq |
@@ -114,6 +116,16 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | [`slide_within`](#slide_within) | the bytes a slide moves past the start of its 16-byte quarter, vpalignr's immediate within each quarter |
 | [`dwords_a`](#dwords_a) | the pshufd immediate that moves the lanes taken from the first operand into place |
 | [`dwords_b`](#dwords_b) | the pshufd immediate that moves the lanes taken from the second operand into place |
+| [`two_dwords`](#two_dwords) | a shuffle of doublewords of two vectors of at most 16 bytes, whatever the order: pshufd puts each operand's lanes in place and they are blended, or masked and joined |
+| [`half_each_ab_16`](#half_each_ab_16) | a shuffle of 16 bytes whose low half is of the first operand and whose high half is of the second: pshufd puts each half at the bottom of a register and punpcklqdq joins the two |
+| [`half_each_ba_16`](#half_each_ba_16) | the same, the low half of the second operand |
+| [`half_each_ab_8`](#half_each_ab_8) | a shuffle of 8 bytes whose low half is of the first operand and whose high half is of the second, which punpckldq joins |
+| [`half_each_ba_8`](#half_each_ba_8) | the same, the low half of the second operand |
+| [`dwords_low`](#dwords_low) | the pshufd immediate that puts the lanes the low half of the result reads at the bottom of a register |
+| [`dwords_high`](#dwords_high) | the pshufd immediate that puts the lanes the high half of the result reads at the bottom of a register |
+| [`words_b`](#words_b) | the pblendw immediate that takes the doublewords of the second operand |
+| [`ones_a`](#ones_a) | the bytes psrldq shifts a register of ones down by to leave one doubleword of ones for each the first operand gives |
+| [`mask_a`](#mask_a) | the pshufd immediate that moves those ones to the doublewords the first operand gives and a zero, which the top one is unless it gives all four, to the rest |
 | [`pairs_ab`](#pairs_ab) | a shuffle of doublewords where the low pair is of the first operand and the high one of the second |
 | [`pairs_ba`](#pairs_ba) | a shuffle of doublewords where the low pair is of the second operand and the high one of the first |
 | [`pairs_gg`](#pairs_gg) | a shuffle of doublewords where both operands give a lane of each pair |
@@ -431,6 +443,17 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | `E_VSHUFFLE_PSHUFB_B` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_VSHUFFLE_PSHUFB` | `[5]Emit` | `[5]Emit{...}` |  |
 | `E_VSHUFFLE_VPSHUFB` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_VSHUFFLE_BLENDED` | `[3]Emit` | `[3]Emit{...}` | the same shuffles in steps that take one time whatever the lanes hold |
+| `E_VSHUFFLE_MASKED` | `[8]Emit` | `[8]Emit{...}` |  |
+| `E_VSHUFFLE_HALF_EACH_AB_16` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_VSHUFFLE_HALF_EACH_BA_16` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_VSHUFFLE_HALF_EACH_AB_8` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_VSHUFFLE_HALF_EACH_BA_8` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_VBUILD_FS_8_TIMED` | `[2]Emit` | `[2]Emit{...}` | float lanes joined by the integer unpacks, which take one time whatever the lanes hold |
+| `E_VBUILD_FS_16_TIMED` | `[5]Emit` | `[5]Emit{...}` |  |
+| `E_VBUILD_FD_16_TIMED` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_VINSERT_FD_0_TIMED` | `[3]Emit` | `[3]Emit{...}` | a binary64 lane put in by integer moves, which take one time whatever it holds |
+| `E_VINSERT_FD_1_TIMED` | `[2]Emit` | `[2]Emit{...}` |  |
 | `N_CBR_NE_REDUCE_OR` | `[3]Node` | `[3]Node{...}` | a branch on whether any bit of a vector is set, and the tests of its lanes |
 | `N_CBR_EQ_REDUCE_OR` | `[3]Node` | `[3]Node{...}` |  |
 | `T_O20_LW8` | `[1]Test` | `[1]Test{...}` |  |
@@ -550,7 +573,7 @@ the root reads a vector of 64 bytes
 ### half_taken
 
 ```mach
-pub fun half_taken(mt: *Match) opt[u32]
+pub fun half_taken(s: *Shuffle) opt[u32]
 ```
 
 the half of a vector a shuffle of it with itself takes in order into a vector of half its lanes, 0 for the low half and
@@ -558,8 +581,8 @@ the half of a vector a shuffle of it with itself takes in order into a vector of
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | the half the root takes, 0 or 1 |
+| `s` | the shuffle |
+| **returns** | the half it takes, 0 or 1 |
 
 ### low_half_at_1
 
@@ -572,11 +595,11 @@ the second node takes the low half of a vector an xmm register holds in order (`
 ### half_32
 
 ```mach
-pub fun half_32(mt: *Match) bool
+pub fun half_32(s: *Shuffle) bool
 ```
 
-the root is a shuffle of a vector of 32 bytes with itself taking its low or its high half in order, which vextracti128
-and vextractf128 take out
+a shuffle of a vector of 32 bytes with itself taking its low or its high half in order, which vextracti128 and
+vextractf128 take out
 
 ### taken_half
 
@@ -589,11 +612,11 @@ the immediate of vextracti128 and vextractf128 naming the half a shuffle takes (
 ### half_64
 
 ```mach
-pub fun half_64(mt: *Match) bool
+pub fun half_64(s: *Shuffle) bool
 ```
 
-the root is a shuffle of a vector of 64 bytes with itself taking its low or its high half in order, which
-vextracti64x4 and vextractf64x4 take out
+a shuffle of a vector of 64 bytes with itself taking its low or its high half in order, which vextracti64x4 and
+vextractf64x4 take out
 
 ### taken_half_64
 
@@ -606,60 +629,60 @@ the immediate of vextracti64x4 and vextractf64x4 naming the half a shuffle takes
 ### low_half
 
 ```mach
-pub fun low_half(mt: *Match) bool
+pub fun low_half(s: *Shuffle) bool
 ```
 
-the root is a shuffle of a vector with itself taking its low half in order, which stands in the register's low bytes
-as it is, whatever register holds the vector
+a shuffle of a vector with itself taking its low half in order, which stands in the register's low bytes as it is,
+whatever register holds the vector
 
 ### high_half
 
 ```mach
-pub fun high_half(mt: *Match) bool
+pub fun high_half(s: *Shuffle) bool
 ```
 
-the root is a shuffle of a vector an xmm register holds with itself taking its high half in order, which psrldq moves
-to the register's low bytes
+a shuffle of a vector an xmm register holds with itself taking its high half in order, which psrldq moves to the
+register's low bytes
 
 ### join_4
 
 ```mach
-pub fun join_4(mt: *Match) bool
+pub fun join_4(s: *Shuffle) bool
 ```
 
-the root puts two vectors of 2 bytes together in order, which punpcklwd does
+a shuffle that puts two vectors of 2 bytes together in order, which punpcklwd does
 
 ### join_8
 
 ```mach
-pub fun join_8(mt: *Match) bool
+pub fun join_8(s: *Shuffle) bool
 ```
 
-the root puts two vectors of 4 bytes together in order, which punpckldq does
+a shuffle that puts two vectors of 4 bytes together in order, which punpckldq does
 
 ### join_16
 
 ```mach
-pub fun join_16(mt: *Match) bool
+pub fun join_16(s: *Shuffle) bool
 ```
 
-the root puts two vectors of 8 bytes together in order, which punpcklqdq does
+a shuffle that puts two vectors of 8 bytes together in order, which punpcklqdq does
 
 ### join_32
 
 ```mach
-pub fun join_32(mt: *Match) bool
+pub fun join_32(s: *Shuffle) bool
 ```
 
-the root puts two xmm registers together in order, which vinserti128 and vinsertf128 do
+a shuffle that puts two xmm registers together in order, which vinserti128 and vinsertf128 do
 
 ### join_64
 
 ```mach
-pub fun join_64(mt: *Match) bool
+pub fun join_64(s: *Shuffle) bool
 ```
 
-the root puts two ymm registers together in order, which vinserti64x4 and vinsertf64x4 do
+a shuffle that puts two ymm registers together in order, which vinserti64x4 and vinsertf64x4 do
 
 ### half_bytes
 
@@ -830,6 +853,14 @@ pub fun within_insertps(mt: *Match) opt[i64]
 
 the insertps immediate that writes that binary32 lane from the bottom of its source
 
+### within_words
+
+```mach
+pub fun within_words(mt: *Match) opt[i64]
+```
+
+the pblendw immediate that takes that doubleword lane
+
 ### wide_low
 
 ```mach
@@ -878,6 +909,14 @@ pub fun within_quarter_insertps(mt: *Match) opt[i64]
 
 the insertps immediate that writes that binary32 lane from the bottom of its source
 
+### within_quarter_words
+
+```mach
+pub fun within_quarter_words(mt: *Match) opt[i64]
+```
+
+the pblendw immediate that takes that doubleword lane
+
 ### quarter_low
 
 ```mach
@@ -905,41 +944,31 @@ the insertps immediate that writes a binary32 lane from the bottom of its source
 ### single_a
 
 ```mach
-pub fun single_a(mt: *Match) bool
+pub fun single_a(s: *Shuffle) bool
 ```
 
-every lane of the shuffle's result comes from the first operand
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | whether it does, false when the root states no shuffle |
+a shuffle whose every lane comes from its first operand
 
 ### single_b
 
 ```mach
-pub fun single_b(mt: *Match) bool
+pub fun single_b(s: *Shuffle) bool
 ```
 
-every lane of the shuffle's result comes from the second operand
-
-| Parameter | |
-| :--- | :--- |
-| `mt` | the match the guard or source reads |
-| **returns** | whether it does, false when the root states no shuffle |
+a shuffle whose every lane comes from its second operand
 
 ### wide
 
 ```mach
-pub fun wide(mt: *Match) bool
+pub fun wide(s: *Shuffle) bool
 ```
 
-a shuffle avx2 permutes across its halves (`wide_shuffle`)
+a shuffle avx2 permutes across its halves: of operands and a result of at most 32 bytes, one of them 32 bytes
 
 ### wide_single_a
 
 ```mach
-pub fun wide_single_a(mt: *Match) bool
+pub fun wide_single_a(s: *Shuffle) bool
 ```
 
 a shuffle avx2 permutes whose every lane comes from the first operand
@@ -947,7 +976,7 @@ a shuffle avx2 permutes whose every lane comes from the first operand
 ### wide_single_b
 
 ```mach
-pub fun wide_single_b(mt: *Match) bool
+pub fun wide_single_b(s: *Shuffle) bool
 ```
 
 a shuffle avx2 permutes whose every lane comes from the second operand
@@ -988,10 +1017,10 @@ the vpblendd immediate taking from its second source each doubleword of a lane o
 ### full
 
 ```mach
-pub fun full(mt: *Match) bool
+pub fun full(s: *Shuffle) bool
 ```
 
-a shuffle avx-512 permutes from two tables (`full_shuffle`)
+a shuffle avx-512 permutes from two tables: of operands and a result of at most 64 bytes, one of them more than 32
 
 ### full_indices
 
@@ -1004,7 +1033,7 @@ the vpermt2d or vpermt2q indices, the second operand's lanes past those a regist
 ### slide_16
 
 ```mach
-pub fun slide_16(mt: *Match) bool
+pub fun slide_16(s: *Shuffle) bool
 ```
 
 a slide of vectors of 16 bytes, which palignr of the second operand over the first takes
@@ -1012,7 +1041,7 @@ a slide of vectors of 16 bytes, which palignr of the second operand over the fir
 ### slide_16_shifted
 
 ```mach
-pub fun slide_16_shifted(mt: *Match) bool
+pub fun slide_16_shifted(s: *Shuffle) bool
 ```
 
 a slide of vectors of 16 bytes where palignr is not, the first operand shifted down by psrldq and or'd with the second
@@ -1021,7 +1050,7 @@ shifted up by pslldq
 ### slide_8
 
 ```mach
-pub fun slide_8(mt: *Match) bool
+pub fun slide_8(s: *Shuffle) bool
 ```
 
 a slide of vectors of 8 bytes, which the two joined by punpcklqdq and shifted down by psrldq takes
@@ -1029,7 +1058,7 @@ a slide of vectors of 8 bytes, which the two joined by punpcklqdq and shifted do
 ### slide_4
 
 ```mach
-pub fun slide_4(mt: *Match) bool
+pub fun slide_4(s: *Shuffle) bool
 ```
 
 a slide of vectors of 4 bytes, which the two joined by punpckldq and shifted down by psrldq takes
@@ -1037,7 +1066,7 @@ a slide of vectors of 4 bytes, which the two joined by punpckldq and shifted dow
 ### slide_quads
 
 ```mach
-pub fun slide_quads(mt: *Match) bool
+pub fun slide_quads(s: *Shuffle) bool
 ```
 
 a slide of two quadword lanes by one, which shufpd takes
@@ -1045,7 +1074,7 @@ a slide of two quadword lanes by one, which shufpd takes
 ### slide_dwords_2
 
 ```mach
-pub fun slide_dwords_2(mt: *Match) bool
+pub fun slide_dwords_2(s: *Shuffle) bool
 ```
 
 a slide of four doubleword lanes by two, which one shufps takes
@@ -1053,7 +1082,7 @@ a slide of four doubleword lanes by two, which one shufps takes
 ### slide_dwords_1
 
 ```mach
-pub fun slide_dwords_1(mt: *Match) bool
+pub fun slide_dwords_1(s: *Shuffle) bool
 ```
 
 a slide of four doubleword lanes by one, the first operand's top lane and the second's bottom one paired by a
@@ -1062,7 +1091,7 @@ shufps and the result taken from the first and that pair by another
 ### slide_dwords_3
 
 ```mach
-pub fun slide_dwords_3(mt: *Match) bool
+pub fun slide_dwords_3(s: *Shuffle) bool
 ```
 
 a slide of four doubleword lanes by three, the first operand's top lane and the second's bottom one paired by a
@@ -1079,7 +1108,7 @@ the bytes a slide moves its first operand down by, the immediate of palignr and 
 ### slide_32_low
 
 ```mach
-pub fun slide_32_low(mt: *Match) bool
+pub fun slide_32_low(s: *Shuffle) bool
 ```
 
 a slide of vectors of 32 bytes by fewer than 16 bytes: vperm2i128 joins the first operand's high half and the
@@ -1088,7 +1117,7 @@ second's low half, and vpalignr of that over the first operand slides each half
 ### slide_32_half
 
 ```mach
-pub fun slide_32_half(mt: *Match) bool
+pub fun slide_32_half(s: *Shuffle) bool
 ```
 
 a slide of vectors of 32 bytes by 16 bytes, the first operand's high half and the second's low half that vperm2i128
@@ -1097,7 +1126,7 @@ joins
 ### slide_32_high
 
 ```mach
-pub fun slide_32_high(mt: *Match) bool
+pub fun slide_32_high(s: *Shuffle) bool
 ```
 
 a slide of vectors of 32 bytes by more than 16 bytes: vperm2i128 joins the first operand's high half and the
@@ -1106,7 +1135,7 @@ second's low half, and vpalignr of the second operand over that slides each half
 ### slide_32_dwords
 
 ```mach
-pub fun slide_32_dwords(mt: *Match) bool
+pub fun slide_32_dwords(s: *Shuffle) bool
 ```
 
 a slide of vectors of 32 bytes by whole doublewords, which avx-512vl's valignd takes
@@ -1114,7 +1143,7 @@ a slide of vectors of 32 bytes by whole doublewords, which avx-512vl's valignd t
 ### slide_64_dwords
 
 ```mach
-pub fun slide_64_dwords(mt: *Match) bool
+pub fun slide_64_dwords(s: *Shuffle) bool
 ```
 
 a slide of vectors of 64 bytes by whole doublewords, which valignd takes
@@ -1122,7 +1151,7 @@ a slide of vectors of 64 bytes by whole doublewords, which valignd takes
 ### slide_64_first
 
 ```mach
-pub fun slide_64_first(mt: *Match) bool
+pub fun slide_64_first(s: *Shuffle) bool
 ```
 
 a slide of vectors of 64 bytes by fewer than 16 bytes, not whole doublewords: valignq moves the second quarter of
@@ -1132,7 +1161,7 @@ count
 ### slide_64_near
 
 ```mach
-pub fun slide_64_near(mt: *Match) bool
+pub fun slide_64_near(s: *Shuffle) bool
 ```
 
 a slide of vectors of 64 bytes by bytes past a doubleword that starts in the second or third 16-byte quarter of the
@@ -1142,7 +1171,7 @@ each quarter by the rest
 ### slide_64_top
 
 ```mach
-pub fun slide_64_top(mt: *Match) bool
+pub fun slide_64_top(s: *Shuffle) bool
 ```
 
 a slide of vectors of 64 bytes by bytes past a doubleword that starts in the first operand's top quarter, whose
@@ -1214,10 +1243,120 @@ the pshufd immediate that moves the lanes taken from the second operand into pla
 | `mt` | the match the guard or source reads |
 | **returns** | the immediate, none for a lane of other than 32 or 64 bits or no shuffle |
 
+### two_dwords
+
+```mach
+pub fun two_dwords(s: *Shuffle) bool
+```
+
+a shuffle of doublewords of two vectors of at most 16 bytes, whatever the order: pshufd puts each operand's lanes in
+place and they are blended, or masked and joined. shufps takes it in fewer steps, on a secret in time that may
+depend on it
+
+### half_each_ab_16
+
+```mach
+pub fun half_each_ab_16(s: *Shuffle) bool
+```
+
+a shuffle of 16 bytes whose low half is of the first operand and whose high half is of the second: pshufd puts each
+half at the bottom of a register and punpcklqdq joins the two
+
+### half_each_ba_16
+
+```mach
+pub fun half_each_ba_16(s: *Shuffle) bool
+```
+
+the same, the low half of the second operand
+
+### half_each_ab_8
+
+```mach
+pub fun half_each_ab_8(s: *Shuffle) bool
+```
+
+a shuffle of 8 bytes whose low half is of the first operand and whose high half is of the second, which punpckldq
+joins
+
+### half_each_ba_8
+
+```mach
+pub fun half_each_ba_8(s: *Shuffle) bool
+```
+
+the same, the low half of the second operand
+
+### dwords_low
+
+```mach
+pub fun dwords_low(mt: *Match) opt[i64]
+```
+
+the pshufd immediate that puts the lanes the low half of the result reads at the bottom of a register
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the source reads |
+| **returns** | the immediate, none for no shuffle |
+
+### dwords_high
+
+```mach
+pub fun dwords_high(mt: *Match) opt[i64]
+```
+
+the pshufd immediate that puts the lanes the high half of the result reads at the bottom of a register
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the source reads |
+| **returns** | the immediate, none for no shuffle |
+
+### words_b
+
+```mach
+pub fun words_b(mt: *Match) opt[i64]
+```
+
+the pblendw immediate that takes the doublewords of the second operand
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the source reads |
+| **returns** | the immediate, two bits a doubleword, none for no shuffle |
+
+### ones_a
+
+```mach
+pub fun ones_a(mt: *Match) opt[i64]
+```
+
+the bytes psrldq shifts a register of ones down by to leave one doubleword of ones for each the first operand gives
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the source reads |
+| **returns** | the immediate, none for no shuffle |
+
+### mask_a
+
+```mach
+pub fun mask_a(mt: *Match) opt[i64]
+```
+
+the pshufd immediate that moves those ones to the doublewords the first operand gives and a zero, which the top one is
+unless it gives all four, to the rest
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the source reads |
+| **returns** | the immediate, none for no shuffle |
+
 ### pairs_ab
 
 ```mach
-pub fun pairs_ab(mt: *Match) bool
+pub fun pairs_ab(s: *Shuffle) bool
 ```
 
 a shuffle of doublewords where the low pair is of the first operand and the high one of the second
@@ -1225,7 +1364,7 @@ a shuffle of doublewords where the low pair is of the first operand and the high
 ### pairs_ba
 
 ```mach
-pub fun pairs_ba(mt: *Match) bool
+pub fun pairs_ba(s: *Shuffle) bool
 ```
 
 a shuffle of doublewords where the low pair is of the second operand and the high one of the first
@@ -1233,7 +1372,7 @@ a shuffle of doublewords where the low pair is of the second operand and the hig
 ### pairs_gg
 
 ```mach
-pub fun pairs_gg(mt: *Match) bool
+pub fun pairs_gg(s: *Shuffle) bool
 ```
 
 a shuffle of doublewords where both operands give a lane of each pair
@@ -1241,7 +1380,7 @@ a shuffle of doublewords where both operands give a lane of each pair
 ### pairs_ga
 
 ```mach
-pub fun pairs_ga(mt: *Match) bool
+pub fun pairs_ga(s: *Shuffle) bool
 ```
 
 a shuffle of doublewords where both operands give the low pair and the first the high one
@@ -1249,7 +1388,7 @@ a shuffle of doublewords where both operands give the low pair and the first the
 ### pairs_gb
 
 ```mach
-pub fun pairs_gb(mt: *Match) bool
+pub fun pairs_gb(s: *Shuffle) bool
 ```
 
 a shuffle of doublewords where both operands give the low pair and the second the high one
@@ -1257,7 +1396,7 @@ a shuffle of doublewords where both operands give the low pair and the second th
 ### pairs_ag
 
 ```mach
-pub fun pairs_ag(mt: *Match) bool
+pub fun pairs_ag(s: *Shuffle) bool
 ```
 
 a shuffle of doublewords where the first operand gives the low pair and both the high one
@@ -1265,7 +1404,7 @@ a shuffle of doublewords where the first operand gives the low pair and both the
 ### pairs_bg
 
 ```mach
-pub fun pairs_bg(mt: *Match) bool
+pub fun pairs_bg(s: *Shuffle) bool
 ```
 
 a shuffle of doublewords where the second operand gives the low pair and both the high one
@@ -1273,7 +1412,7 @@ a shuffle of doublewords where the second operand gives the low pair and both th
 ### quads_ab
 
 ```mach
-pub fun quads_ab(mt: *Match) bool
+pub fun quads_ab(s: *Shuffle) bool
 ```
 
 a shuffle of the first operand's quadword and then the second's
@@ -1281,7 +1420,7 @@ a shuffle of the first operand's quadword and then the second's
 ### quads_ba
 
 ```mach
-pub fun quads_ba(mt: *Match) bool
+pub fun quads_ba(s: *Shuffle) bool
 ```
 
 a shuffle of the second operand's quadword and then the first's

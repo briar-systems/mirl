@@ -51,7 +51,10 @@ under the modes the system states and again under those its set can lift,
 a hard function's under the modes the build guarantees. a function takes
 the row lane by lane where it is not relatively timed under a set of its
 reading, and every other function packs it
-(`mirl.target.vector.packed`). a unit's holding of vectors of an integer
+(`mirl.target.vector.packed`). a shuffle's rules each take some orders of its
+lanes, so its row is lane by lane only where no quiet rule takes any, and the
+quiet ones' orders are kept beside the verdict (`basis.Ordered`) for what
+makes a shuffle to ask. a unit's holding of vectors of an integer
 lane type is judged the same way, the unit's loads and stores of one and
 the moves within a vector class against a scalar load and store of the
 lane, and a function of a reading under which it is not timed holds no
@@ -191,6 +194,6 @@ code is read under, are kept on the basis
 | :--- | :--- |
 | `a` | the allocator the timing contexts and the verdict take |
 | `isas` | the records of the sets the family carries |
-| `b` | the basis, whose `lanewise` it fills |
+| `b` | the basis, whose `lanewise` and `ordered` it fills |
 | **returns** | nothing, or the first row no rule serves, or why a row or unit could not be read |
 

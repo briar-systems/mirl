@@ -30,7 +30,7 @@ Uses types from [`mirl.ir.id`](../../../ir/id.md), [`mirl.machine.select.candida
 | [`unmatched_of`](#unmatched_of) | the refusal of an instruction no rule takes, with the types it is over |
 | [`shape`](#shape) | what defines operand `k` of an instruction, as the rules' lists split them: a constant or an instruction of its block, any other reads as no rule's shape |
 | [`touches_secret`](#touches_secret) | whether a match reads or makes a secret |
-| [`leaks`](#leaks) | whether a rule that holds of a match would put a secret in a row whose timing depends on it, which the timing check would refuse (`mirl.machine.timing`) |
+| [`leaks`](#leaks) | whether a rule that holds of a match would put a secret, or a value the walk of the code cannot tell is none, in a row whose timing depends on it, which the timing check or that walk would refuse (`mirl.machine.timing`, `mirl.ct`) |
 | [`key_atom`](#key_atom) | the atom of the key of a split an instruction reads, NONE where the split has none, the instruction lacks it, or a paired key's two operands differ |
 | [`leaf_count`](#leaf_count) | count, or with `add` false uncount, the reads of `leaf_reads` |
 | [`unmatched_match`](#unmatched_match) | a match of no rule over the function, which an inline assembly item's choice holds |
@@ -214,8 +214,9 @@ whether a match reads or makes a secret
 pub fun leaks(st: *State, r: *Rule, mt: *Match) bool
 ```
 
-whether a rule that holds of a match would put a secret in a row whose timing
-depends on it, which the timing check would refuse (`mirl.machine.timing`). a
+whether a rule that holds of a match would put a secret, or a value the walk
+of the code cannot tell is none, in a row whose timing depends on it, which
+the timing check or that walk would refuse (`mirl.machine.timing`, `mirl.ct`). a
 match that declassifies reads what it covers as public, so it never leaks: a
 rule that gave way there would leave the branch on a guard's condition to one
 that no longer covers its declassify

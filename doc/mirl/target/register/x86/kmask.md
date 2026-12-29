@@ -24,8 +24,8 @@ Source: [`src/target/register/x86/kmask.mach`](../../../../../src/target/registe
 
 | Functions | |
 | :--- | :--- |
-| [`low_half`](#low_half) | a shuffle of a mask with itself that takes its low half in order, which the register holds as it stands |
-| [`high_half`](#high_half) | the shift kshiftrq brings the high half of a mask down by where a shuffle of it with itself takes that half in order (`lanes.half_taken`), none for any other shuffle |
+| [`high_half`](#high_half) | a shuffle of a mask with itself that takes its high half in order, which kshiftrq brings down |
+| [`half_lanes`](#half_lanes) | the shift that brings the high half of the mask the root reads down (`high_half`) |
 | [`cut`](#cut) | the shift kshiftlq and kshiftrq cut a 64-bit mask to the lanes of a masked access's mask by, its operand 1 |
 | [`whole_load`](#whole_load) | a masked load of a vector that fills its zmm register, whose mask has no bit past its lanes to cut |
 | [`whole_store`](#whole_store) | a masked store of a vector that fills its zmm register |
@@ -206,22 +206,21 @@ Source: [`src/target/register/x86/kmask.mach`](../../../../../src/target/registe
 
 ## Functions
 
-### low_half
-
-```mach
-pub fun low_half(mt: *Match) bool
-```
-
-a shuffle of a mask with itself that takes its low half in order, which the register holds as it stands
-
 ### high_half
 
 ```mach
-pub fun high_half(mt: *Match) opt[i64]
+pub fun high_half(s: *Shuffle) bool
 ```
 
-the shift kshiftrq brings the high half of a mask down by where a shuffle of it with itself takes that half in order
-(`lanes.half_taken`), none for any other shuffle
+a shuffle of a mask with itself that takes its high half in order, which kshiftrq brings down
+
+### half_lanes
+
+```mach
+pub fun half_lanes(mt: *Match) opt[i64]
+```
+
+the shift that brings the high half of the mask the root reads down (`high_half`)
 
 ### cut
 

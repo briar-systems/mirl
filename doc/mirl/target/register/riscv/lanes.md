@@ -92,7 +92,7 @@ Uses types from [`mirl.machine.vstate`](../../../machine/vstate.md).
 | [`built_count`](#built_count) | the state a vector constant a materialisation rule builds is made under: its lanes' width, from e8 to e64, and their count, none for a lane of any other width |
 | [`slide_down`](#slide_down) | the lanes a slide moves its first operand down by, the offset of its vslidedown |
 | [`slide_up`](#slide_up) | the lanes left of a slide's first operand once moved, the offset of the vslideup that puts the second above them |
-| [`low_run`](#low_run) | a shuffle taking the first lanes of its first operand in order, which stand at the bottom of the register as they are |
+| [`low_run`](#low_run) | a shuffle taking the first lanes of its first operand in order, which stand at the bottom of the register group as they are |
 | [`low_run_at_1`](#low_run_at_1) | the second node is a shuffle taking the first lanes of its first operand in order (`low_run`) |
 | [`high_run`](#high_run) | a shuffle taking lanes of its first operand in order from one vslidedown.vi moves to the bottom, whose offset holds five bits |
 | [`low_from_a`](#low_from_a) | a result of two lanes, the low one from the first operand and the high one from the second |
@@ -894,10 +894,11 @@ the lanes left of a slide's first operand once moved, the offset of the vslideup
 ### low_run
 
 ```mach
-pub fun low_run(mt: *Match) bool
+pub fun low_run(s: *Shuffle) bool
 ```
 
-a shuffle taking the first lanes of its first operand in order, which stand at the bottom of the register as they are
+a shuffle taking the first lanes of its first operand in order, which stand at the bottom of the register group as
+they are
 
 ### low_run_at_1
 
@@ -910,7 +911,7 @@ the second node is a shuffle taking the first lanes of its first operand in orde
 ### high_run
 
 ```mach
-pub fun high_run(mt: *Match) bool
+pub fun high_run(s: *Shuffle) bool
 ```
 
 a shuffle taking lanes of its first operand in order from one vslidedown.vi moves to the bottom, whose offset holds
@@ -919,7 +920,7 @@ five bits
 ### low_from_a
 
 ```mach
-pub fun low_from_a(mt: *Match) bool
+pub fun low_from_a(s: *Shuffle) bool
 ```
 
 a result of two lanes, the low one from the first operand and the high one from the second
@@ -927,7 +928,7 @@ a result of two lanes, the low one from the first operand and the high one from 
 ### low_from_b
 
 ```mach
-pub fun low_from_b(mt: *Match) bool
+pub fun low_from_b(s: *Shuffle) bool
 ```
 
 a result of two lanes, the low one from the second operand and the high one from the first
@@ -935,7 +936,7 @@ a result of two lanes, the low one from the second operand and the high one from
 ### spread_a
 
 ```mach
-pub fun spread_a(mt: *Match) bool
+pub fun spread_a(s: *Shuffle) bool
 ```
 
 a result whose every lane is one lane of the first operand, which vrgather's immediate holds
@@ -943,7 +944,7 @@ a result whose every lane is one lane of the first operand, which vrgather's imm
 ### spread_b
 
 ```mach
-pub fun spread_b(mt: *Match) bool
+pub fun spread_b(s: *Shuffle) bool
 ```
 
 a result whose every lane is one lane of the second operand, which vrgather's immediate holds
@@ -951,7 +952,7 @@ a result whose every lane is one lane of the second operand, which vrgather's im
 ### gathers_w8
 
 ```mach
-pub fun gathers_w8(mt: *Match) bool
+pub fun gathers_w8(s: *Shuffle) bool
 ```
 
 a shuffle of byte lanes
@@ -959,7 +960,7 @@ a shuffle of byte lanes
 ### gathers_w8_single
 
 ```mach
-pub fun gathers_w8_single(mt: *Match) bool
+pub fun gathers_w8_single(s: *Shuffle) bool
 ```
 
 a shuffle of byte lanes taking every lane from its first operand
@@ -967,7 +968,7 @@ a shuffle of byte lanes taking every lane from its first operand
 ### gathers_w16
 
 ```mach
-pub fun gathers_w16(mt: *Match) bool
+pub fun gathers_w16(s: *Shuffle) bool
 ```
 
 a shuffle of 16 bit lanes
@@ -975,7 +976,7 @@ a shuffle of 16 bit lanes
 ### gathers_w16_single
 
 ```mach
-pub fun gathers_w16_single(mt: *Match) bool
+pub fun gathers_w16_single(s: *Shuffle) bool
 ```
 
 a shuffle of 16 bit lanes taking every lane from its first operand
@@ -983,7 +984,7 @@ a shuffle of 16 bit lanes taking every lane from its first operand
 ### gathers_w32
 
 ```mach
-pub fun gathers_w32(mt: *Match) bool
+pub fun gathers_w32(s: *Shuffle) bool
 ```
 
 a shuffle of 32 bit lanes
@@ -991,7 +992,7 @@ a shuffle of 32 bit lanes
 ### gathers_w32_single
 
 ```mach
-pub fun gathers_w32_single(mt: *Match) bool
+pub fun gathers_w32_single(s: *Shuffle) bool
 ```
 
 a shuffle of 32 bit lanes taking every lane from its first operand
@@ -999,7 +1000,7 @@ a shuffle of 32 bit lanes taking every lane from its first operand
 ### gathers_w64
 
 ```mach
-pub fun gathers_w64(mt: *Match) bool
+pub fun gathers_w64(s: *Shuffle) bool
 ```
 
 a shuffle of 64 bit lanes
@@ -1007,7 +1008,7 @@ a shuffle of 64 bit lanes
 ### gathers_w64_single
 
 ```mach
-pub fun gathers_w64_single(mt: *Match) bool
+pub fun gathers_w64_single(s: *Shuffle) bool
 ```
 
 a shuffle of 64 bit lanes taking every lane from its first operand

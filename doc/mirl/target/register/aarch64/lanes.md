@@ -753,7 +753,7 @@ the count, the immediate of shl, ushr and sshr
 ### dup_a_8
 
 ```mach
-pub fun dup_a_8(mt: *Match) bool
+pub fun dup_a_8(s: *Shuffle) bool
 ```
 
 a broadcast of a lane of the first or the second operand, into a result of
@@ -762,40 +762,40 @@ at most 8 bytes or of 16
 ### dup_a_16
 
 ```mach
-pub fun dup_a_16(mt: *Match) bool
+pub fun dup_a_16(s: *Shuffle) bool
 ```
 
 a broadcast of a lane of the first operand into a result of 16 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether every lane of a result of more than 8 bytes is one lane of operand 0 |
 
 ### dup_b_8
 
 ```mach
-pub fun dup_b_8(mt: *Match) bool
+pub fun dup_b_8(s: *Shuffle) bool
 ```
 
 a broadcast of a lane of the second operand into a result of at most 8 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether every lane of a result of at most 8 bytes is one lane of operand 1 |
 
 ### dup_b_16
 
 ```mach
-pub fun dup_b_16(mt: *Match) bool
+pub fun dup_b_16(s: *Shuffle) bool
 ```
 
 a broadcast of a lane of the second operand into a result of 16 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether every lane of a result of more than 8 bytes is one lane of operand 1 |
 
 ### dup_lane_a
@@ -822,7 +822,7 @@ the lane of the second operand dup broadcasts
 ### low_from_a
 
 ```mach
-pub fun low_from_a(mt: *Match) bool
+pub fun low_from_a(s: *Shuffle) bool
 ```
 
 a result of two lanes, the low one from the first operand and the high one from the second
@@ -830,7 +830,7 @@ a result of two lanes, the low one from the first operand and the high one from 
 ### low_from_b
 
 ```mach
-pub fun low_from_b(mt: *Match) bool
+pub fun low_from_b(s: *Shuffle) bool
 ```
 
 a result of two lanes, the low one from the second operand and the high one from the first
@@ -838,14 +838,14 @@ a result of two lanes, the low one from the second operand and the high one from
 ### low_a
 
 ```mach
-pub fun low_a(mt: *Match) bool
+pub fun low_a(s: *Shuffle) bool
 ```
 
 a run of the first operand's lanes from its lane 0, which stands at the bottom of the register as it is
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether the result is the first lanes of operand 0 in order |
 
 ### low_at_1
@@ -877,53 +877,53 @@ the second node takes the high half of a vector of 16 bytes
 ### ext_a_8
 
 ```mach
-pub fun ext_a_8(mt: *Match) bool
+pub fun ext_a_8(s: *Shuffle) bool
 ```
 
 a run of the first operand's lanes moved to the bottom by ext, the operand of at most 8 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether the result is consecutive lanes of operand 0, which holds at most 8 bytes |
 
 ### ext_a_16
 
 ```mach
-pub fun ext_a_16(mt: *Match) bool
+pub fun ext_a_16(s: *Shuffle) bool
 ```
 
 a run of the first operand's lanes moved to the bottom by ext, the operand of 16 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether the result is consecutive lanes of operand 0, which holds 16 bytes |
 
 ### ext_b_8
 
 ```mach
-pub fun ext_b_8(mt: *Match) bool
+pub fun ext_b_8(s: *Shuffle) bool
 ```
 
 a run of the second operand's lanes moved to the bottom by ext, the operand of at most 8 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether the result is consecutive lanes of operand 1, which holds at most 8 bytes |
 
 ### ext_b_16
 
 ```mach
-pub fun ext_b_16(mt: *Match) bool
+pub fun ext_b_16(s: *Shuffle) bool
 ```
 
 a run of the second operand's lanes moved to the bottom by ext, the operand of 16 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether the result is consecutive lanes of operand 1, which holds 16 bytes |
 
 ### ext_a_bytes
@@ -950,27 +950,27 @@ the bytes ext moves a run of the second operand's lanes down by
 ### ext_ab_8
 
 ```mach
-pub fun ext_ab_8(mt: *Match) bool
+pub fun ext_ab_8(s: *Shuffle) bool
 ```
 
 a run of the lanes of two operands of 8 bytes joined, which ext of the two takes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether the result is consecutive lanes of the joined operands of exactly 8 bytes |
 
 ### ext_ab_16
 
 ```mach
-pub fun ext_ab_16(mt: *Match) bool
+pub fun ext_ab_16(s: *Shuffle) bool
 ```
 
 a run of the lanes of two operands of 16 bytes joined, which ext of the two takes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether the result is consecutive lanes of the joined operands of exactly 16 bytes |
 
 ### ext_ab_bytes
@@ -989,241 +989,241 @@ the bytes ext of two joined operands moves the run down by
 ### zip1_8
 
 ```mach
-pub fun zip1_8(mt: *Match) bool
+pub fun zip1_8(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 8 bytes that zip1 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane zip1 takes |
 
 ### zip1_16
 
 ```mach
-pub fun zip1_16(mt: *Match) bool
+pub fun zip1_16(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 16 bytes that zip1 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane zip1 takes |
 
 ### zip2_8
 
 ```mach
-pub fun zip2_8(mt: *Match) bool
+pub fun zip2_8(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 8 bytes that zip2 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane zip2 takes |
 
 ### zip2_16
 
 ```mach
-pub fun zip2_16(mt: *Match) bool
+pub fun zip2_16(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 16 bytes that zip2 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane zip2 takes |
 
 ### uzp1_8
 
 ```mach
-pub fun uzp1_8(mt: *Match) bool
+pub fun uzp1_8(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 8 bytes that uzp1 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane uzp1 takes |
 
 ### uzp1_16
 
 ```mach
-pub fun uzp1_16(mt: *Match) bool
+pub fun uzp1_16(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 16 bytes that uzp1 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane uzp1 takes |
 
 ### uzp2_8
 
 ```mach
-pub fun uzp2_8(mt: *Match) bool
+pub fun uzp2_8(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 8 bytes that uzp2 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane uzp2 takes |
 
 ### uzp2_16
 
 ```mach
-pub fun uzp2_16(mt: *Match) bool
+pub fun uzp2_16(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 16 bytes that uzp2 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane uzp2 takes |
 
 ### trn1_8
 
 ```mach
-pub fun trn1_8(mt: *Match) bool
+pub fun trn1_8(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 8 bytes that trn1 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane trn1 takes |
 
 ### trn1_16
 
 ```mach
-pub fun trn1_16(mt: *Match) bool
+pub fun trn1_16(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 16 bytes that trn1 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane trn1 takes |
 
 ### trn2_8
 
 ```mach
-pub fun trn2_8(mt: *Match) bool
+pub fun trn2_8(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 8 bytes that trn2 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane trn2 takes |
 
 ### trn2_16
 
 ```mach
-pub fun trn2_16(mt: *Match) bool
+pub fun trn2_16(s: *Shuffle) bool
 ```
 
 a shuffle of two vectors of 16 bytes that trn2 gives
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether each lane of the result, of the operands' type, is the lane trn2 takes |
 
 ### rev16_8
 
 ```mach
-pub fun rev16_8(mt: *Match) bool
+pub fun rev16_8(s: *Shuffle) bool
 ```
 
 a reversal of the first operand's lanes within each group of 16 bits, in vectors of at most 8 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether operand and result hold at most 8 bytes and each lane of the result is the lane rev16 places there |
 
 ### rev16_16
 
 ```mach
-pub fun rev16_16(mt: *Match) bool
+pub fun rev16_16(s: *Shuffle) bool
 ```
 
 a reversal of the first operand's lanes within each group of 16 bits, in vectors of 16 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether operand and result hold more than 8 bytes and each lane of the result is the lane rev16 places there |
 
 ### rev32_8
 
 ```mach
-pub fun rev32_8(mt: *Match) bool
+pub fun rev32_8(s: *Shuffle) bool
 ```
 
 a reversal of the first operand's lanes within each group of 32 bits, in vectors of at most 8 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether operand and result hold at most 8 bytes and each lane of the result is the lane rev32 places there |
 
 ### rev32_16
 
 ```mach
-pub fun rev32_16(mt: *Match) bool
+pub fun rev32_16(s: *Shuffle) bool
 ```
 
 a reversal of the first operand's lanes within each group of 32 bits, in vectors of 16 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether operand and result hold more than 8 bytes and each lane of the result is the lane rev32 places there |
 
 ### rev64_8
 
 ```mach
-pub fun rev64_8(mt: *Match) bool
+pub fun rev64_8(s: *Shuffle) bool
 ```
 
 a reversal of the first operand's lanes within each group of 64 bits, in vectors of at most 8 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether operand and result hold at most 8 bytes and each lane of the result is the lane rev64 places there |
 
 ### rev64_16
 
 ```mach
-pub fun rev64_16(mt: *Match) bool
+pub fun rev64_16(s: *Shuffle) bool
 ```
 
 a reversal of the first operand's lanes within each group of 64 bits, in vectors of 16 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether operand and result hold more than 8 bytes and each lane of the result is the lane rev64 places there |
 
 ### single_a_8
 
 ```mach
-pub fun single_a_8(mt: *Match) bool
+pub fun single_a_8(s: *Shuffle) bool
 ```
 
 a shuffle tbl looks up in one operand, a result of at most 8 bytes or of 16
@@ -1231,46 +1231,46 @@ a shuffle tbl looks up in one operand, a result of at most 8 bytes or of 16
 ### single_a_16
 
 ```mach
-pub fun single_a_16(mt: *Match) bool
+pub fun single_a_16(s: *Shuffle) bool
 ```
 
 a shuffle tbl looks up in the first operand, a result of 16 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether every lane of a result of more than 8 bytes comes from operand 0 |
 
 ### single_b_8
 
 ```mach
-pub fun single_b_8(mt: *Match) bool
+pub fun single_b_8(s: *Shuffle) bool
 ```
 
 a shuffle tbl looks up in the second operand, a result of at most 8 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether every lane of a result of at most 8 bytes comes from operand 1 |
 
 ### single_b_16
 
 ```mach
-pub fun single_b_16(mt: *Match) bool
+pub fun single_b_16(s: *Shuffle) bool
 ```
 
 a shuffle tbl looks up in the second operand, a result of 16 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
+| `s` | the shuffle |
 | **returns** | whether every lane of a result of more than 8 bytes comes from operand 1 |
 
 ### pair_8
 
 ```mach
-pub fun pair_8(mt: *Match) bool
+pub fun pair_8(s: *Shuffle) bool
 ```
 
 a shuffle tbl and tbx look up in both operands
@@ -1278,20 +1278,20 @@ a shuffle tbl and tbx look up in both operands
 ### pair_16
 
 ```mach
-pub fun pair_16(mt: *Match) bool
+pub fun pair_16(s: *Shuffle) bool
 ```
 
 a shuffle tbl and tbx look up in both operands, a result of 16 bytes
 
 | Parameter | |
 | :--- | :--- |
-| `mt` | the match the guard reads |
-| **returns** | whether the root states a shuffle and its result holds more than 8 bytes |
+| `s` | the shuffle |
+| **returns** | whether its result holds more than 8 bytes |
 
 ### kept_8
 
 ```mach
-pub fun kept_8(mt: *Match) bool
+pub fun kept_8(s: *Shuffle) bool
 ```
 
 a shuffle that keeps the first operand's lanes where they are, a result of at most 8 bytes
@@ -1299,7 +1299,7 @@ a shuffle that keeps the first operand's lanes where they are, a result of at mo
 ### kept_16
 
 ```mach
-pub fun kept_16(mt: *Match) bool
+pub fun kept_16(s: *Shuffle) bool
 ```
 
 a shuffle that keeps the first operand's lanes where they are, a result of 16 bytes
