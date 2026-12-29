@@ -50,6 +50,7 @@ Uses types from [`mirl.ir.type.format`](../ir/type/format.md).
 | [`crosses`](#crosses) | whether a conversion from a lowered format to another one is one instruction, which the legalisation then takes in place of a widening to the format computed in and a conversion of that |
 | [`integer_bits`](#integer_bits) | the width of the integers a conversion between integer lanes and lanes of a held format is made at, packed: the integers' own where a unit converts between the two, and otherwise, for integers narrower than the format, the format's width where the integers are extended to it and converted as signed ones, or the format is converted to signed ones, each held to the range of the narrow integers and truncated, all packed |
 | [`held_whole`](#held_whole) | whether a unit holds a vector of `lanes` lanes whole, the piece a function's code splits it to |
+| [`takes_order`](#takes_order) | whether a function's code takes a shuffle by a rule that depends on no value (`mirl.target.vector.takes_order`), of lanes of a format it computes elsewhere as their encodings |
 | [`packed`](#packed) | whether a function's code computes an operation packed, over lanes the build holds as one unit does it (`mirl.target.vector.packed_any`), and over lanes of a format it computes elsewhere once legalised |
 | [`price`](#price) | what an operation a function's code computes packed takes (`packed`): over lanes the build holds what its row states, and over lanes of a format it computes elsewhere one instruction either way, since the code takes the same steps for one lane as for a vector of them |
 | [`scalar_length`](#scalar_length) | the instructions one lane of an operation takes as a scalar, one where its lanes are of a format the build computes elsewhere, as `price` counts it |
@@ -230,6 +231,23 @@ pub fun held_whole(a: *Asked, lane: LaneType, lanes: u32) res[bool, Error]
 ```
 
 whether a unit holds a vector of `lanes` lanes whole, the piece a function's code splits it to
+
+### takes_order
+
+```mach
+pub fun takes_order(a: *Asked, lane: LaneType, named: Form, s: *Shuffle) res[bool, Error]
+```
+
+whether a function's code takes a shuffle by a rule that depends on no value (`mirl.target.vector.takes_order`), of
+lanes of a format it computes elsewhere as their encodings
+
+| Parameter | |
+| :--- | :--- |
+| `a` | what the function's code asks |
+| `lane` | the lane type |
+| `named` | the form the shuffle is computed as |
+| `s` | the shuffle |
+| **returns** | whether it does, or why a condition could not be read |
 
 ### packed
 

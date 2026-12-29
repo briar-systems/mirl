@@ -239,4 +239,6 @@ Source: [`src/target/register/x86/evex.mach`](../../../../../src/target/register
 | `E_SLIDE_TOP` | `[2]Emit` | `[2]Emit{...}` |  |
 | `E_SHUFFLE_DWORDS` | `[2]Emit` | `[2]Emit{...}` |  |
 | `E_SHUFFLE_QWORDS` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_VINSERT_FS_TIMED` | `[4]Emit` | `[4]Emit{...}` |  |
+| `E_VINSERT_FD_HIGH_TIMED` | `[3]Emit` | `[3]Emit{...}` |  |
 

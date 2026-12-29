@@ -200,4 +200,6 @@ Source: [`src/target/register/x86/wide.mach`](../../../../../src/target/register
 | `E_SHUFFLE_DWORDS` | `[4]Emit` | `[4]Emit{...}` |  |
 | `E_SHUFFLE_DWORDS_A` | `[2]Emit` | `[2]Emit{...}` |  |
 | `E_SHUFFLE_DWORDS_B` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_VINSERT_FS_TIMED` | `[4]Emit` | `[4]Emit{...}` |  |
+| `E_VINSERT_FD_HIGH_TIMED` | `[3]Emit` | `[3]Emit{...}` |  |
 

@@ -13,7 +13,7 @@ Uses types from [`mirl.ir.id`](../../../ir/id.md).
 
 | Functions | |
 | :--- | :--- |
-| [`guard`](#guard) | whether a rule's guard holds of a match: its type tests, its orderings, the extensions its rows and its loops' rows require with its sources, the offset its expansion leaves to add and its hook, in that order |
+| [`guard`](#guard) | whether a rule's guard holds of a match: its type tests, its orderings, the extensions its rows and its loops' rows require with its sources, the offset its expansion leaves to add, its hook and its order, in that order |
 | [`formed`](#formed) | whether `v` is formed where it is read instead of held in a register of its own: a constant, or a stack slot's address |
 | [`materialise`](#materialise) | materialise a constant into register `dest` by the least cost constant rule whose guard holds, or form a stack slot's address there |
 | [`source_of`](#source_of) | the virtual register a value is read in: the one it is held in, or for a value formed where it is read a fresh one it is formed in first (`formed`) |
@@ -33,7 +33,7 @@ pub fun guard(st: *State, r: *Rule, mt: *Match) res[bool, *Error]
 
 whether a rule's guard holds of a match: its type tests, its orderings, the
 extensions its rows and its loops' rows require with its sources, the offset
-its expansion leaves to add and its hook, in that order
+its expansion leaves to add, its hook and its order, in that order
 
 ### formed
 

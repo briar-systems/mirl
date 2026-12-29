@@ -11,7 +11,7 @@ decided once.
 
 Source: [`src/machine/select/engine/model.mach`](../../../../../src/machine/select/engine/model.mach)
 
-Uses types from [`mirl.ir.id`](../../../ir/id.md), [`mirl.ir.point`](../../../ir/point.md), [`mirl.machine.frame.code`](../../frame/code.md), [`mirl.machine.function`](../../function.md), [`mirl.machine.tie`](../../tie.md).
+Uses types from [`mirl.ct.oblivious`](../../../ct/oblivious.md), [`mirl.ir.id`](../../../ir/id.md), [`mirl.ir.point`](../../../ir/point.md), [`mirl.machine.frame.code`](../../frame/code.md), [`mirl.machine.function`](../../function.md), [`mirl.machine.tie`](../../tie.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -173,6 +173,7 @@ pub rec State {
     framed:    u32;
     called:    u64;
     timed:     opt[*masc.core.state.Context];
+    told:      mirl.ct.oblivious.Facts;
     code:      *mirl.machine.frame.code.Admitted;
     refusal:   Error;
 }
@@ -223,6 +224,7 @@ the state of one function's selection
 | `framed` | `u32` | whether the function holds an alloca, whose frame slot a callee could be handed the address of, NONE before a tail call asks |
 | `called` | `u64` | the widest alignment a call's row keeps at it so far (`callee_stack`), 0 before the first call |
 | `timed` | `opt[*masc.core.state.Context]` | the function's context with the timing modes constant time assumes, which a rule's leak is asked under, none for a function not in constant time |
+| `told` | `mirl.ct.oblivious.Facts` | which values the walk of the function's code can tell are public (`mirl.ct.oblivious.told`), empty for a function not in constant time |
 | `code` | `*mirl.machine.frame.code.Admitted` | the frame code bound to the selection's context, which moves a register to and from a slot where a load or store is a spill or a reload of the slot's bytes |
 | `refusal` | `Error` | why selection stopped: what every step past the public entry points at, since an error passed by value on each step's way through would cost more than the step |
 

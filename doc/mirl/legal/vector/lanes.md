@@ -95,6 +95,7 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 | [`slot_store`](#slot_store) | a store of a value to a slot of `slot`, marked secret where the value is |
 | [`slot_parts`](#slot_parts) | store parts into a slot of `slot`, each at its first lane's offset, in order, so a later part writes a lane an earlier one covers, each marked secret where its value is |
 | [`slot_load`](#slot_load) | a load from a slot of `slot`, marked secret where what was stored there is |
+| [`takes_order`](#takes_order) | whether the function being legalised takes a shuffle by a rule that depends on no value it reads (`mirl.target.vector.takes_order`), true of every shuffle for one that requires no constant time |
 | [`run`](#run) | the run of a value's lanes from..from+count, a vector of them or the scalar lane where the run is scalar |
 | [`assemble`](#assemble) | a whole value of a vector type put together from parts that cover its lanes, the later of two covering a lane giving it: the one part where it covers them all, a build of scalar lanes where a unit computes one, a splat of lane 0 with each other lane inserted where a unit computes those, and otherwise through a slot of the type |
 | [`cut`](#cut) | the parts of a value by a type's layout: the runs it holds each read from it |
@@ -614,6 +615,24 @@ pub fun slot_load(w: *Work, address: Value, ty: Type, align: u64, secret: bool) 
 ```
 
 a load from a slot of `slot`, marked secret where what was stored there is
+
+### takes_order
+
+```mach
+pub fun takes_order(w: *Work, lane: Type, named: Form, list: Slice[u32], same: bool, reads: u32) bool
+```
+
+whether the function being legalised takes a shuffle by a rule that depends on no value it reads
+(`mirl.target.vector.takes_order`), true of every shuffle for one that requires no constant time
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the legalisation at hand |
+| `lane` | the lane type |
+| `named` | the form the shuffle is computed as |
+| `list` | its lane list |
+| `same` | whether its two operands are one value |
+| `reads` | the lanes of one operand |
 
 ### run
 

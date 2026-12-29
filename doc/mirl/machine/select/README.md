@@ -14,7 +14,7 @@
 | [`reach`](reach.md) | the types a target reaches and the table check over them |
 | [`rule`](rule.md) | the rule schema a target's selection table fills in |
 | [`served`](served.md) | the row check: every operation a unit packs, and every form a target computes on scalars, is served by a rule |
-| [`shuffle`](shuffle.md) | a shuffle a match's root states, as a register target's guards read it |
+| [`shuffle`](shuffle.md) | a shuffle as a register target's guards read it, of a match's root or one a legalisation is about to make |
 
 | Directory | |
 | :--- | :--- |

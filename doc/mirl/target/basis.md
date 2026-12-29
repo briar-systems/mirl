@@ -16,6 +16,7 @@ Uses types from [`mirl.ir.form`](../ir/form.md), [`mirl.ir.type.format`](../ir/t
 | [`Judged`](#judged) | `tag` | what a constant-time function takes lane by lane under a selection, where the unit's code is not timed relative to the lanes taken one by one under a set of timing modes the function's code is read under (`mirl.machine.select.served`) |
 | [`Holding`](#holding) | `rec` | a lane type a unit holds |
 | [`Lanewise`](#lanewise) | `rec` | what a constant-time function of each reading takes lane by lane |
+| [`Ordered`](#ordered) | `rec` | the shuffles of a row that one rule depending on no value takes, as the rule states them (`mirl.machine.select.rule.Rule.order`) |
 | [`Error`](#error) | `tag` | why a target's build was not opened |
 | [`Widened`](#widened) | `rec` | a build's selection widened by the extensions one function names past it, and the context the widened selection opens, made in place, as the context points at the selection and the view |
 
@@ -71,6 +72,7 @@ pub rec Basis {
     view:      masc.core.register.Available;
     context:   masc.core.state.Context;
     lanewise:  std.collections.vector.Vector[Lanewise];
+    ordered:   std.collections.vector.Vector[Ordered];
 }
 ```
 
@@ -86,6 +88,7 @@ place, as the context points at the selection and the view
 | `view` | `masc.core.register.Available` | the set's registers the context admits |
 | `context` | `masc.core.state.Context` | the selection under the architecture's state, which every reader of the set takes |
 | `lanewise` | `std.collections.vector.Vector[Lanewise]` | what a constant-time function takes lane by lane under this selection, as the family's check of its table judged it, empty until it has |
+| `ordered` | `std.collections.vector.Vector[Ordered]` | the shuffles a constant-time function takes by a rule that depends on no value, for each row of a shuffle some rule of which depends on one, judged with `lanewise` |
 
 ### Judged
 
@@ -141,6 +144,29 @@ what a constant-time function of each reading takes lane by lane
 | `judged` | `Judged` | what it is |
 | `soft` | `bool` | a soft function takes it lane by lane |
 | `hard` | `bool` | a hard function takes it lane by lane |
+
+### Ordered
+
+```mach
+pub rec Ordered {
+    row:   *Operation;
+    order: Order;
+    lanes: u32;
+    soft:  bool;
+    hard:  bool;
+}
+```
+
+the shuffles of a row that one rule depending on no value takes, as the rule states them
+(`mirl.machine.select.rule.Rule.order`)
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `row` | `*Operation` | the row, a shuffle's |
+| `order` | `Order` | the shuffles, nil for every one the rule's registers hold |
+| `lanes` | `u32` | the most lanes of an operand or a result the rule's registers hold |
+| `soft` | `bool` | the rule depends on no value under any modes a soft function's code is read under |
+| `hard` | `bool` | the same for a hard function's |
 
 ### Error
 

@@ -1119,6 +1119,7 @@ pub rec Rule {
     tests:     Tests;
     orderings: *mirl.ir.opcode.rule.Orderings;
     hook:      Hook;
+    order:     Order;
     expansion: Emits;
     cost:      u32;
     access:    opt[Access];
@@ -1133,6 +1134,7 @@ one rule
 | `tests` | `Tests` | the type tests of its guard |
 | `orderings` | `*mirl.ir.opcode.rule.Orderings` | the orderings of its root it is chosen for, read as an ordered source reads them, nil when it takes any or its root states none |
 | `hook` | `Hook` | the computation of its guard, nil when the tests are the guard |
+| `order` | `Order` | the shuffles a rule whose root is one takes, nil where it takes every one its registers and sources hold. what is about to make a shuffle asks the same guard (`mirl.target.vector.takes_order`), so a hook a rule of one node states beside it leaves it out of that answer |
 | `expansion` | `Emits` | the machine instructions it emits, in order, for a rule with an access those completed by a form of kind 0 |
 | `cost` | `u32` | what the expansion costs in the target's own measure, the same measure across its table, lower chosen first |
 | `access` | `opt[Access]` | the memory its instructions access, which the target's forms complete, none for a rule that names no address of its own |
@@ -1235,7 +1237,7 @@ a target's selection table
 | `jump` | `Emits` | an unconditional jump to edge 0's block, which ends the block an edge's copies are given when they cannot precede its branch |
 | `tails` | `Rules` | the rules that make a placed call a jump to its callee, which leaves the function as a tail call where the call ends it (`mirl.ir.metadata.Flags.tail`). they are tried in this order against the call's match, the first whose guard holds chosen |
 | `offsets` | `Rules` | the rules that add the offset of an address constant past its symbol to result 0, where a constant rule built the symbol's address there through a relocation that carries no offset. they are materialisation rules of the same constant, tried in this order, the first whose guard holds chosen, and none of them takes a symbol |
-| `shapes` | `Hooks` | the hooks that read only the types of the values a match names and the root's immediates, never a value, as a vector's width or a shuffle's lanes, so a rule guarded by one still serves its operation for every value of its operands (`mirl.machine.select.served`) |
+| `shapes` | `Hooks` | the hooks that read only the types of the values a match names and the root's immediates, never a value, as a vector's width, so a rule guarded by one still serves its operation for every value of its operands (`mirl.machine.select.served`) |
 | `landing` | `Landing` | what code begins with where an indirect branch may arrive, and the properties of the code the object states (`Landing`) |
 | `forms` | `AddressForms` | the address forms that complete every rule naming an access, in the order its rules are tried, which breaks a tie of cost |
 | `cases` | `Cases` | how it writes and reads each flag a convention row returns a tag's case in (`Case`), none for a set whose rows name none |

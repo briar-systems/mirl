@@ -15,7 +15,8 @@ propagates none: its result is public for every purpose, so what it feeds is
 checked as the public value the author declared it, a division's trap test
 included. these are the secrecy facts, which `facts` gives of any function
 and `public` answers of a value, so a pass that may choose a faster form for
-public operands asks here.
+public operands asks here. selection asks what the walk of the code can tell
+(`told`), which is less where an access states nothing.
 
 which instruction's timing depends on its operands is masc's to state, so
 the latency of an instruction is the machine form's question, never this
@@ -36,6 +37,7 @@ Uses types from [`mirl.ct`](../ct.md).
 | [`public`](#public) | whether the facts prove `v` public, so its value depends on no secret |
 | [`operands_public`](#operands_public) | whether the facts prove every operand of instruction `i` of `b`, the body they are the facts of, public |
 | [`facts`](#facts-1) | the secrecy facts of function `f`: the ir's marks, passed on through every row that propagates secrecy and every edge, to a fixed point |
+| [`told`](#told) | the secrecy facts of function `f` as the walk of its code can tell them: those `facts` gives, with what is read from memory taken as secret where the access states nothing (`mirl.ct.contract`), and what an inline block gives, whose reads state nothing either |
 | [`unbounded`](#unbounded) | the operand holding the length of copy or fill `d` of body `b` where it moves a secret, as it states or as a fill of a secret byte does, its length is known only when it runs and it is not kept: such a run goes to a helper that stores through a pointer stating nothing, which constant-time code may not, so the helpers legalisation refuses it before it asks for the helper and this check where the target copies or fills in place, so every target refuses it |
 | [`check`](#check) | the oblivious check of function `f`, which requires constant time |
 | [`module_check`](#module_check) | the oblivious check of every function of `m` with a body that requires constant time |
@@ -93,6 +95,24 @@ pub fun facts(a: *std.allocator.Allocator, m: *Module, f: Function) res[Facts, s
 
 the secrecy facts of function `f`: the ir's marks, passed on through every row that propagates secrecy and every
 edge, to a fixed point. a `declassify` propagates none, so its result is public
+
+### told
+
+```mach
+pub fun told(a: *std.allocator.Allocator, m: *Module, f: Function) res[Facts, std.allocator.Error]
+```
+
+the secrecy facts of function `f` as the walk of its code can tell them: those `facts` gives, with what is read from
+memory taken as secret where the access states nothing (`mirl.ct.contract`), and what an inline block gives, whose
+reads state nothing either. so what these prove public the walk takes as public, and code that is chosen by them is
+never refused for a value the ir alone calls public
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the allocator they come from |
+| `m` | the module |
+| `f` | a function of it with a body |
+| **returns** | the facts, given back with `dnit`, or why no storage held them |
 
 ### unbounded
 

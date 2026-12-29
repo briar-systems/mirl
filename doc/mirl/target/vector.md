@@ -55,6 +55,7 @@ Uses types from [`mirl.target.basis`](basis.md).
 | [`halves`](#halves) | whether selection takes either half of a vector a function's code holds on a unit, in order, into a vector of half its lanes: the unit holds the vector for the function (`holds_for`) and states its halves under the build (`Unit.halves`) |
 | [`halved_for`](#halved_for) | whether selection takes either half of a vector of `lanes` lanes, in order, into a vector of half its lanes, and puts two such halves together: a unit holds the vector for the function and states its halves (`halves`), and a unit holds the half |
 | [`untimed`](#untimed) | whether a function of `time` on `b` finds some rule of a row of `code` at lane type `lane` that depends on a value under the modes its code is read under (`basis.Judged.untimed`), so a pass that would form the operation where the function's code held none leaves the code as it was |
+| [`takes_order`](#takes_order) | whether a function of `time` on `b` takes a shuffle by a rule that depends on no value it reads: no rule of its row depends on one, or one that does not takes this order of lanes, as the rule states it (`basis.Ordered`) |
 | [`timed_lanewise`](#timed_lanewise) | whether a function of `time` on `b` takes lane by lane, by the basis's verdict, the vectors of lane type `lane` some unit holds or a row of `code` at that lane type |
 | [`price_regroups`](#price_regroups) | what a conversion a function's code computes packed on a unit that reads `from` lanes of `lane` and gives `count` lanes of `to` takes, as a half extension (the form `ext.low.u` and the rest) or a widening sum (`ext.sum.u`) is: the unit packs the row (`priced`), with `formed` by one no rule of serves dependent on a value (`untimed`), as a pass forming the operation asks, and the function's code holds both vectors on the unit (`holds_for`) |
 | [`regroups_for`](#regroups_for) | whether a function's code computes such a conversion packed on a unit (`price_regroups`) |
@@ -477,6 +478,24 @@ the function's code held none leaves the code as it was
 | `code` | the operation |
 | `named` | the form it computes the operation as, `form.WHOLE` for the opcode itself |
 | **returns** | whether it finds one |
+
+### takes_order
+
+```mach
+pub fun takes_order(b: opt[*Basis], time: ConstantTime, lane: LaneType, named: Form, s: *Shuffle) bool
+```
+
+whether a function of `time` on `b` takes a shuffle by a rule that depends on no value it reads: no rule of its row
+depends on one, or one that does not takes this order of lanes, as the rule states it (`basis.Ordered`)
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the function's basis, none when the build has none |
+| `time` | how the function requires constant time |
+| `lane` | the lane type |
+| `named` | the form the shuffle is computed as, `form.WHOLE` for the opcode itself |
+| `s` | the shuffle |
+| **returns** | whether it does, true of every shuffle for a function that requires no constant time |
 
 ### timed_lanewise
 

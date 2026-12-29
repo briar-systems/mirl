@@ -2,7 +2,7 @@
 
 # mirl.machine.select.shuffle
 
-a shuffle a match's root states, as a register target's guards read it
+a shuffle as a register target's guards read it, of a match's root or one a legalisation is about to make
 
 each target says which shuffles it takes, by the widths its vector registers
 hold. the questions about the lanes of a taken one are the same on every
@@ -12,10 +12,13 @@ Source: [`src/machine/select/shuffle.mach`](../../../../src/machine/select/shuff
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Shuffle`](#shuffle) | `rec` | a shuffle the root states |
+| [`Shuffle`](#shuffle) | `rec` | a shuffle of two vectors |
+| [`Order`](#order) | `def` | whether a rule takes a shuffle, the guard on its order (`mirl.machine.select.rule.Rule.order`) |
 
 | Functions | |
 | :--- | :--- |
+| [`bits_held`](#bits_held) | the bits of the wider of an operand and the result |
+| [`ordered`](#ordered) | whether the lanes of the result are those of the two operands taken as one run, in order from lane `from` of it |
 | [`side`](#side) | which operand lane `i` of the result comes from, 0 or 1, 0 where the two are one value |
 | [`source_lane`](#source_lane) | the lane of that operand lane `i` of the result comes from |
 | [`one_sided`](#one_sided) | whether every lane of the result comes from operand `which` |
@@ -38,7 +41,7 @@ pub rec Shuffle {
 }
 ```
 
-a shuffle the root states
+a shuffle of two vectors
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -48,7 +51,32 @@ a shuffle the root states
 | `outputs` | `u32` | the lanes of the result |
 | `bits` | `u32` | the bits of a lane of the result |
 
+### Order
+
+```mach
+pub def Order: fun(*Shuffle) bool
+```
+
+whether a rule takes a shuffle, the guard on its order (`mirl.machine.select.rule.Rule.order`). it reads the shuffle
+alone, so what forms one asks the rules of it before any instruction holds it
+
 ## Functions
+
+### bits_held
+
+```mach
+pub fun bits_held(s: *Shuffle) u64
+```
+
+the bits of the wider of an operand and the result
+
+### ordered
+
+```mach
+pub fun ordered(s: *Shuffle, from: u32) bool
+```
+
+whether the lanes of the result are those of the two operands taken as one run, in order from lane `from` of it
 
 ### side
 

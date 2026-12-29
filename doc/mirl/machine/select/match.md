@@ -30,6 +30,8 @@ Uses types from [`mirl.ir.function`](../../ir/function.md), [`mirl.ir.id`](../..
 | [`indexed`](#indexed) | whether the root holds a case list of 0 to its count less one, one case per edge after the first, so the edge after the first that case k takes is entry k of a table of those edges |
 | [`ordering`](#ordering) | the ordering the instruction a node matched states: the join of every ordering immediate it holds, none when it holds none |
 | [`ordered`](#ordered) | whether an opcode's row states an ordering immediate, which `ordering` joins |
+| [`shuffle`](#shuffle) | the shuffle the instruction a node matched is, none where it is none |
+| [`takes_order`](#takes_order) | whether a rule takes the shuffle a match's root is (`mirl.machine.select.rule.Rule.order`), true for a rule that states no order |
 | [`constant`](#constant) | the constant a value is, none for any other value |
 | [`callee_address`](#callee_address) | whether the callee of a call, the first operand of the root, is the address of a symbol, the constant a direct call reaches by name |
 | [`through_cell`](#through_cell) | whether a call reaches the symbol its callee is the address of only through the cell the loader fills with its address as it loads the image, the global offset table's, and never by a branch to it |
@@ -180,6 +182,23 @@ pub fun ordered(op: mirl.ir.opcode.row.Opcode) bool
 ```
 
 whether an opcode's row states an ordering immediate, which `ordering` joins
+
+### shuffle
+
+```mach
+pub fun shuffle(mt: *Match, node: u8) opt[Shuffle]
+```
+
+the shuffle the instruction a node matched is, none where it is none
+
+### takes_order
+
+```mach
+pub fun takes_order(r: *Rule, mt: *Match) bool
+```
+
+whether a rule takes the shuffle a match's root is (`mirl.machine.select.rule.Rule.order`), true for a rule that
+states no order
 
 ### constant
 
