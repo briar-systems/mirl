@@ -2,7 +2,7 @@
 
 # mirl.opt.vectorise.access
 
-stream origins, distance tests and entry guards
+stream indices, distance tests and entry guards
 
 Source: [`src/opt/vectorise/access.mach`](../../../../src/opt/vectorise/access.mach)
 
@@ -12,12 +12,12 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | :--- | :--- |
 | [`jump`](#jump) | end the block the builder is at in a branch to a block, passing arguments |
 | [`fork`](#fork) | end the block the builder is at in a branch on a condition |
-| [`element`](#element) | the element address of a stream at trip `at`, its origin indexed by it, past it by its shift where it has one |
+| [`element`](#element) | the scalar address at the first trip of an access |
+| [`start_number`](#start_number) | the number of the first byte of a stream for a whole-run overlap test |
 | [`ahead`](#ahead) | point the builder ahead of the edge into loop `at`: the edge `s` states for the loop taken, read before it moves |
 | [`alike`](#alike) | whether two streams walk one array alike: of one base address, element type and stride, their indices of the same terms, so they lie a constant number of elements apart on every trip |
-| [`shared`](#shared) | take as stream `a`'s origin the origin of an earlier stream of `streams` it walks alike with (`alike`), which made its own, `a` shifted by the bytes it lies past it: a run of streams of one array at offsets, as a search's chain of byte compares reads, holds one address, and each access is the shared element address plus a constant, which a target's addressing folds |
-| [`adjust`](#adjust) | make a stream's origin (`partial` of no term skipped) |
-| [`tested`](#tested) | the overlap test of a stored stream against a loaded one (`overlap.past`), of the addresses `partial` makes of each against the other, made ahead of the deeper of their two loops and of `also`, a loop the caller's other operands fix |
+| [`adjust`](#adjust) | make a stream's invariant index (`partial` of no term skipped) |
+| [`tested`](#tested) | the distance test of a stored stream against another (`overlap.past_at`) |
 | [`settle`](#settle) | make the bound of a shape, one past the limit of a closed test, ahead of the outermost loop that defines no limit |
 | [`entry`](#entry) | the entry of the loop: a block in place of the edge from outside, which tests that a trip runs and branches to `taken`, passing it nothing, or to the header as before, passing `starts`, what the edge passed |
 | [`trips`](#trips) | the trips of a loop that runs at least one, as an unsigned count of the stepping parameter's width, zero for a closed test every number passes |
@@ -48,7 +48,30 @@ end the block the builder is at in a branch on a condition
 pub fun element(st: *Site, s: Stream, at: Value) Value
 ```
 
-the element address of a stream at trip `at`, its origin indexed by it, past it by its shift where it has one
+the scalar address at the first trip of an access. neither a partial index nor another stream's index is a
+displacement the base is known to admit
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the site |
+| `s` | the stream |
+| `at` | the stepping parameter |
+| **returns** | the element address |
+
+### start_number
+
+```mach
+pub fun start_number(st: *Site, s: *Shape, a: *Stream) res[Value, mirl.pass.refusal.Error]
+```
+
+the number of the first byte of a stream for a whole-run overlap test
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the site |
+| `s` | the loop's shape |
+| `a` | the stream |
+| **returns** | the number, or why it could not be made |
 
 ### ahead
 
@@ -67,24 +90,21 @@ pub fun alike(x: *Run, a: *Stream, b: *Stream) res[bool, mirl.pass.refusal.Error
 whether two streams walk one array alike: of one base address, element type and stride, their indices of the same
 terms, so they lie a constant number of elements apart on every trip
 
-### shared
-
-```mach
-pub fun shared(x: *Run, st: *Site, s: *Shape, streams: Slice[*Stream], a: *Stream) res[bool, mirl.pass.refusal.Error]
-```
-
-take as stream `a`'s origin the origin of an earlier stream of `streams` it walks alike with (`alike`), which made
-its own, `a` shifted by the bytes it lies past it: a run of streams of one array at offsets, as a search's chain of
-byte compares reads, holds one address, and each access is the shared element address plus a constant, which a
-target's addressing folds. answers whether it found one
-
 ### adjust
 
 ```mach
 pub fun adjust(x: *Run, st: *Site, s: *Shape, n: u32, a: *Stream) err[mirl.pass.refusal.Error]
 ```
 
-make a stream's origin (`partial` of no term skipped)
+make a stream's invariant index (`partial` of no term skipped)
+
+| Parameter | |
+| :--- | :--- |
+| `x` | the run |
+| `st` | the site |
+| `s` | the loop's shape |
+| `n` | the loop |
+| `a` | the stream to prepare |
 
 ### tested
 
@@ -92,8 +112,8 @@ make a stream's origin (`partial` of no term skipped)
 pub fun tested(x: *Run, st: *Site, s: *Shape, n: u32, to: *Stream, from: *Stream, also: u32, bytes: opt[u64], back: u64) res[Value, mirl.pass.refusal.Error]
 ```
 
-the overlap test of a stored stream against a loaded one (`overlap.past`), of the addresses `partial` makes of each
-against the other, made ahead of the deeper of their two loops and of `also`, a loop the caller's other operands fix
+the distance test of a stored stream against another (`overlap.past_at`). compare the numbers at their partial
+indices ahead of the deeper of their two loops and of `also`, a loop the caller's other operands fix
 
 | Parameter | |
 | :--- | :--- |

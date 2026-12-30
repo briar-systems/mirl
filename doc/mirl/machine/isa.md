@@ -87,6 +87,7 @@ pub rec Isa {
     clearings: Clearings;
     encodings: Encodings;
     cleaning:  *Cleaning;
+    longest:   u8;
     dispatch:  u32;
     line:      u32;
     tail:      u32;
@@ -116,6 +117,7 @@ one carried instruction set
 | `clearings` | `Clearings` | the rows a whole write of a register before a row that merges into it is written in, none for a set that has none |
 | `encodings` | `Encodings` | the rows an instruction is written in where the build admits them, none for a set that has none |
 | `cleaning` | `*Cleaning` | the register state its convention wants clean at a call and a return, nil for a set with none |
+| `longest` | `u8` | upper bound in bytes on one catalog instruction, including its prefixes, 0 if unknown. a compressed local branch must be able to widen back to its single uncompressed transfer |
 | `dispatch` | `u32` | alignment of hot multiway dispatch loops, 0 for none |
 | `line` | `u32` | the code line a hot innermost loop is kept within as few of as its length allows (`mirl.machine.layout.order`), 0 for a set that states none |
 | `tail` | `u32` | the most instructions a block holds that layout copies into each block that jumps to it (`mirl.machine.layout.tail`), 0 for none |

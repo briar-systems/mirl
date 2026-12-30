@@ -11,7 +11,7 @@ The directory's root module is [`mirl.opt.vectorise`](../vectorise.md).
 
 | Module | |
 | :--- | :--- |
-| [`access`](access.md) | stream origins, distance tests and entry guards |
+| [`access`](access.md) | stream indices, distance tests and entry guards |
 | [`base`](base.md) | queries shared by vector analysis and emission |
 | [`bound`](bound.md) | the value binding records of a loop whose vector form runs in its place |
 | [`bulk`](bulk.md) | lower contiguous transfers to copies and fills |

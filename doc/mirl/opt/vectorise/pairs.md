@@ -18,7 +18,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`guarded`](#guarded) | whether a pair is tested ahead of the loop |
 | [`unstored`](#unstored) | whether load `k` shares no byte with any store of the loop on any two trips once its vectors run (`clear`) |
 | [`crossed`](#crossed) | whether a vector trip of `count` lanes gives other results than its trips for a pair a constant distance apart (`mirl.transform.overlap.past_known`) |
-| [`guard`](#guard) | the test of a guarded pair, made ahead of the loops whose entries fix what it reads, each stream's origin made before |
+| [`guard`](#guard) | the test of a guarded pair, made ahead of the loops whose entries fix its operands, after `access.adjust` |
 | [`cost`](#cost) | what a pair's test costs, in instructions of the loop's work |
 
 ---
@@ -104,7 +104,7 @@ whether a vector trip of `count` lanes gives other results than its trips for a 
 pub fun guard(x: *Run, st: *Site, s: *Shape, n: u32, acc: *Accesses, p: *Pair, count: u32) res[Value, mirl.pass.refusal.Error]
 ```
 
-the test of a guarded pair, made ahead of the loops whose entries fix what it reads, each stream's origin made before
+the test of a guarded pair, made ahead of the loops whose entries fix its operands, after `access.adjust`
 
 | Parameter | |
 | :--- | :--- |

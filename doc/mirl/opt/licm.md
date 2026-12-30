@@ -43,9 +43,9 @@ row says it may:
   above, unless the memory analysis holds every byte it reads inside a
   global or a promised range on every entry (`memory.contained_at`), or every byte it reads, at an alignment that read
   states, was read by an instruction chosen to move before it
-  (`memory.covered`), which runs ahead of it in the preheader on every entry
-  and would fault there first. containment alone says nothing about alignment, so a load
-  moved on that proof states only what its address proves. a load that unrolling copied past the header
+  (`memory.covered`), both addresses resolved at each entry. the earlier read
+  runs ahead of it in the preheader and would fault there first. containment alone says nothing about alignment,
+  so a load moved on that proof states only what its address proves. a load that unrolling copied past the header
   moves so, after the copy in the header. it moves only when the memory
   analysis shows that nothing in the loop that writes, orders or reaches
   anywhere may touch what it reads, a load whose place has no allocation

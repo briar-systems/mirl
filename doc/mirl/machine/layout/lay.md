@@ -15,7 +15,8 @@ block that follows is dropped, and a conditional branch whose taken arm ends
 up next is inverted. the function keeps its instruction ids, so what names
 an instruction, the frame's call frame facts and the labels, still does, and
 a dropped block keeps its instructions, so what is at one is known to be gone.
-the function changes only when layout succeeds.
+settling the order may share identical register copies on entry and on a
+latch. settling and laying the branches each change the function only on success.
 
 Source: [`src/machine/layout/lay.mach`](../../../../src/machine/layout/lay.mach)
 
@@ -155,7 +156,7 @@ give back an order no function is laid out in
 ### settle
 
 ```mach
-pub fun settle(a: *std.allocator.Allocator, m: *Module, f: *Function, dispatch: u32, line: u32) res[Settled, Error]
+pub fun settle(a: *std.allocator.Allocator, m: *Module, x: *Framed, target: *Isa, ctx: *masc.core.state.Context, line: u32) res[Settled, Error]
 ```
 
 thread a function's blocks and order those that stay
@@ -164,8 +165,9 @@ thread a function's blocks and order those that stay
 | :--- | :--- |
 | `a` | the allocator the result takes |
 | `m` | the module, whose declarations state which functions are cold |
-| `f` | the function, unchanged |
-| `dispatch` | alignment of a hot loop with multiple back edges |
+| `x` | the framed function, whose matching entry and latch copies may be shared on success |
+| `target` | the layout rules to optimise under, nil when not optimising |
+| `ctx` | the context that admits the function's branch forms |
 | `line` | the line a hot innermost loop is kept within as few of as its length allows, 0 for none |
 | **returns** | the order its blocks are emitted in, which `lay` takes, or why it has none |
 
