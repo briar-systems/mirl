@@ -9,6 +9,31 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.15] - 2026-12-30
+
+### Added
+
+- The `fusion` pass can replace two loops with one when the first fills a private array and the second reduces its elements in the same order. The new loop passes each integer straight to the reduction without storing the array (#1603).
+
+### Changed
+
+- A select with a known condition becomes the chosen arm, even when neither arm is constant (#1577).
+- A search up to a variable limit can read a vector at a time when the whole prefix it might read is known to be readable (#1580).
+- Loops that count packed flags or take the exclusive-or of their indices can work a byte at a time. This includes subranges, clear flags and shifted index fields (#1581, #1584).
+- An indirect call whose target becomes known by inlining can itself be inlined (#1600).
+- A loop that overwrites a whole slot can make an earlier fill redundant (#1601). A loop over a private array and an unrelated pointer no longer needs to test them for overlap, so it can write a returned array directly to the result (#1602).
+- Adjacent byte loads from the same fresh allocation can become one word load (#1616).
+- Loop parameters can share registers with the values passed to them before edge copies are ordered (#1579). A short latch can fall through to the loop header rather than jump a second time (#1582).
+- After removing a spill back to the same slot, the compiler can also remove the reload if every path overwrites its register before reading it (#1583).
+
+### Fixed
+
+- A speculative vector load could fault by relying on the alignment of a scalar load the loop skipped (#1586). A vectorised loop could form an address outside the address space by applying part of an index ahead of the loop (#1587).
+- Moving a loop access could rely on a guard that had not run yet or form an invalid intermediate pointer even though the final address was valid (#1592, #1593).
+- Register analysis could miss a physical register in an address that also used a frame slot or a virtual register (#1594).
+- On allocation failure the back end could try to group incomplete lists instead of returning the error (#1589).
+- A returned slot could require stronger alignment than the caller provides (#1607). Passing or returning an aggregate could assume the source was as aligned as the destination (#1608).
+
 ## [0.35.14] - 2026-12-29
 
 ### Added
