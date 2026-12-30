@@ -135,3 +135,33 @@ catalog's to say and no pass reads the catalog, and never ordered. its opcode
 row writes, so no pass removes, merges or moves it, and the record only orders
 the accesses around it: a row that orders accesses, or does more than it
 accesses, is declared reading and writing, which holds every access in place.
+
+## Whole-slot overwrites
+
+`mirl.pass.analysis.overwrite.producer` asks about one loop of the body,
+using its memory and induction analyses at the same revision. A result
+proves that from the end of `entry`, the unconditional preheader, to any
+normal exit, `store` writes each byte of `slot` once and nothing else in
+the loop accesses it. It does not say what may read the slot before that
+edge or whether the loop's other effects or traps can be reordered.
+
+The header tests `index` against a positive constant before each trip. The
+counter starts at zero and advances by one up to the bound, which fits in
+both signed and unsigned order. The continuing edge runs straight back to
+the test through a single plain scalar store. Its affine byte offset at the
+store must be `index * width`, where `width` is the full scalar size in
+bytes. The product of the trip count and width, computed wide, must equal
+the allocation size and fit a signed address displacement. A range of
+possible addresses alone would not prove that every byte was written.
+
+The allocation is outside the loop, never escapes and has no kept,
+volatile or secret-offset access. The proof checks the header as well as
+the trip for lifetime markers, other writes, ordered effects and reads
+that might reach the slot. It changes neither the body nor any access's
+`Extent`: each dynamic store still writes only its own bytes.
+
+Dead store elimination stops backward liveness for that slot only on the
+edge out of `entry`. The back edge still carries liveness from later reads
+to the producer store. Reads in the preheader and on paths around it still
+keep earlier writes live. Only writes already eligible for removal by DSE
+can go, and DSE still skips constant-time functions.

@@ -67,7 +67,7 @@ O(s g) at worst, over s s bits.
 
 Source: [`src/machine/frame/share.mach`](../../../../src/machine/frame/share.mach)
 
-Uses types from [`mirl.ir.global`](../../ir/global.md).
+Uses types from [`mirl.ir.global`](../../ir/global.md), [`mirl.machine.frame.code`](code.md).
 
 | Functions | |
 | :--- | :--- |
@@ -80,7 +80,7 @@ Uses types from [`mirl.ir.global`](../../ir/global.md).
 ### share
 
 ```mach
-pub fun share(a: *std.allocator.Allocator, f: *Function, lists: Slice[Slice[mirl.ir.global.Range]], timed: bool, out: *std.collections.vector.Vector[Slot]) err[std.allocator.Error]
+pub fun share(a: *std.allocator.Allocator, f: *Function, bound: *mirl.machine.frame.code.Admitted, lists: Slice[Slice[mirl.ir.global.Range]], timed: bool, out: *std.collections.vector.Vector[Slot]) err[std.allocator.Error]
 ```
 
 share the frame slots of an allocated function whose contents are never
@@ -90,6 +90,7 @@ live at once, as the module header says
 | :--- | :--- |
 | `a` | the allocator the sharing works in |
 | `f` | the allocated function, every virtual register replaced by its location, whose slots and operands are rewritten in place |
+| `bound` | the frame code of the allocated function |
 | `lists` | the module's lists of public byte ranges, which its slots' statements name by id |
 | `timed` | whether the function requires constant time, which holds a group's members to one size, one secrecy, the same public bytes and all letting their address out or none |
 | `out` | filled with the slots that share another's storage, ascending, which nothing names any more and the frame lays out none of |

@@ -1,8 +1,11 @@
 # width and tail eligibility
 
+use mirl.ir.cfg.membership;
 use mirl.ir.function.Body;
+use mirl.ir.id.Block;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.InstructionData;
+use mirl.ir.opcode.table;
 use mirl.ir.type.format.Format;
 use mirl.ir.type.table.Type;
 use mirl.ir.type.table.integer_bits;
@@ -16,10 +19,13 @@ use mirl.opt.vectorise.model.Stream;
 use mirl.opt.vectorise.pairs;
 use mirl.opt.vectorise.route.lane_bits;
 use mirl.pass.analysis.memory;
+use mirl.pass.analysis.range;
+use mirl.pass.analysis.range.Range;
 use mirl.pass.refusal;
 use mirl.target.capability.LaneType;
 use mirl.target.steps;
 use units: mirl.target.vector;
+use mirl.transform.emit;
 use mirl.transform.packs;
 use mirl.transform.trip.Span;
 use std.allocator;
@@ -113,6 +119,44 @@ pub fun level_ok(x: *Run, s: *Shape, list: *vector.Vector[Pair], count: u32) boo
     ret true;
 }
 
+# the indices a unit step may visit given the range of the limit at entry. an ordered test below the start runs
+# no trips, but an unequal test would step through zero to reach that limit
+# ---
+# s:     loop shape
+# low:   constant nonnegative start
+# limit: unsigned range on the entering edge
+# bits:  width of the stepping parameter, at most 64
+# ret:   the covering interval, none where empty or the count may wrap
+fun load_cover(s: *Shape, low: u64, limit: *Range, bits: u32) opt[Span] {
+    if (s.compare == table.NE && limit.lo[0] < low) { ret opt[Span].none{}; }
+
+    # include a closed limit before checking that signed and unsigned tests agree up to the exclusive end
+    val high: i128 = limit.hi[0]::i128 + s.closed::i128;
+    if (high <= low || high >= (1::i128 << (bits - 1))) { ret opt[Span].none{}; }
+    ret opt[Span].some{Span{low: low, high: high::u64}};
+}
+
+# the span of a fixed loop or extracted search, otherwise a cover for speculative loads only. even where no
+# exit is taken the loop may run fewer trips, so the cover never becomes `Counter.span`
+# ---
+# x:    pass state
+# s:    loop shape
+# span: known span, if any
+# bits: width of the stepping parameter, at most 64
+# ret:  the indices to check for readability, none where not bounded, or why the query was refused
+fun load_extent(x: *Run, s: *Shape, span: opt[Span], bits: u32) res[opt[Span], refusal.Error] {
+    if (sel span.some) { ret res[opt[Span], refusal.Error].ok{span}; }
+    val start: opt[i64] = emit.signed_in(x.c.m, body_of(x), s.start);
+    if (sel start.none) { ret res[opt[Span], refusal.Error].ok{opt[Span].none{}}; }
+    if (start.some < 0) { ret res[opt[Span], refusal.Error].ok{opt[Span].none{}}; }
+
+    val from:  Block                          = membership.block_of(body_of(x), s.entering);
+    val limit: res[opt[Range], refusal.Error] = range.range_on(x.mem.r, s.limit, from, s.head);
+    if (sel limit.err)     { ret res[opt[Span], refusal.Error].err{limit.err}; }
+    if (sel limit.ok.none) { ret res[opt[Span], refusal.Error].ok{opt[Span].none{}}; }
+    ret res[opt[Span], refusal.Error].ok{load_cover(s, start.some::u64, ?limit.ok.some, bits)};
+}
+
 # the byte interval of a unit stride load. the first index is a word sum, but the interval from it must not
 # wrap: count the remaining elements rather than adding the displacement again to the exclusive bound
 # ---
@@ -131,19 +175,24 @@ fun load_bytes(sp: Span, offset: u64, size: u64, bits: u32) opt[Span] {
 }
 
 # whether every load stays in readable bytes even in lanes past an early exit. check each unit stride stream's
-# entire byte interval against its global or parameter promise (`mirl.pass.analysis.memory.spans`)
+# base, address chain and entire byte interval against its global or parameter promise (`mirl.pass.analysis.memory.spans`)
 # ---
 # x:   pass state
+# s:   loop shape
 # acc: ordered accesses
 # ret: whether the loads cannot fault, or why the query was refused
-pub fun loads_faultless(x: *Run, acc: *Accesses) res[bool, refusal.Error] {
-    if (sel acc.counter.span.none) { ret res[bool, refusal.Error].ok{false}; }
-    val bits: u32   = integer_bits(?x.c.m.types, body_of(x).values.data[acc.counter.iv].type);
-    var k:    usize = 0;
+pub fun loads_faultless(x: *Run, s: *Shape, acc: *Accesses) res[bool, refusal.Error] {
+    val bits: u32 = integer_bits(?x.c.m.types, s.word);
+    if (bits == 0 || bits > 64) { ret res[bool, refusal.Error].ok{false}; }
+    val extent: res[opt[Span], refusal.Error] = load_extent(x, s, acc.counter.span, bits);
+    if (sel extent.err)     { ret res[bool, refusal.Error].err{extent.err}; }
+    if (sel extent.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+
+    var k: usize = 0;
     for (k < acc.loads.len) {
         val a: *Stream = ?acc.loads.data[k].stream;
         if (a.series.index.terms.len != 0 || a.series.index.stride != 1) { ret res[bool, refusal.Error].ok{false}; }
-        val bytes: opt[Span] = load_bytes(acc.counter.span.some, a.series.index.constant, a.series.size, bits);
+        val bytes: opt[Span] = load_bytes(extent.ok.some, a.series.index.constant, a.series.size, bits);
         if (sel bytes.none) { ret res[bool, refusal.Error].ok{false}; }
         val res_safe: res[bool, refusal.Error] = memory.spans(x.mem, a.series.base, bytes.some.low::i64, bytes.some.high::i64);
         if (sel res_safe.err) { ret res_safe; }
@@ -151,6 +200,27 @@ pub fun loads_faultless(x: *Run, acc: *Accesses) res[bool, refusal.Error] {
         k = k + 1;
     }
     ret res[bool, refusal.Error].ok{true};
+}
+
+test load_cover__unequal_and_closed_limits_must_not_wrap {
+    var s:     Shape = Shape{compare: table.NE};
+    var limit: Range;
+    limit.hi[0] = 256;
+    val wraps: opt[Span] = load_cover(?s, 1, ?limit, 64);
+    if (sel wraps.some) { ret 1; }
+    limit.lo[0] = 1;
+    val open: opt[Span] = load_cover(?s, 1, ?limit, 64);
+    if (sel open.none)                               { ret 2; }
+    if (open.some.low != 1 || open.some.high != 256) { ret 3; }
+
+    s           = Shape{compare: table.LE_S, closed: true};
+    limit.lo[0] = 0;
+    val closed: opt[Span] = load_cover(?s, 1, ?limit, 32);
+    if (sel closed.none)                                 { ret 4; }
+    if (closed.some.low != 1 || closed.some.high != 257) { ret 5; }
+    limit.hi[0] = 0x7fff_ffff;
+    val past: opt[Span] = load_cover(?s, 1, ?limit, 32);
+    if (sel past.some) { ret 6; }
 }
 
 test load_bytes__only_the_first_index_may_wrap {

@@ -16,6 +16,7 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 
 | Functions | |
 | :--- | :--- |
+| [`copy_align`](#copy_align) | the alignment a copy from a load may assume at both addresses |
 | [`copy_flags`](#copy_flags) | what the reads of the copy of value `x` from the memory load `from` read state: public where the load states its access public and the value holds no secret, and coherent where the load is |
 | [`copied_from`](#copied_from) | the load a value that travels by reference is copied from, at the load: an aggregate's, when it is in the block of the instruction the value travels at and so runs once for each time that instruction does |
 | [`sent`](#sent-1) | a value that travels out, with its type, its shape and its secrecy |
@@ -46,6 +47,21 @@ a value about to travel and what it travels from
 | `secret` | `bool` | whether it is secret |
 
 ## Functions
+
+### copy_align
+
+```mach
+pub fun copy_align(w: *Work, from: Instruction, to: u64) u64
+```
+
+the alignment a copy from a load may assume at both addresses
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the function's work |
+| `from` | the load the copy stands for |
+| `to` | the destination's alignment in bytes |
+| **returns** | the lesser of the load's stated alignment and the destination's |
 
 ### copy_flags
 

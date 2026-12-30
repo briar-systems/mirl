@@ -1,0 +1,197 @@
+# whole-slot overwrites by scalar loops (doc/analysis/memory.md)
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.collections.slice.Slice;
+
+use constants: mirl.ct.global;
+use mirl.fold.word;
+use mirl.ir.body;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.membership;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.opcode.table;
+use mirl.ir.type.format;
+use types: mirl.ir.type.table;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Effect;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.memory.Place;
+use mirl.pass.analysis.read;
+use mirl.pass.analysis.slots;
+use mirl.pass.refusal;
+
+# a loop that writes each byte of one private slot exactly once before leaving, without reading it
+# ---
+# entry: the block outside the loop whose only edge enters its header
+# slot:  the alloca
+# store: the one store of each trip
+# index: the header parameter that counts the trips from zero by one
+# trips: the number of trips on the way to the exit
+# width: the bytes written on trip `index`, at byte offset `index * width`
+pub rec Producer {
+    entry: Block;
+    slot:  Instruction;
+    store: Instruction;
+    index: Value;
+    trips: u64;
+    width: u64;
+}
+
+# the only store on a straight path from the header's continuing edge back to the test. the header itself runs
+# once more than the trip, so no store there counts
+# ---
+# b:      the body
+# blocks: the counted loop, header first
+# ret:    the store, NO_INSTRUCTION where there is no such path or store
+fun trip_store(b: *Body, blocks: Slice[Block]) Instruction {
+    var store: Instruction = NO_INSTRUCTION;
+    var k:     usize       = 1;
+    for (k < blocks.size) {
+        val block: Block = blocks.data[k];
+        if (b.instructions.data[b.blocks.data[block].last].opcode != table.BR) { ret NO_INSTRUCTION; }
+        var i: Instruction = b.blocks.data[block].first;
+        for (i != NO_INSTRUCTION) {
+            val d: *InstructionData = ?b.instructions.data[i];
+            if (d.opcode == table.STORE) {
+                if (store != NO_INSTRUCTION) { ret NO_INSTRUCTION; }
+                store = i;
+            }
+            i = d.next;
+        }
+        k = k + 1;
+    }
+    ret store;
+}
+
+# whether a scalar fills the store without padding and is not an unspecified constant
+# ---
+# mem:  the function's memory analysis
+# b:    its body
+# v:    the stored value
+# size: the bytes of the store
+# ret:  whether it does
+fun scalar(mem: *Memory, b: *Body, v: Value, size: u64) bool {
+    if (body.unspecified(mem.m, b, v)) { ret false; }
+    val res_shape: res[types.Shape, types.Error] = types.shape(?mem.m.types, b.values.data[v].type);
+    if (sel res_shape.err)        { ret false; }
+    if (sel res_shape.ok.integer) { ret res_shape.ok.integer.width == size::u128 * 8; }
+    if (sel res_shape.ok.float) {
+        val opt_row: opt[format.Row] = format.row(res_shape.ok.float.format);
+        if (sel opt_row.some) { ret opt_row.some.width == size::u128 * 8; }
+    }
+    ret false;
+}
+
+# the header, including its last test, and the trip have no other way to reach the slot. a place with no known
+# base might still be formed from the slot. a root pointer cannot be, since the slot never escapes
+# ---
+# mem:    the function's memory analysis
+# b:      its body
+# blocks: the whole loop
+# store:  the one plain store
+# slot:   the alloca it writes
+# ret:    whether the store alone reaches the slot, or why a query was refused
+fun alone(mem: *Memory, b: *Body, blocks: Slice[Block], store: Instruction, slot: Instruction) res[bool, refusal.Error] {
+    var k: usize = 0;
+    for (k < blocks.size) {
+        var i: Instruction = b.blocks.data[blocks.data[k]].first;
+        for (i != NO_INSTRUCTION) {
+            val d: *InstructionData = ?b.instructions.data[i];
+            if (table.marks(d.opcode)) { ret res[bool, refusal.Error].ok{false}; }
+            if (i != store) {
+                val res_effect: res[Effect, refusal.Error] = memory.effect_of(mem, i);
+                if (sel res_effect.err) { ret res[bool, refusal.Error].err{res_effect.err}; }
+                var e: Effect = res_effect.ok;
+                fin { memory.dnit(?e); }
+                if (e.ordered || e.writes || e.anywhere) { ret res[bool, refusal.Error].ok{false}; }
+                var j: usize = 0;
+                for (j < e.places.len) {
+                    val base: memory.Base = e.places.data[j].base;
+                    if (sel base.unknown)                   { ret res[bool, refusal.Error].ok{false}; }
+                    if (sel base.slot && base.slot == slot) { ret res[bool, refusal.Error].ok{false}; }
+                    j = j + 1;
+                }
+            }
+            i = d.next;
+        }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# a whole-slot overwrite from the end of the preheader to the loop's exit. this says nothing about reads in the
+# preheader or about whether other effects of the trip may be moved
+# ---
+# mem: the function's memory analysis
+# b:   its body
+# ind: its inductions, at the same revision
+# lp:  the loop in `mem.r.l`
+# ret: the overwrite, none where not proved, or why a query was refused
+pub fun producer(mem: *Memory, b: *Body, ind: *Inductions, lp: u32) res[opt[Producer], refusal.Error] {
+    val none:      res[opt[Producer], refusal.Error] = res[opt[Producer], refusal.Error].ok{opt[Producer].none{}};
+    val opt_count: opt[induction.Counted]            = induction.counted(ind, lp);
+    if (sel opt_count.none) { ret none; }
+    val c:    induction.Counted = opt_count.some;
+    val step: induction.Step    = ind.steps.data[c.step];
+    if (c.early || c.next || !c.left || c.leaves || step.step != 1)                  { ret none; }
+    if (sel c.start.none)                                                            { ret none; }
+    if (c.compare != table.LT_U && c.compare != table.LT_S && c.compare != table.NE) { ret none; }
+
+    # a positive bound read signed fits both orders, including the final increment and test
+    val res_start: res[read.Konst, module.Error] = read.konst(mem.m, b, c.start.some);
+    if (sel res_start.err)                                     { ret res[opt[Producer], refusal.Error].err{refusal.Error.ir{res_start.err}}; }
+    if (!res_start.ok.ok || !word.is_zero(res_start.ok.value)) { ret none; }
+    val opt_bound: opt[i64] = constants.constant_of(mem.m, b, c.bound);
+    if (sel opt_bound.none)  { ret none; }
+    if (opt_bound.some <= 0) { ret none; }
+    val trips: u64 = opt_bound.some::u64;
+
+    # counted gives one latch and start gives one outside edge. require an unconditional preheader
+    val blocks: Slice[Block] = loops.body(mem.r.l, lp);
+    val head:   Block        = blocks.data[0];
+    val preds:  Slice[Block] = graph.predecessors(mem.r.g, head);
+    if (head == graph.entry(mem.r.g) || preds.size != 2) { ret none; }
+    var entry: Block = preds.data[0];
+    if (loops.contains(mem.r.l, lp, entry))                                { entry = preds.data[1]; }
+    if (b.instructions.data[b.blocks.data[entry].last].opcode != table.BR) { ret none; }
+
+    val store: Instruction = trip_store(b, blocks);
+    if (store == NO_INSTRUCTION) { ret none; }
+    val res_effect: res[Effect, refusal.Error] = memory.effect_of(mem, store);
+    if (sel res_effect.err) { ret res[opt[Producer], refusal.Error].err{res_effect.err}; }
+    var e: Effect = res_effect.ok;
+    fin { memory.dnit(?e); }
+    if (!memory.plain_store(mem, store, e) || e.places.len != 1) { ret none; }
+    val p: Place = e.places.data[0];
+    if (!(sel p.base.slot))      { ret none; }
+    if (!p.sized || p.size == 0) { ret none; }
+    val slot: Instruction = p.base.slot;
+    if (slots.escaped(mem.addresses, slot) || slots.touched(mem.addresses, slot) || slots.moved(mem.addresses, slot))   { ret none; }
+    if (membership.holds(b, mem.r.l, lp, slot) || !scalar(mem, b, b.instructions.data[store].operands.data[1], p.size)) { ret none; }
+
+    # use the affine offset at the store, not the envelope of the addresses it might reach
+    if (!p.offset.has || p.offset.value != step.value || p.offset.constant != 0 || p.offset.scale::i128 != p.size::i128) { ret none; }
+    val opt_size: opt[u64] = slots.slot_size(?mem.layout, b, slot);
+    if (sel opt_size.none)                                                                            { ret none; }
+    if (trips::u128 * p.size::u128 != opt_size.some)                                                  { ret none; }
+    if (p.offset.bits == 0 || p.offset.bits > 64 || opt_size.some >= (1::u64 << (p.offset.bits - 1))) { ret none; }
+    val res_alone: res[bool, refusal.Error] = alone(mem, b, blocks, store, slot);
+    if (sel res_alone.err) { ret res[opt[Producer], refusal.Error].err{res_alone.err}; }
+    if (!res_alone.ok)     { ret none; }
+    ret res[opt[Producer], refusal.Error].ok{opt[Producer].some{Producer{entry: entry, slot: slot, store: store, index: step.value, trips: trips, width: p.size}}};
+}
