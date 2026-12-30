@@ -105,6 +105,11 @@ earlier trip it must follow. where the trip itself makes the store before the lo
 does, a load of the very element its trip stored is out of order too, so the second must not lie below the first by
 less than an element either (`Pair.back`). a loop of several stores is one of more pairs and nothing else.
 
+A load whose entire run lies in a fixed global is apart from every store, for a copy as for a pair of lane streams
+(`levels.fixed_loads`). the exact trip span gives the byte interval as for a speculative load, but a cover of a
+variable limit does not count. `memory.fixed_span` checks the address chain and all those bytes without any block's
+ranges, on the same root the original access named. neither the root alone nor bounds for one trip suffice.
+
 What is known of two streams before the loop runs decides their overlap without a test: two streams in distinct
 objects (`mirl.pass.analysis.memory.independent`: two slots, or two globals that nothing elsewhere may stand for) never
 share an element, and two of one base whose indices differ by a constant lie that many elements
