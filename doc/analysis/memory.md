@@ -144,3 +144,9 @@ volatile or secret-offset access. The proof checks the header as well as
 the trip for lifetime markers, other writes, ordered effects and reads
 that might reach the slot. It changes neither the body nor any access's
 `Extent`: each dynamic store still writes only its own bytes.
+
+Dead store elimination stops backward liveness for that slot only on the
+edge out of `entry`. The back edge still carries liveness from later reads
+to the producer store. Reads in the preheader and on paths around it still
+keep earlier writes live. Only writes already eligible for removal by DSE
+can go, and DSE still skips constant-time functions.
