@@ -13,6 +13,10 @@ its slot, keeps it in memory. a place nothing of the loop writes is invariant, w
 
 The place shared by those accesses is found at the header (`memory.effect_at`), before any test of the trip.
 Even a constant offset proved only past such a test cannot justify a load on entry, a reload or a store on exit.
+The first access represents the group's bytes, not the pointer a new access may use. Each candidate load
+must justify its own address. For a place that does not move, the chosen load supplies the address of every
+new access, including a reload after a call, a store before one and a store on exit. If no entry value is
+needed, a reload still needs a proven load address.
 
 a place that does not move and lies in a private slot (`memory.Place.private`) is lent to each call of the loop that
 reaches it, one neither ordered nor kept: the slot's address escapes only to calls that keep it within the call, so
@@ -37,8 +41,8 @@ where the loop's own access would not have first: a load of the place stands in 
 instruction that traps or writes, plain reads whose one trap is a fault aside, as loop invariant code motion asks of a
 load it moves (`mirl.opt.instance.past`), the loads of other places
 carried before it in the same order passed over, or the place lies inside a global or a promised range
-(`memory.contains`) or a slot (`memory.framed`). a place whose first access in the header is a store needs no load,
-since every trip stores it before reading it.
+or a slot, with every pointer it is formed through also in range (`memory.moved`). a place whose first access
+in the header is a store needs no load, since every trip stores it before reading it.
 
 A load that runs on every entry proves its stated alignment. readable or writable bytes alone do not. a copy made
 where its original may not run, including a reload or a store on exit, uses at most the alignment the address or
@@ -65,8 +69,9 @@ that may run anywhere. it is made where the header rule above holds, where the p
 inside a readable range, or where the block that enters the header reached all of its bytes with an unmasked
 access followed up to the block's branch by nothing that may end that memory's life: a call, an access of no stated
 size or reaching anywhere, or one ordered against others (`memory.covers`). the copy takes only the alignment
-proved on every incoming edge. `memory.moved` resolves the incoming argument in the block the edge leaves
-and substitutes it in the place proved at the header.
+proved on every incoming edge. `memory.moved` and `memory.covers` walk the actual load address in the block
+each edge leaves, substituting all the header arguments that form its pointer and integer steps, including
+those that disappear from the final offset.
 
 a carried place that does not move may also leave its stores to the loop's exits, so a trip keeps it in a register
 alone. that needs a load of it on entry to the header, as above, and no instruction of the loop but its own accesses
