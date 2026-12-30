@@ -92,6 +92,9 @@ where the lanes are its own in order, where the shuffle takes fewer shuffles, ex
 the extracts nothing else reads, as the vector legalisation will take it (`mirl.target.shuffled.steps`). this runs
 only ahead of the legalisations, which take a wide shuffle apart (`Context.family`).
 
+a `select` whose condition is constant takes the chosen arm even where that arm is not constant. this includes
+a condition decided by the ranges of a comparison, as when a masked shift count is capped before truncation.
+
 truths (`mirl.opt.truth`): an equality or inequality of a truth widened by `ext.u` or `ext.s` against zero or its true
 value is the truth or its negation, an equality or inequality with a constant of a `select` whose arms are constants,
 or selects of them in turn, is the condition, its negation or a constant, and of nested ones the select of the
