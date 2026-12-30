@@ -19,6 +19,7 @@
 | [`fixed`](fixed.md) | reads of fixed globals: where an address lands in a global the program never writes, and the constant its initial value holds there |
 | [`fold`](fold.md) | constant folding: an operation on constants becomes the constant it computes, a branch on a constant condition becomes a jump, and a block parameter every edge passes one value for, or the parameter itself, becomes that value: any constant, and a value that is no constant where two or more edges enter |
 | [`forward`](forward.md) | load elimination past common subexpressions: a load of the bytes a store on its one way in just wrote is the value the store wrote |
+| [`fusion`](fusion.md) | forward a private array between two consecutive counted loops (doc/analysis/fusion.md) |
 | [`held`](held.md) | the accesses a pass holds as it walks, indexed by the base and offset of the place of each, so an access asks only those it may alias |
 | [`hoist`](hoist.md) | constant hoisting: a constant the target makes again each time it is read, read inside a loop, is made once ahead of it and carried through the loop as a parameter of its header |
 | [`idle`](idle.md) | idle loop removal: a loop that ends, has no effect and computes nothing read after it is entered no more, each edge into it going on to the block it leaves to (doc/analysis/idle.md) |
