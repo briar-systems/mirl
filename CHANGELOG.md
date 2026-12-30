@@ -28,6 +28,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ### Fixed
 
+- Asking for debug information no longer changes which loop parameters share registers or which copies the loop entry shares with the latch. The debugger reports a value as unavailable if another parameter may have overwritten it or the two paths disagree (#1622, #1623).
 - A speculative vector load could fault by relying on the alignment of a scalar load the loop skipped (#1586). A vectorised loop could form an address outside the address space by applying part of an index ahead of the loop (#1587).
 - Moving a loop access could rely on a guard that had not run yet or form an invalid intermediate pointer even though the final address was valid (#1592, #1593).
 - Register analysis could miss a physical register in an address that also used a frame slot or a virtual register (#1594).
