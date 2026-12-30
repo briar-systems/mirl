@@ -22,7 +22,7 @@ positions, and where the initial value holds a specialization constant, whose va
 
 Source: [`src/opt/fixed.mach`](../../../src/opt/fixed.mach)
 
-Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
+Uses types from [`mirl.fold.record`](../fold/record.md), [`mirl.pass.refusal`](../pass/refusal.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -33,6 +33,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | :--- | :--- |
 | [`at`](#at-1) | where an address lands in a fixed global: the steps that form it (`mirl.target.steps`) start from the global's address constant and each moves it by a known distance, and that constant's own offset wraps with them |
 | [`read_at`](#read_at) | where a load of a fixed global, or a member an `extract` takes of the aggregate one gave, reads, and the type it reads there, none for any other instruction |
+| [`probe`](#probe) | read a number or vector of numbers without making an IR value |
 | [`read`](#read) | the constant of type `ty` a fixed global's initial value holds where `a` lands, as a value of the function that instruction `at` may read in place of its result, none where the read is refused |
 
 ---
@@ -46,6 +47,7 @@ pub rec At {
     global: Global;
     offset: i64;
     space:  u32;
+    bits:   u32;
 }
 ```
 
@@ -56,6 +58,7 @@ where an address lands in a fixed global
 | `global` | `Global` | the global |
 | `offset` | `i64` | the byte it lands at, from the global's start |
 | `space` | `u32` | the address space of the address |
+| `bits` | `u32` | the width at which its offsets wrap |
 
 ### Reader
 
@@ -106,6 +109,22 @@ pub fun read_at(r: *Reader, d: *InstructionData, ty: *Type) opt[At]
 
 where a load of a fixed global, or a member an `extract` takes of the aggregate one gave, reads, and the type it
 reads there, none for any other instruction. the load is neither volatile nor kept
+
+### probe
+
+```mach
+pub fun probe(r: *Reader, a: At, ty: Type) res[opt[mirl.fold.record.Value], mirl.pass.refusal.Error]
+```
+
+read a number or vector of numbers without making an IR value. the caller proves the address and that the
+access is plain. a relocation touching any byte rules the read out
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the reader |
+| `a` | a position derived from `at`, with any further steps taken at its address width |
+| `ty` | the type read |
+| **returns** | the number in the reader's scratch storage, none where the read is refused, or the failure |
 
 ### read
 

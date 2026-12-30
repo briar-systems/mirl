@@ -12,6 +12,7 @@ The parts sit under `mirl.opt.unroll`, one module per form and one per kind of k
 |---|---|
 | `mirl.opt.unroll` | the pass, the choice of a form per loop, and the rule by which a loop is left alone |
 | `mirl.opt.unroll.full` | the full form's plan (`full_of`) and the trips it reads off a constant start and bound |
+| `mirl.opt.unroll.fields` | the price of a full form without early exits and the folds that pay for it |
 | `mirl.opt.unroll.pair` | the pair form's plan (`paired_of`) and its run (`run_paired`) |
 | `mirl.opt.unroll.chain` | the reduction ring: the chains a pass of the pair form keeps one per copy |
 | `mirl.opt.unroll.few` | whether every way into a counted loop leaves fewer trips than a pass of the pair form runs |
@@ -83,10 +84,9 @@ one, or one past the copies. a value read after it is routed through the exit bl
 
 ## The full form
 
-the full form: a counted loop that other blocks leave too, which the pair form does not take, whose every entry
-passes one constant start and whose bound is a constant, runs its every trip as a chain of copies, one per trip. each
-trip's value of the stepping parameter is the start plus its steps, so the outcome of each trip's test is known, read
-off that value at the parameter's width and the compare's signedness: the copies whose test stays jump on to the next
+the full form: a counted loop whose every entry passes one constant start and whose bound is a constant runs as a
+chain of copies, one per trip. each trip's stepping parameter is the start plus its steps, so the test's outcome
+is known at the parameter's width and the compare's signedness: the copies whose test stays jump on to the next
 copy, the first whose test leaves only leaves, and the loop itself goes. each copy's stepping parameter is the
 constant its trip reads, and each copy keeps every other exit as a branch out of it, so the chain leaves after
 exactly the trips the loop left after, at the exit it left at. it takes a loop whose trips are at most MOST and whose
@@ -94,6 +94,18 @@ copies hold at most BUDGET instructions together, as the lane form's chain does,
 up to its trips in copies only where the bound is small. its exits may leave to several blocks, each entered from the
 loop alone, as a `brk` and the test leave to blocks of their own: a value read after it is read through parameters
 of those blocks and, where paths from several of them join, of the block they join at (`mirl.transform.region.close`).
+
+a loop with other exits takes this form ahead of the pair form, which does not take such a loop. without other exits
+it takes it only for two to eight trips from one entry, a header testing the stepping parameter alone ahead of a
+straight-line body, and a fold on every trip. the body reads up to four scalar floats from one row of a fixed table,
+selected by a stepping index or the byte offset strength reduction made of it. `mirl.opt.fixed.probe` reads every
+field at every trip as the folder would, and the folder must give a number for one direct sum, difference, product or
+quotient of those reads on every trip, under the build's float rules. the query makes no IR and follows no result.
+
+the copies together may leave at most three times SIZE instructions of the body. charge each read for a possible
+constant pool reference and take off only its single-use member address and the one operation proved to fold. the
+original size and copy limits still apply before these deductions. spreading and the following passes make the same
+edits as for other full forms, without changing the order of the remaining float operations.
 
 ## The lane form
 

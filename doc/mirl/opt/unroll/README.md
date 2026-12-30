@@ -18,7 +18,8 @@ The directory's root module is [`mirl.opt.unroll`](../unroll.md).
 | [`copies`](copies.md) | the edits every form of the unroller makes on the copies of a loop it made with `mirl.ir.cfg.copy.region`: finding a copy, turning a copy's test into a jump, and reading a value of the loop after it |
 | [`counted`](counted.md) | what the forms of the unroller, the lane pass and the removal of idle loops read of a counted loop (`mirl.pass.analysis.induction`): the relation it stays under, whether its test leaves at a value, its bound as the loop stands, and a number at the width of its stepping parameter (doc/analysis/unroll.md) |
 | [`few`](few.md) | the loop of few trips: a counted loop every way into which leaves fewer trips than a pass of its copies runs, as the loop for the rest a loop over vectors leaves |
-| [`full`](full.md) | the full form: a counted loop of a few known trips that other blocks leave too, run as one copy per trip and the loop itself gone (doc/analysis/unroll.md) |
+| [`fields`](fields.md) | the price of spreading a straight-line loop over a fixed table |
+| [`full`](full.md) | the full form: a counted loop of a few known trips, run as one copy per trip and the loop itself gone (doc/analysis/unroll.md) |
 | [`once`](once.md) | the once form: any loop no other form takes is copied once, so each trip runs the loop's body and then the copy's, each keeping its every exit test (doc/analysis/unroll.md) |
 | [`pair`](pair.md) | the pair form: a counted loop run as passes of two trips, or of `WAYS` where it carries a reduction, with one test per pass (doc/analysis/unroll.md) |
 | [`spread`](spread.md) | a loop run as copies each of which runs one trip at a value of its stepping parameter it knows: the plan the full form (`mirl.opt.unroll.full`) and the lane form (`mirl.opt.lanes`) both make, and `run_spread`, which runs either (doc/analysis/unroll.md) |
