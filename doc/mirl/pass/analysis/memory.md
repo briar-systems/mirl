@@ -331,9 +331,10 @@ and over how many steps
 
 ```mach
 pub rec Region {
-    base:   Base;
-    memory: opt[u32];
-    proved: u64;
+    base:    Base;
+    private: bool;
+    memory:  opt[u32];
+    proved:  u64;
 }
 ```
 
@@ -342,6 +343,7 @@ facts that hold across every execution of a memory access
 | Field | Type | |
 | :--- | :--- | :--- |
 | `base` | `Base` | allocation or pointer root |
+| `private` | `bool` | the base is a private slot (`Place.private`) |
 | `memory` | `opt[u32]` | target memory containing the access |
 | `proved` | `u64` | proof sides in scope at the access |
 

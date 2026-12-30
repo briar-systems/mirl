@@ -10,14 +10,16 @@ through them stops at, a root: a parameter or the result of an operation no
 rule follows, such as a load. two accesses
 through distinct allocations never alias, two through one base or one root
 alias when their byte ranges overlap, and every other pair may alias: an
-unknown base, a root against any other base, since a pointer may point into
+unknown base, a root against a base it may reach, since a pointer may point into
 a global or an escaped slot, an offset no rule follows or a size the
 operation does not state. ahead of all of it, two accesses whose addresses
 are in address spaces the target states different memories of
 (`mirl.target.capability.Space`) never alias, whatever their bases: a
 pointer into a space points into that space's memory. `independent` compares a store and another access across iterations. It uses
-distinct storage or a scoped proof covering every pair of trips. A comparison
-of offsets on a single trip cannot establish that result.
+distinct storage or a scoped proof covering every pair of trips. `region` keeps
+whether a slot is private: no separate root value can reach it on any trip,
+but an unknown base may still be an address formed from it. a comparison of
+offsets on a single trip cannot establish independence.
 
 A pointer offset is a signed byte count, and it is followed at the width of
 the pointer in the address's space, the target's, never a fixed one, since
