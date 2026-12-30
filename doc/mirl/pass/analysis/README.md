@@ -24,6 +24,7 @@ The directory's root module is [`mirl.pass.analysis`](../analysis.md).
 | [`live`](live.md) | liveness of ir values: which values are live into and out of each block |
 | [`memory`](memory.md) | resolve memory accesses, alias relationships and scoped proofs (doc/analysis/memory.md) |
 | [`named`](named.md) | what names each function of a unit: how many references to it the unit's code and initial values hold, so a pass knows which functions only the unit's own references keep (`mirl.ir.linkage.object_kept`) nothing names and which one call names alone |
+| [`overwrite`](overwrite.md) | whole-slot overwrites by scalar loops (doc/analysis/memory.md) |
 | [`power`](power.md) | powers of two: whether an integer value holds exactly one set bit where a block reads it |
 | [`range`](range.md) | value ranges: the unsigned bounds of an integer value where a block reads it |
 | [`read`](read.md) | what the analyses read of a function's values: a constant's number and the instruction that defines a value |
