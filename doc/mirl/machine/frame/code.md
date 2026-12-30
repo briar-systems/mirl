@@ -173,6 +173,7 @@ pub rec Width {
     class:    *masc.core.register.Class;
     bits:     masc.core.quantity.Scaled;
     load:     *Row;
+    fills:    bool;
     store:    *Row;
     offset:   bool;
     most:     u32;
@@ -187,6 +188,7 @@ one width the code loads and stores a register of a class at
 | `class` | `*masc.core.register.Class` | the class, by the handle masc publishes for it |
 | `bits` | `masc.core.quantity.Scaled` | the bits it moves, scaled as masc states widths |
 | `load` | `*Row` | the row loading them into a register |
+| `fills` | `bool` | whether a load narrower than the register is known to write every remaining bit without reading it |
 | `store` | `*Row` | the row storing them from a register |
 | `offset` | `bool` | whether its rows take an offset beside the base register, else the base register alone holds the address |
 | `most` | `u32` | the most scratches one load or store at it takes, at any offset. a width of 0 never goes through a scratch, so nothing tries one |
