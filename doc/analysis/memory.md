@@ -84,11 +84,16 @@ fields of the records of one array do at any two indices. an offset no range
 bounds may wrap at the pointer's width, which keeps only the power of two in
 that stride. the bounds hold
 only what the ranges prove, so an index no range bounds bounds nothing: the
-analysis never takes an index to stay within its array. an access at a
-constant offset inside a global the module defines cannot fault
-(`contained`). one at the offset of a value cannot where the ranges keep the
-whole of it inside, asked of the block it would move to and not of its own
-(`contained_at`), since a test between the two bounds the value only past it.
+analysis never takes an index to stay within its array.
+
+Even a constant offset may depend on a test: two terms can cancel only after
+a range proves a narrow operation does not wrap. dropping `Place.starts`
+does not undo that cancellation. `effect_of` finds places at the instruction,
+`effect_at` at the block where it would run instead. `covered` asks there of
+both accesses, since the earlier one must prove both the bytes and their
+alignment. `contained_at` gives the alignment the addresses prove there if
+all the bytes lie inside readable globals or promised ranges. `contained`
+asks only of constant offsets found without any block's ranges.
 
 What an instruction does to memory is read from its opcode row alone: the row
 says whether it reads or writes, its operands' roles say which addresses it

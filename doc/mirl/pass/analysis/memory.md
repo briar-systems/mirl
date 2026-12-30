@@ -13,7 +13,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`Base`](#base) | `tag` | the allocation an address is built from |
 | [`Origin`](#origin) | `rec` | a fresh object an address is built from |
 | [`Offset`](#offset) | `rec` | an offset in bytes: scale times a value, plus a constant |
-| [`Place`](#place) | `rec` | where an access lands |
+| [`Place`](#place) | `rec` | where an access lands at the block of the query |
 | [`Alias`](#alias) | `tag` | whether two accesses may touch the same bytes |
 | [`Effect`](#effect) | `rec` | what an instruction does to memory |
 | [`Memory`](#memory) | `rec` | the memory analysis of one function |
@@ -45,16 +45,17 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`region`](#region-1) | discard offsets and bounds that may only hold within a single iteration |
 | [`stream_region`](#stream_region) | resolve a stream once at its original access, before transforming the loop |
 | [`independent`](#independent) | whether a store and another access cannot interfere, even on different trips |
-| [`contained`](#contained) | whether an instruction cannot fault wherever it runs: every access it makes lies, at a constant offset and of a stated size, inside a global the module defines or declares, that no definition elsewhere replaces, that is not thread-local and that states no section |
-| [`contained_at`](#contained_at) | whether every byte an instruction reaches lies inside globals as `contained` asks, where the instruction runs at the end of block `at` instead of its own |
-| [`contains`](#contains) | whether every byte of a place, at a constant offset from its base, lies inside a global an access to which cannot fault wherever it runs, as `contained` asks of each place of an instruction |
-| [`framed`](#framed) | whether every byte of a place, at a constant offset from its base, lies inside a slot of the function, whose storage the frame holds from entry to return, so a read of it cannot fault wherever it runs |
+| [`contained`](#contained) | whether all the bytes an instruction reaches are readable wherever it runs |
+| [`contained_at`](#contained_at) | the alignment proved by the addresses of an instruction's accesses if all their bytes are readable at block `at` |
+| [`contains`](#contains) | whether a place lies at a constant offset inside a readable global or promised range |
+| [`framed`](#framed) | whether every byte of a place, at a constant offset from its base, lies inside a slot of the function, whose storage the frame holds from entry to return |
 | [`live_from`](#live_from) | whether a place lies inside a private slot (`framed`, `Place.private`) whose storage is the slot's own at every point block `at` reaches: no marker ends it, and none begins it or one that begins it dominates `at` |
 | [`spans`](#spans) | whether the bytes from `from` up to, not including, `to` past an address, at a constant offset from its base, lie inside a global an access to which cannot fault wherever it runs, as `contained` asks of an instruction's accesses, so an access a pass makes to any of them may run where no access of the program reached them |
 | [`covered`](#covered) | whether every byte an access reaches was reached by another access, at an address that access's alignment already holds of it, so that once the other ran without a fault this one cannot fault either: each place of `i` lies, with a stated size, inside a place of `by` with a stated size, from the same base, the same multiple of the same value and both within one span of offsets, and the alignment `i` states divides the one `by` states and the distance between their starts |
-| [`covers`](#covers) | whether access `by` reached every byte of place `p` at an address an access of `p` at alignment `align` holds of it, so that such an access, made after `by`, cannot fault where `by` did not: what `covered` asks of each place of an instruction, of a place no instruction need make yet |
-| [`moved`](#moved) | where an access at place `p` lands when value `from`, which its address is formed from as its base or as the value its offset is a multiple of, is value `to` instead: the place the same address formed from `to` reaches, as a walk of `to` where no access stands follows it, none where `from` is neither or the sum leaves a signed number of the pointer's width |
-| [`effect_of`](#effect_of) | what an instruction does to memory |
+| [`covers`](#covers) | whether an earlier access reached a place at the requested alignment |
+| [`moved`](#moved) | substitute an incoming value in a place proved at the block it enters |
+| [`effect_of`](#effect_of) | what an instruction does to memory in its own block |
+| [`effect_at`](#effect_at) | what an instruction does to memory with the ranges and proofs at another block |
 | [`dnit`](#dnit) | give back the storage of an effect |
 | [`conflicts`](#conflicts) | whether two instructions' effects must keep their order |
 | [`barriers_init`](#barriers_init) | no barriers, taking storage from `a` |
@@ -166,7 +167,8 @@ pub rec Place {
 }
 ```
 
-where an access lands
+where an access lands at the block of the query. even a constant offset may depend on a range there: two terms
+can cancel only after proving a narrow operation does not wrap. ask again at the destination before moving it
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -606,39 +608,30 @@ whether a store and another access cannot interfere, even on different trips
 pub fun contained(mem: *Memory, i: Instruction) res[bool, mirl.pass.refusal.Error]
 ```
 
-whether an instruction cannot fault wherever it runs: every access it makes
-lies, at a constant offset and of a stated size, inside a global the module
-defines or declares, that no definition elsewhere replaces, that is not
-thread-local and that states no section. a declaration states the type of
-its definition, so its bytes are there to read, unless it is weak, which the
-link may leave with no definition at all. it refuses an offset of a
-value, since the ranges that bound it hold where the access is and not where
-it may move to, a thread-local global, whose address comes from the thread
-pointer and may need a call to reach, and a global a stated section or a
-fixed offset places, which may be memory that needs setup before it is read
+whether all the bytes an instruction reaches are readable wherever it runs. even a constant offset must be
+found without any block's ranges. like `contains` this does not prove the instruction's stated alignment
 
 | Parameter | |
 | :--- | :--- |
 | `mem` | the analysis |
 | `i` | the instruction |
-| **returns** | whether it stays inside such globals, or why the query was refused |
+| **returns** | whether the bytes are readable, or why the query was refused |
 
 ### contained_at
 
 ```mach
-pub fun contained_at(mem: *Memory, i: Instruction, at: Block) res[bool, mirl.pass.refusal.Error]
+pub fun contained_at(mem: *Memory, i: Instruction, at: Block) res[opt[u64], mirl.pass.refusal.Error]
 ```
 
-whether every byte an instruction reaches lies inside globals as `contained` asks, where the instruction runs at the end
-of block `at` instead of its own. the offset of a value is followed and bounded there, by the ranges of the values it is
-computed from as they hold at that block, so a bound a test of the loop puts on an index is none
+the alignment proved by the addresses of an instruction's accesses if all their bytes are readable at block `at`.
+both the offset form and its bounds use only ranges that hold there
 
 | Parameter | |
 | :--- | :--- |
 | `mem` | the analysis |
-| `i` | the instruction, the values its addresses are computed from the same wherever it runs |
-| `at` | the block |
-| **returns** | whether it stays inside such globals, or why the query was refused |
+| `i` | the instruction, with the same operands |
+| `at` | the block where it would run |
+| **returns** | the common alignment, none unless contained, or why the query was refused |
 
 ### contains
 
@@ -646,8 +639,8 @@ computed from as they hold at that block, so a bound a test of the loop puts on 
 pub fun contains(mem: *Memory, p: Place) bool
 ```
 
-whether every byte of a place, at a constant offset from its base, lies inside a global an access to which cannot
-fault wherever it runs, as `contained` asks of each place of an instruction
+whether a place lies at a constant offset inside a readable global or promised range. like `framed`, `owned` and
+`place_align`, this answers only where the place's offset was proved
 
 ### framed
 
@@ -656,7 +649,7 @@ pub fun framed(mem: *Memory, p: Place) bool
 ```
 
 whether every byte of a place, at a constant offset from its base, lies inside a slot of the function, whose storage
-the frame holds from entry to return, so a read of it cannot fault wherever it runs
+the frame holds from entry to return. the offset must hold where the read runs
 
 ### live_from
 
@@ -689,7 +682,7 @@ so an access a pass makes to any of them may run where no access of the program 
 ### covered
 
 ```mach
-pub fun covered(mem: *Memory, i: Instruction, by: Instruction) res[bool, mirl.pass.refusal.Error]
+pub fun covered(mem: *Memory, i: Instruction, by: Instruction, at: Block) res[bool, mirl.pass.refusal.Error]
 ```
 
 whether every byte an access reaches was reached by another access, at an
@@ -706,27 +699,41 @@ which the caller holds apart by its own question
 | `mem` | the analysis |
 | `i` | the access asked of |
 | `by` | the access that ran before it |
+| `at` | the block where both accesses will run |
+| **returns** | whether the earlier access covers it there, or why the query was refused |
 
 ### covers
 
 ```mach
-pub fun covers(mem: *Memory, by: Instruction, p: Place, align: u64) res[bool, mirl.pass.refusal.Error]
+pub fun covers(d: *InstructionData, e: *Effect, p: Place, align: u64) bool
 ```
 
-whether access `by` reached every byte of place `p` at an address an access of `p` at alignment `align` holds of it,
-so that such an access, made after `by`, cannot fault where `by` did not: what `covered` asks of each place of an
-instruction, of a place no instruction need make yet. a masked access may have skipped every lane
+whether an earlier access reached a place at the requested alignment. a masked access may have skipped every lane
+
+| Parameter | |
+| :--- | :--- |
+| `d` | the earlier access |
+| `e` | its effect where it runs |
+| `p` | the place to cover, proved at that same site |
+| `align` | the required alignment |
+| **returns** | whether the access covers every byte and proves the alignment |
 
 ### moved
 
 ```mach
-pub fun moved(mem: *Memory, p: Place, from: Value, to: Value) res[opt[Place], mirl.pass.refusal.Error]
+pub fun moved(mem: *Memory, p: Place, from: Value, to: Value, at: Block) res[opt[Place], mirl.pass.refusal.Error]
 ```
 
-where an access at place `p` lands when value `from`, which its address is formed from as its base or as the value
-its offset is a multiple of, is value `to` instead: the place the same address formed from `to` reaches, as a walk
-of `to` where no access stands follows it, none where `from` is neither or the sum leaves a signed number of the
-pointer's width. no value range bounds where it starts, since no access stands there
+substitute an incoming value in a place proved at the block it enters
+
+| Parameter | |
+| :--- | :--- |
+| `mem` | the analysis |
+| `p` | the place at the header, not at a guarded use of its parameter |
+| `from` | the header parameter the base or offset names |
+| `to` | what the incoming edge passes it |
+| `at` | the block the edge leaves, where `to` is resolved |
+| **returns** | the place on that edge, none if not representable, or why the query was refused |
 
 ### effect_of
 
@@ -734,13 +741,28 @@ pointer's width. no value range bounds where it starts, since no access stands t
 pub fun effect_of(mem: *Memory, i: Instruction) res[Effect, mirl.pass.refusal.Error]
 ```
 
-what an instruction does to memory
+what an instruction does to memory in its own block
 
 | Parameter | |
 | :--- | :--- |
 | `mem` | the analysis |
 | `i` | the instruction |
 | **returns** | its effect, or why the query was refused |
+
+### effect_at
+
+```mach
+pub fun effect_at(mem: *Memory, i: Instruction, at: Block) res[Effect, mirl.pass.refusal.Error]
+```
+
+what an instruction does to memory with the ranges and proofs at another block
+
+| Parameter | |
+| :--- | :--- |
+| `mem` | the analysis |
+| `i` | the instruction, with the same operands |
+| `at` | the block where the effect is needed |
+| **returns** | its effect there, or why the query was refused |
 
 ### dnit
 
