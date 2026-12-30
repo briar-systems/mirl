@@ -85,6 +85,10 @@ is its own wherever the header reaches (`memory.live_from`). Otherwise the store
 loads are carried. A load can succeed where a store faults. A loop that restores the entry bits may have written
 on every trip, and a loop that never exits may fault on its first store. An exit test cannot preserve those faults.
 
+Even a writable parameter keeps its stores if an instruction of the loop may trap or never return
+(`instance.may_stop`). A write before that instruction must be in memory if execution stops there
+([traps](../ir.md#61-traps)). Only a private slot can delay the write in that case.
+
 The pass decides which stores may leave before carrying any place. The header rule above can pass a store that
 will leave the loop. If a store must stay after all, the pass repeats the entry proofs with that store in place
 until none changes.
