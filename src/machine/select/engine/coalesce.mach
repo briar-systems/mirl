@@ -10,17 +10,21 @@ use mirl.ir.block.BlockData;
 use mirl.ir.block.Predecessor;
 use mirl.ir.cfg.dominance;
 use mirl.ir.cfg.graph;
+use mirl.ir.cfg.membership.block_of;
 use mirl.ir.cfg.membership.home;
 use mirl.ir.cfg.view;
 use mirl.ir.id;
 use mirl.ir.instruction.Edge;
 use mirl.ir.module;
+use mirl.ir.point.Point;
+use mirl.ir.value.Def;
 use mirl.ir.value.OPERAND;
 use mirl.ir.value.Use;
 use mirl.ir.value.ValueData;
 use mirl.machine.select.engine.api.Error;
 use mirl.machine.select.engine.base.alloc_err;
 use mirl.machine.select.engine.base.grow;
+use mirl.machine.select.engine.base.grow_bool;
 use mirl.machine.select.engine.base.instruction;
 use mirl.machine.select.engine.base.push_u32;
 use mirl.machine.select.engine.base.stop;
@@ -42,14 +46,13 @@ use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 
-# a parameter whose ir uses cover all reads of its register. a record is no
-# use and a renamed result could keep the register live past the last use
+# a parameter whose ir uses cover all executable reads of its register. a
+# renamed result could keep it live past the last use. records never do
 # ---
 # st:  the selection
 # d:   the parameter
 # ret: whether its ir liveness suffices, or why a rename could not be decided
 fun eligible(st: *State, d: *ValueData) res[bool, *Error] {
-    if (d.bound.len != 0) { ret res[bool, *Error].ok{false}; }
     var i: usize = 0;
     for (i < d.uses.len) {
         val u: Use = d.uses.data[i];
@@ -198,11 +201,116 @@ fun candidates(st: *State) bool {
     ret false;
 }
 
+# whether any reached edge writes the parameter's register. as in `moves_of`,
+# passing another member of the final ring makes no copy
+# ---
+# st:  the selection with the rings assigned
+# d:   the function's dominance
+# v:   a member of a shared ring
+# ret: whether the register can change on entry
+fun written(st: *State, d: *dominance.Dominance, v: id.Value) bool {
+    val def: Def = value(st, v).def;
+    if (!(sel def.parameter)) { ret false; }
+    val b: *BlockData = ?st.body.blocks.data[def.parameter.block];
+    var i: usize      = 0;
+    for (i < b.predecessors.len) {
+        val p:   Predecessor = b.predecessors.data[i];
+        val e:   *Edge       = ?instruction(st, p.instruction).edges.data[p.edge];
+        val arg: id.Value    = e.arguments.data[def.parameter.index];
+        if (st.registers.data[arg] != st.registers.data[v] && dominance.reachable(d, block_of(st.body, p.instruction))) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# mark only records of the displaced value, not those of its aliases
+# ---
+# st:    the selection
+# stale: the flags by ir record
+# k:     a block a write reaches
+# v:     the parameter the write may have displaced
+fun invalidate(st: *State, stale: *vector.Vector[bool], k: id.Block, v: id.Value) {
+    var at: id.Instruction = st.body.blocks.data[k].first;
+    for (at != id.NO_INSTRUCTION) {
+        var r: u32 = instruction(st, at).points.first;
+        for (r != 0) {
+            val pt: *Point = ?st.body.points.data[r - 1];
+            if (sel pt.reads.operand && pt.reads.operand.value == v) { stale.data[r - 1] = true; }
+            r = pt.next;
+        }
+        at = instruction(st, at).next;
+    }
+}
+
+# a parameter dominates each reached record reading it. start at the other
+# members' writes below it and follow every path until its own block defines
+# it again. a record before a terminator still precedes the outgoing copies,
+# even where they are made in that block, so a write starts at its target
+# ---
+# st:    the selection with the rings assigned
+# g:     the function's graph
+# d:     its dominance
+# next:  the final rings
+# stale: receives a flag per ir record whose register may hold another value
+# ret:   ok, or why storage was refused
+fun changed(st: *State, g: *graph.Graph, d: *dominance.Dominance, next: *vector.Vector[u32], stale: *vector.Vector[bool]) err[*Error] {
+    var seen: vector.Vector[u32] = vector.init[u32](st.s.a);
+    var work: vector.Vector[u32] = vector.init[u32](st.s.a);
+    fin {
+        vector.dnit[u32](?seen);
+        vector.dnit[u32](?work);
+    }
+
+    var i: usize = 0;
+    for (i < next.len) {
+        val v: id.Value = i::u32;
+        i = i + 1;
+        if (next.data[v] == NONE || next.data[v] == v || value(st, v).bound.len == 0) { cnt; }
+        val start: id.Block = home(st.body, v);
+        vector.clear[u32](?work);
+        var x: id.Value = next.data[v];
+        for (x != v) {
+            val k: id.Block = home(st.body, x);
+            if (dominance.dominates(d, start, k) && written(st, d, x)) {
+                val err_added: err[*Error] = push_u32(st, ?work, k);
+                if (sel err_added.err) { ret err_added; }
+            }
+            x = next.data[x];
+        }
+        if (work.len == 0) { cnt; }
+        val err_seen: err[*Error] = grow(st, ?seen, st.body.blocks.len, NONE);
+        if (sel err_seen.err) { ret err_seen; }
+        val err_flags: err[*Error] = grow_bool(st, stale, st.body.points.len);
+        if (sel err_flags.err) { ret err_flags; }
+
+        var j: usize = 0;
+        for (j < work.len) {
+            val k: id.Block = work.data[j];
+            j = j + 1;
+            if (seen.data[k] == v) { cnt; }
+            seen.data[k] = v;
+            invalidate(st, stale, k, v);
+
+            val to: Slice[u32] = graph.successors(g, k);
+            var n:  usize      = 0;
+            for (n < to.size) {
+                val b: id.Block = to.data[n];
+                n = n + 1;
+                if (b == start || seen.data[b] == v || !dominance.dominates(d, start, b)) { cnt; }
+                val err_added: err[*Error] = push_u32(st, ?work, b);
+                if (sel err_added.err) { ret err_added; }
+            }
+        }
+    }
+    ret err[*Error].ok{};
+}
+
 # give each ring one virtual register before ordering any edge's copies
 # ---
-# st:  the selection, whose register map takes the assignments
-# ret: ok, or why an analysis or a register was refused
-pub fun coalesce(st: *State) err[*Error] {
+# st:    the selection, whose register map takes the assignments
+# stale: receives flags for ir records that may read a different value, empty where none can
+# ret:   ok, or why an analysis or a register was refused
+pub fun coalesce(st: *State, stale: *vector.Vector[bool]) err[*Error] {
     if (!candidates(st)) { ret err[*Error].ok{}; }
     var next: vector.Vector[u32] = vector.init[u32](st.s.a);
     fin { vector.dnit[u32](?next); }
@@ -274,5 +382,6 @@ pub fun coalesce(st: *State) err[*Error] {
             x                    = next.data[x];
         }
     }
+    if (st.body.points.len != 0) { ret changed(st, ?g, ?d, ?next, stale); }
     ret err[*Error].ok{};
 }

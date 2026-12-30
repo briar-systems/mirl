@@ -21,13 +21,19 @@ Source: [`src/machine/select/engine/metadata.mach`](../../../../../src/machine/s
 ### place_points
 
 ```mach
-pub fun place_points(st: *State) err[*Error]
+pub fun place_points(st: *State, stale: *std.collections.vector.Vector[bool]) err[*Error]
 ```
 
 each ir record a machine record before the first machine instruction made
 for the ir instruction it stood before, or for the next one of its block
 that made any, and none for the records no instruction after them made
 anything for
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the selection |
+| `stale` | per ir record, whether a shared register may have changed, empty where none can |
+| **returns** | ok, or why a record could not be placed |
 
 ### place_homed
 
