@@ -72,6 +72,7 @@ Uses types from [`mirl.machine.loop.row`](loop/row.md), [`mirl.machine.operand`]
 | [`value_in`](#value_in) | the value masc reads of operand `o` at row operand `ro`, as value_of, a tied operand being its half `half` |
 | [`values_of`](#values_of) | the values masc reads of the operands of an instruction of row `r` of `file`, one per operand of the row, written to `out`, which holds VALUES, the members of its lists after them |
 | [`halves_of`](#halves_of) | the values of values_of, each tied operand its half `half` |
+| [`footprint_values`](#footprint_values) | the values for masc's footprint only, with each assigned address register even before frame placement or assignment of the others |
 | [`leaves`](#leaves) | whether a jump of control `c`, instruction `d`, leaves its function by itself: its target is a symbol, or it is a tail call's (`mirl.ir.metadata.Flags.tail`), whose target a register may hold, as a jump table's jump through a register stays within the function and is no tail call's |
 | [`leaves_through`](#leaves_through) | whether a jump leaves through the register a transfer relocation just set |
 | [`calls_through`](#calls_through) | whether a call and its preceding relocation form one instruction sequence |
@@ -483,6 +484,24 @@ pub fun halves_of(file: *masc.core.register.File, r: *masc.core.row.Row, operand
 ```
 
 the values of values_of, each tied operand its half `half`
+
+### footprint_values
+
+```mach
+pub fun footprint_values(file: *masc.core.register.File, r: *masc.core.row.Row, operands: Slice[Operand], half: Half, out: *masc.core.operand.Value) masc.core.operand.Values
+```
+
+the values for masc's footprint only, with each assigned address register even before frame placement or
+assignment of the others. a memory value here does not mean the address is complete
+
+| Parameter | |
+| :--- | :--- |
+| `file` | the register file |
+| `r` | the row |
+| `operands` | its operands |
+| `half` | the half of each tie to read |
+| `out` | storage for VALUES values |
+| **returns** | the values in `out`, as halves_of except for incomplete addresses |
 
 ### leaves
 
