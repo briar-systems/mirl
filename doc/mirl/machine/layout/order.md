@@ -18,7 +18,9 @@ lands at.
 before fitting the loops, a short single latch can stand just before its
 header. the latch falls into the header, the test falls into the exit and
 a matching entry can fall into the latch. charge a lost entry fallthrough
-against the latch jumps saved at the loop's estimated frequency.
+against the latch jumps saved at the loop's estimated frequency. debug
+descriptions do not decide a match. shared copies keep only what both
+paths state, ending a binding either path changes without agreement.
 
 where the target states a line, each hot innermost loop is kept within as few
 lines as its length allows: a loop with no loop inside it, whose header is
