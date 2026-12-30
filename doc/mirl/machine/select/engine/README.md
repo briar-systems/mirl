@@ -15,6 +15,7 @@ The directory's root module is [`mirl.machine.select.engine`](../engine.md).
 | [`blocks`](blocks.md) | emitting the plan of a block, one instruction after the other, and the edges that leave it |
 | [`calling`](calling.md) | placing the values of calls, returns and the entry where the abi put them, and reading them from there |
 | [`choose`](choose.md) | choosing how each instruction of a block is made |
+| [`coalesce`](coalesce.md) | coalescing block parameters before an edge's parallel assignment is ordered |
 | [`edges`](edges.md) | making the edges that leave a block: the parallel copies of their arguments, the blocks those need, and the landings an indirect jump arrives at |
 | [`emit`](emit.md) | appending machine instructions to a block, and making what they name: the virtual register of a value, the frame slot of an alloca or a placed piece, and the implicit locations of a call |
 | [`expansion`](expansion.md) | emitting a chosen rule: its guard, the registers its operands are read in, and its instructions |
