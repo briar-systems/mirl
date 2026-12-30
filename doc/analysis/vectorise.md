@@ -59,7 +59,9 @@ zero extension distribute over exclusive or, so conversions before and after the
 
 This form takes public values outside constant-time functions, plain accesses and native integer arithmetic. it
 compares the word operations, including both masks, field conversions and the target's variable shift and choice
-costs, with eight scalar trips. it does not serve a requirement for vectors.
+costs, with the scalar trips they replace. a known finite range pays for each byte touched, including both
+partial bytes. a dynamic range or a closed maximum is priced by the full byte. this form does not serve a
+requirement for vectors.
 
 The trip is the chain of blocks from the header to the latch, each entered by the one edge of the block before it. a
 block a `br` runs straight into, a block per statement or one taking an expanded callee's result, is joined into the
