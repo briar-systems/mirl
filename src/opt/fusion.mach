@@ -1,0 +1,521 @@
+# forward a private array between two consecutive counted loops (doc/analysis/fusion.md)
+#
+# the first writes each element once and the second folds those same elements in order. only the fold moves:
+# it has no observable effect, cannot trap and reads nothing else. the producer still runs in order, and the
+# accumulator still sees exactly the stored bits.
+
+use std.collections.slice.Slice;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mirl.ir.block.BlockData;
+use mirl.ir.body;
+use mirl.ir.body.Source;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.cfg.membership;
+use mirl.ir.form;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Edge;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.metadata.UNBOUND;
+use mirl.ir.module;
+use mirl.ir.module.Module;
+use mirl.ir.opcode.row.Opcode;
+use mirl.ir.opcode.table;
+use mirl.ir.relaxation;
+use types: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.type.table.integer_bits;
+use mirl.ir.value.Declaration;
+use mirl.ir.value.OPERAND;
+use mirl.ir.value.Use;
+use mirl.pass.analysis;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Counted;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.overwrite;
+use mirl.pass.analysis.overwrite.Producer;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.target.basis;
+use units: mirl.target.vector;
+use mirl.transform.emit;
+use mirl.transform.packs;
+use mirl.transform.reduction;
+use mirl.transform.trip;
+
+# joining the loops removes a branch and memory traffic, so functions requiring constant time keep both loops
+pub val FUSION: Pass = Pass{name: "fusion", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_MEMORY, time: Time.breaks{}, counts: "loops fused"};
+
+# the second loop and the chain to move, from just past the load through the update
+# ---
+# loop:  the loop to remove
+# entry: its one incoming edge from outside
+# exit:  where its test leaves, taking no argument
+# index: the address the load reads
+# load:  the read to forward
+# sum:   the parameter carrying the reduction
+# seed:  its constant initial value
+# next:  the value the latch passes it
+rec Fold {
+    loop:  u32;
+    entry: Source;
+    exit:  Block;
+    index: Instruction;
+    load:  Instruction;
+    sum:   Value;
+    seed:  Value;
+    next:  Value;
+}
+
+# whether the instruction carries no obligation to keep it or what it describes in place
+# ---
+# d:   the instruction
+# ret: whether the pass may change it
+fun plain(d: *InstructionData) bool {
+    ret !d.metadata.flags.kept && !d.metadata.flags.volatile && !d.metadata.flags.coherent && !d.metadata.secret && d.metadata.bindings == UNBOUND && d.metadata.proved == 0 && d.points.first == 0;
+}
+
+# whether a value is public and unnamed by records
+# ---
+# b:   the body
+# v:   the value
+# ret: whether the pass may replace it
+fun unbound(b: *Body, v: Value) bool {
+    ret !b.values.data[v].secret && b.values.data[v].bound.len == 0;
+}
+
+# every intermediate dies in the loop. only its accumulator can be read beyond the exit
+# ---
+# b:   the body
+# l:   its loops
+# n:   the consumer
+# k:   the block to remove
+# ret: whether its instructions have no other obligations
+fun local(b: *Body, l: *Loops, n: u32, k: Block) bool {
+    if (b.blocks.data[k].ending.first != 0) { ret false; }
+    var i: Instruction = b.blocks.data[k].first;
+    for (i != NO_INSTRUCTION) {
+        val d: *InstructionData = ?b.instructions.data[i];
+        if (!plain(d)) { ret false; }
+        var j: usize = 0;
+        for (j < d.results.len) {
+            val v: Value = d.results.data[j];
+            if (!unbound(b, v) || !membership.used_inside(b, l, n, v)) { ret false; }
+            j = j + 1;
+        }
+        i = d.next;
+    }
+    ret true;
+}
+
+# the other input of an ordinary binary operation on v, in either order
+# ---
+# d:   the operation
+# v:   the known operand
+# ret: its partner, none on a mismatch
+fun other(d: *InstructionData, v: Value) opt[Value] {
+    if (d.operands.len != 2 || d.results.len != 1) { ret opt[Value].none{}; }
+    if (d.operands.data[0] == v)                   { ret opt[Value].some{d.operands.data[1]}; }
+    if (d.operands.data[1] == v)                   { ret opt[Value].some{d.operands.data[0]}; }
+    ret opt[Value].none{};
+}
+
+# whether an integer operation with one constant maps a lane without trapping
+# ---
+# m:   the module
+# b:   the body
+# d:   the operation
+# c:   its input other than the lane
+# ret: whether it is safe to stream
+fun pointwise(m: *Module, b: *Body, d: *InstructionData, c: Value) bool {
+    val opt_op: opt[Opcode] = reduction.reduction_of(relaxation.EXACT, d.opcode);
+    if (sel opt_op.none && d.opcode != table.SUB) { ret false; }
+    val opt_const: opt[i64] = emit.signed_in(m, b, c);
+    ret sel opt_const.some;
+}
+
+# a short chain of total integer operations with constants ending in a regroupable update. no other input can
+# become available between trips, and no other reader of the temporary is left to see an unwritten element
+# ---
+# m:    the module
+# b:    the body
+# fold: the candidate reduction
+# step: the new index passed back to the header
+# ret:  whether the load through the back edge is precisely the fold and increment
+fun chain(m: *Module, b: *Body, fold: *Fold, step: Value) bool {
+    val read: *InstructionData = ?b.instructions.data[fold.load];
+    if (read.opcode != table.LOAD || read.operands.data[0] != b.instructions.data[fold.index].results.data[0]) { ret false; }
+    var v: Value = read.results.data[0];
+    if (b.values.data[v].type != b.values.data[fold.sum].type) { ret false; }
+    var i:     Instruction = read.next;
+    var count: u32         = 0;
+    for (v != fold.next) {
+        if (i == NO_INSTRUCTION || count == 4) { ret false; }
+        val d:         *InstructionData = ?b.instructions.data[i];
+        val opt_input: opt[Value]       = other(d, v);
+        if (sel opt_input.none) { ret false; }
+        v = d.results.data[0];
+        if (v == fold.next) {
+            val opt_op: opt[Opcode] = reduction.reduction_of(relaxation.EXACT, d.opcode);
+            if (sel opt_op.none || opt_input.some != fold.sum) { ret false; }
+        }
+        or (!pointwise(m, b, d, opt_input.some)) { ret false; }
+        i     = d.next;
+        count = count + 1;
+    }
+    if (count == 0 || i == NO_INSTRUCTION) { ret false; }
+    val inc: *InstructionData = ?b.instructions.data[i];
+    ret inc.results.len == 1 && inc.results.data[0] == step && inc.next != NO_INSTRUCTION && b.instructions.data[inc.next].opcode == table.BR;
+}
+
+# follow the normal exit, directly or through an empty jump that no other path enters
+# ---
+# b:   the body
+# way: the producer exit
+# ret: the edge into a candidate consumer, none for an intervening computation
+fun entering(b: *Body, way: Source) opt[Source] {
+    val to: Block      = b.instructions.data[way.branch].edges.data[way.edge].block;
+    val k:  *BlockData = ?b.blocks.data[to];
+    if (k.parameters.len != 0)                                                                                                                                         { ret opt[Source].some{way}; }
+    if (k.first != k.last || k.predecessors.len != 1 || b.instructions.data[k.last].opcode != table.BR || !plain(?b.instructions.data[k.last]) || k.ending.first != 0) { ret opt[Source].none{}; }
+    ret opt[Source].some{Source{branch: k.last, edge: 0}};
+}
+
+# the loop entered after the producer, if it reads the same array once per trip from zero up to the same bound
+# ---
+# m:     the module
+# b:     the body
+# l:     its loops
+# ind:   their inductions
+# entry: the edge into the candidate
+# root:  the private slot
+# array: the type the producer indexes
+# count: its number of trips
+# ret:   the fold, none where not proved
+fun consumer(m: *Module, b: *Body, l: *Loops, ind: *Inductions, entry: Source, root: Value, array: Type, count: u64) opt[Fold] {
+    val none: opt[Fold]  = opt[Fold].none{};
+    val into: *Edge      = ?b.instructions.data[entry.branch].edges.data[entry.edge];
+    val head: *BlockData = ?b.blocks.data[into.block];
+    if (head.parameters.len != 2 || head.predecessors.len != 2) { ret none; }
+    val opt_loop: opt[u32] = loops.innermost(l, into.block);
+    if (sel opt_loop.none) { ret none; }
+    val n: u32 = opt_loop.some;
+    if (loops.loop(l, n).header != into.block || loops.body(l, n).size != 2 || membership.holds(b, l, n, entry.branch)) { ret none; }
+    val opt_count: opt[Counted] = induction.counted(ind, n);
+    if (sel opt_count.none) { ret none; }
+    val ct: Counted = opt_count.some;
+    if (ct.next || !ct.left || ct.leaves || ct.early || (ct.compare != table.LT_U && ct.compare != table.LT_S)) { ret none; }
+    if (sel ct.start.none)                                                                                      { ret none; }
+    val opt_span: opt[trip.Span] = trip.fixed(m, b, ct.start.some, ct.bound);
+    if (sel opt_span.none) { ret none; }
+    val st: induction.Step = ind.steps.data[ct.step];
+    if (st.step != 1 || opt_span.some.low != 0 || opt_span.some.high != count) { ret none; }
+    if (!unbound(b, st.value) || !membership.used_inside(b, l, n, st.value))   { ret none; }
+
+    val test: *InstructionData = ?b.instructions.data[head.last];
+    if (test.opcode != table.CBR || b.instructions.data[head.first].next != head.last || test.edges.data[1].arguments.len != 0) { ret none; }
+    val latch: Block      = test.edges.data[0].block;
+    val k:     *BlockData = ?b.blocks.data[latch];
+    if (!loops.contains(l, n, latch) || k.predecessors.len != 1 || k.parameters.len != 0) { ret none; }
+    val back: *InstructionData = ?b.instructions.data[k.last];
+    if (back.opcode != table.BR || back.edges.data[0].block != into.block) { ret none; }
+    val pos:      u32      = 1 - st.index;
+    val sum:      Value    = head.parameters.data[pos];
+    val seed:     Value    = into.arguments.data[pos];
+    val opt_seed: opt[i64] = emit.signed_in(m, b, seed);
+    if (sel opt_seed.none || !unbound(b, sum) || integer_bits(?m.types, b.values.data[sum].type) == 0) { ret none; }
+    val index: *InstructionData = ?b.instructions.data[k.first];
+    if (index.opcode != table.PTR_INDEX || index.operands.data[0] != root || index.operands.data[1] != st.value) { ret none; }
+    if (!(sel index.immediates.data[0].ty && index.immediates.data[0].ty == array))                              { ret none; }
+    if (!local(b, l, n, into.block) || !local(b, l, n, latch))                                                   { ret none; }
+    var fold: Fold = Fold{loop: n, entry: entry, exit: test.edges.data[1].block, index: k.first, load: index.next, sum: sum, seed: seed, next: back.edges.data[0].arguments.data[pos]};
+    if (!chain(m, b, ?fold, st.next)) { ret none; }
+    ret opt[Fold].some{fold};
+}
+
+# the only addresses derived from the slot must be the two matching indices, each read by its one access.
+# this also excludes later reads, even reads of just one element, and a fill not eliminated by dead stores
+# ---
+# b:     the body
+# p:     the overwrite
+# index: the instruction forming the store address
+# fold:  the consumer
+# ret:   whether no other operation observes the array
+fun private(b: *Body, p: Producer, index: Instruction, fold: *Fold) bool {
+    val slot: *InstructionData = ?b.instructions.data[p.slot];
+    val root: Value            = slot.results.data[0];
+    if (!plain(slot) || !unbound(b, root)) { ret false; }
+    var j: usize = 0;
+    for (j < b.values.data[root].uses.len) {
+        val at: Use = b.values.data[root].uses.data[j];
+        j = j + 1;
+        val d: *InstructionData = ?b.instructions.data[at.instruction];
+        if (at.edge != OPERAND || at.index != 0 || !plain(d))        { ret false; }
+        if (table.marks(d.opcode))                                   { cnt; }
+        if (at.instruction != index && at.instruction != fold.index) { ret false; }
+        val v: Value = d.results.data[0];
+        if (!unbound(b, v) || b.values.data[v].uses.len != 1) { ret false; }
+    }
+    ret true;
+}
+
+# costs in instructions for one packed group and the same number of scalar trips
+# ---
+# packed: the instructions for a group
+# scalar: the instructions for its lanes separately
+rec Cost {
+    packed: u64;
+    scalar: u64;
+}
+
+# charge a same-width integer operation as the vectoriser does. a missing packed operation declines the pair
+# ---
+# u:     the function being optimised
+# ty:    the lane type
+# lanes: the width to price
+# op:    the operation
+# cost:  the running costs
+# ret:   whether a packed price was found, or why the query failed
+fun charge(u: *Unit, ty: Type, lanes: u32, op: Opcode, cost: *Cost) res[bool, refusal.Error] {
+    var args:      [2]Type                              = [2]Type{ty, ty};
+    val res_price: res[opt[units.Price], refusal.Error] = packs.price_formed(u.context, u.f, op, form.WHOLE, ty, ty, Slice[Type]{data: ?args[0], size: 2}, lanes);
+    if (sel res_price.err)     { ret res[bool, refusal.Error].err{res_price.err}; }
+    if (sel res_price.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+    cost.packed = cost.packed + res_price.ok.some.packed::u64;
+    cost.scalar = cost.scalar + res_price.ok.some.scalar::u64 * lanes::u64;
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# compare the two independent trips at a common native width. keep one input stream, one lane type, no other
+# carried state and a short arithmetic body. decline unless both trips still pay to pack without the store and
+# reload. the fused trip then saves two memory operations at that width, with the same reduction and no tail
+# ---
+# u:    the function being optimised
+# l:    its loops
+# n:    the producer loop
+# p:    its overwrite
+# fold: the consumer
+# ret:  whether to fuse, or why a target query failed
+fun profitable(u: *Unit, l: *Loops, n: u32, p: Producer, fold: *Fold) res[bool, refusal.Error] {
+    val no:        res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    val b:         *Body                    = ?u.context.m.functions.data[u.f].body;
+    val ty:        Type                     = b.values.data[fold.sum].type;
+    val res_bytes: res[u64, units.Error]    = units.widest(basis.context_of(u.context.basis), ?u.context.t.caps);
+    if (sel res_bytes.err) { ret no; }
+    val width: u64 = res_bytes.ok / p.width;
+    if (width < 2 || width > p.trips || width > 0xffffffff || p.trips % width != 0) { ret no; }
+    val lanes:     u32                     = width::u32;
+    val res_piece: res[u32, refusal.Error] = packs.piece_of(u.context, u.f, ty, lanes);
+    if (sel res_piece.err)                                                              { ret res[bool, refusal.Error].err{res_piece.err}; }
+    if (res_piece.ok != lanes || !membership.kept_inside(b, l, n, opt[usize].some{16})) { ret no; }
+    val res_splat: res[bool, refusal.Error] = packs.served_whole(u.context, u.f, table.VBUILD, form.SPLAT, ty, lanes);
+    if (sel res_splat.err) { ret res_splat; }
+    if (!res_splat.ok)     { ret res_splat; }
+
+    # walk in execution order, which need not be the order of the loop's block list
+    val blocks: Slice[Block] = loops.body(l, n);
+    val head:   *BlockData   = ?b.blocks.data[blocks.data[0]];
+    if (head.parameters.len != 1 || b.instructions.data[head.first].next != head.last)                         { ret no; }
+    if (!plain(?b.instructions.data[b.blocks.data[p.entry].last]) || !plain(?b.instructions.data[head.first])) { ret no; }
+    if (!unbound(b, p.index) || head.ending.first != 0)                                                        { ret no; }
+    val latch:  Block = loops.latches(l, n).data[0];
+    val step:   Value = b.instructions.data[b.blocks.data[latch].last].edges.data[0].arguments.data[0];
+    var first:  Cost  = Cost{packed: 1, scalar: width};
+    var lane:   Value = 0;
+    var loaded: bool  = false;
+    var block:  Block = b.instructions.data[head.last].edges.data[0].block;
+    var k:      usize = 1;
+    for (k < blocks.size) {
+        val at: *BlockData = ?b.blocks.data[block];
+        if (at.ending.first != 0 || !plain(?b.instructions.data[at.last])) { ret no; }
+        if (at.parameters.len != 0 || at.predecessors.len != 1)            { ret no; }
+        var i: Instruction = at.first;
+        for (i != at.last) {
+            val d:    *InstructionData = ?b.instructions.data[i];
+            val here: Instruction      = i;
+            i = d.next;
+            if (!plain(d)) { ret no; }
+            if (here == p.store) {
+                if (!loaded || d.operands.data[1] != lane) { ret no; }
+                cnt;
+            }
+            if (d.results.len != 1 || !unbound(b, d.results.data[0])) { ret no; }
+            if (d.results.data[0] == step)                            { cnt; }
+            if (d.opcode == table.PTR_INDEX) {
+                if (d.operands.data[1] != p.index || membership.defines(b, l, n, d.operands.data[0])) { ret no; }
+                if (!(sel d.immediates.data[0].ty))                                                   { ret no; }
+                val res_shape: res[types.Shape, types.Error] = types.shape(?u.context.m.types, d.immediates.data[0].ty);
+                if (sel res_shape.err)                                                      { ret no; }
+                if (!(sel res_shape.ok.array))                                              { ret no; }
+                if (res_shape.ok.array.element != ty || sel res_shape.ok.array.stride.some) { ret no; }
+                cnt;
+            }
+            if (b.values.data[d.results.data[0]].type != ty) { ret no; }
+            if (d.opcode == table.LOAD) {
+                val addr: Value = d.operands.data[0];
+                if (!(sel b.values.data[addr].def.result)) { ret no; }
+                val ix: Instruction = b.values.data[addr].def.result.instruction;
+                if (b.instructions.data[ix].opcode != table.PTR_INDEX || !membership.holds(b, l, n, ix)) { ret no; }
+                if (loaded)                                                                              { ret no; }
+                loaded = true;
+                lane   = d.results.data[0];
+                cnt;
+            }
+            if (!loaded) { ret no; }
+            val opt_input: opt[Value] = other(d, lane);
+            if (sel opt_input.none)                            { ret no; }
+            if (!pointwise(u.context.m, b, d, opt_input.some)) { ret no; }
+            lane = d.results.data[0];
+            val res_charged: res[bool, refusal.Error] = charge(u, ty, lanes, d.opcode, ?first);
+            if (sel res_charged.err) { ret res_charged; }
+            if (!res_charged.ok)     { ret no; }
+        }
+        block = b.instructions.data[at.last].edges.data[0].block;
+        k     = k + 1;
+    }
+    if (first.packed >= first.scalar) { ret no; }
+
+    # price the moved chain and require a packed horizontal reduction as well as the lane update
+    var second: Cost;
+    var i:      Instruction = fold.load;
+    for (b.instructions.data[i].results.data[0] != fold.next) {
+        i = b.instructions.data[i].next;
+        val res_charged: res[bool, refusal.Error] = charge(u, ty, lanes, b.instructions.data[i].opcode, ?second);
+        if (sel res_charged.err) { ret res_charged; }
+        if (!res_charged.ok)     { ret no; }
+    }
+    if (second.packed >= second.scalar) { ret no; }
+    val opt_reduce: opt[Opcode] = reduction.reduction_of(relaxation.EXACT, b.instructions.data[i].opcode);
+    if (sel opt_reduce.none) { ret no; }
+    ret packs.served_whole(u.context, u.f, opt_reduce.some, form.WHOLE, ty, lanes);
+}
+
+# carry the fold on the producer's back edge. its new parameter dominates every old use of the accumulator,
+# and the stored value dominates the operations moved to the store's position
+# ---
+# u:    the function being optimised
+# head: the producer header
+# p:    the overwrite
+# fold: the consumer
+# dead: its blocks
+# ret:  ok or the first failed edit
+fun join(u: *Unit, head: Block, p: Producer, fold: *Fold, dead: Slice[Block]) err[refusal.Error] {
+    val m:     *Module  = u.context.m;
+    val b:     *Body    = ?m.functions.data[u.f].body;
+    var args:  [2]Value = [2]Value{fold.next, fold.next};
+    var start: usize    = 0;
+    if (b.blocks.data[head].predecessors.data[0].instruction != b.blocks.data[p.entry].last) { start = 1; }
+    args[start] = fold.seed;
+    val dec:     Declaration              = Declaration{type: b.values.data[fold.sum].type};
+    val res_sum: res[Value, module.Error] = body.add_parameter(m, u.f, head, dec, Slice[Value]{data: ?args[0], size: 2});
+    if (sel res_sum.err) { ret err[refusal.Error].err{refusal.Error.ir{res_sum.err}}; }
+    val err_sum: err[refusal.Error] = edit(body.replace(m, u.f, fold.sum, res_sum.ok, body.Records.follow{}));
+    if (sel err_sum.err) { ret err_sum; }
+    val read:     Value              = b.instructions.data[fold.load].results.data[0];
+    val stored:   Value              = b.instructions.data[p.store].operands.data[1];
+    val err_read: err[refusal.Error] = edit(body.replace(m, u.f, read, stored, body.Records.follow{}));
+    if (sel err_read.err) { ret err_read; }
+    var i: Instruction = b.instructions.data[fold.load].next;
+    for {
+        val after:     Instruction        = b.instructions.data[i].next;
+        val err_moved: err[refusal.Error] = edit(body.relocate(m, u.f, i, p.store));
+        if (sel err_moved.err)                                   { ret err_moved; }
+        if (b.instructions.data[i].results.data[0] == fold.next) { brk; }
+        i = after;
+    }
+    val err_gone: err[refusal.Error] = edit(body.erase(m, u.f, p.store));
+    if (sel err_gone.err) { ret err_gone; }
+    val err_exit: err[refusal.Error] = edit(body.retarget(m, u.f, fold.entry.branch, fold.entry.edge, fold.exit, Slice[Value]{}));
+    if (sel err_exit.err) { ret err_exit; }
+    ret edit(body.erase_unreached(m, u.f, dead));
+}
+
+# take at most one pair per reading of the graph
+# ---
+# u:   the function being optimised
+# ret: whether a pair was joined, or why the pass failed
+fun round(u: *Unit) res[bool, refusal.Error] {
+    val no:        res[bool, refusal.Error]   = res[bool, refusal.Error].ok{false};
+    val m:         *Module                    = u.context.m;
+    val b:         *Body                      = ?m.functions.data[u.f].body;
+    val res_loops: res[*Loops, refusal.Error] = analysis.loops_of(u.context.cache, u.f);
+    if (sel res_loops.err) { ret res[bool, refusal.Error].err{res_loops.err}; }
+    val l: *Loops = res_loops.ok;
+    if (loops.count(l) < 2) { ret no; }
+    val res_ind: res[*Inductions, refusal.Error] = analysis.inductions_of(u.context.cache, u.f);
+    if (sel res_ind.err) { ret res[bool, refusal.Error].err{res_ind.err}; }
+    val res_mem: res[*Memory, refusal.Error] = analysis.memory_of(u.context.cache, u.f);
+    if (sel res_mem.err) { ret res[bool, refusal.Error].err{res_mem.err}; }
+    var next: u32 = 0;
+    for (next < loops.count(l)) {
+        val n: u32 = next;
+        next = next + 1;
+        val head: Block       = loops.loop(l, n).header;
+        val test: Instruction = b.blocks.data[head].last;
+        if (b.blocks.data[head].parameters.len != 1 || b.instructions.data[test].opcode != table.CBR || !plain(?b.instructions.data[test])) { cnt; }
+        val opt_entry: opt[Source] = entering(b, Source{branch: test, edge: 1});
+        if (sel opt_entry.none) { cnt; }
+        val into: Block = b.instructions.data[opt_entry.some.branch].edges.data[opt_entry.some.edge].block;
+        if (b.blocks.data[into].parameters.len != 2) { cnt; }
+        val res_p: res[opt[Producer], refusal.Error] = overwrite.producer(res_mem.ok, b, res_ind.ok, n);
+        if (sel res_p.err)     { ret res[bool, refusal.Error].err{res_p.err}; }
+        if (sel res_p.ok.none) { cnt; }
+        val p:    Producer = res_p.ok.some;
+        val root: Value    = b.instructions.data[p.slot].results.data[0];
+        val dest: Value    = b.instructions.data[p.store].operands.data[0];
+        if (!(sel b.values.data[dest].def.result)) { cnt; }
+        val index: Instruction      = b.values.data[dest].def.result.instruction;
+        val ix:    *InstructionData = ?b.instructions.data[index];
+        if (ix.opcode != table.PTR_INDEX || ix.operands.data[0] != root || ix.operands.data[1] != p.index) { cnt; }
+        if (!(sel ix.immediates.data[0].ty))                                                               { cnt; }
+        val opt_fold: opt[Fold] = consumer(m, b, l, res_ind.ok, opt_entry.some, root, ix.immediates.data[0].ty, p.trips);
+        if (sel opt_fold.none) { cnt; }
+        var fold: Fold = opt_fold.some;
+        if (loops.loop(l, fold.loop).parent != loops.loop(l, n).parent || !private(b, p, index, ?fold)) { cnt; }
+        val stored: Value = b.instructions.data[p.store].operands.data[1];
+        if (b.values.data[stored].type != b.values.data[fold.sum].type || b.values.data[stored].secret) { cnt; }
+        val res_worth: res[bool, refusal.Error] = profitable(u, l, n, p, ?fold);
+        if (sel res_worth.err) { ret res_worth; }
+        if (!res_worth.ok)     { cnt; }
+        # the two blocks outlive the loop analysis only as ids once the first edit changes the body
+        val blocks:     Slice[Block]       = loops.body(l, fold.loop);
+        var dead:       [2]Block           = [2]Block{blocks.data[0], blocks.data[1]};
+        val err_joined: err[refusal.Error] = join(u, head, p, ?fold, Slice[Block]{data: ?dead[0], size: $length_of(dead)});
+        if (sel err_joined.err) { ret res[bool, refusal.Error].err{err_joined.err}; }
+        ret res[bool, refusal.Error].ok{true};
+    }
+    ret no;
+}
+
+# find the next pair on fresh analyses after each change
+# ---
+# u:   the function being optimised
+# ret: whether any pair was joined, or why the pass failed
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    var changed: bool = false;
+    for {
+        val res_taken: res[bool, refusal.Error] = round(u);
+        if (sel res_taken.err) { ret res_taken; }
+        if (!res_taken.ok)     { ret res[bool, refusal.Error].ok{changed}; }
+        did(u.context, u.f, 1);
+        changed = true;
+    }
+}

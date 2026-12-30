@@ -80,7 +80,8 @@ functions it changed, ahead of every row that reads a loop's body whole, then
 the removal of each loop that ends, has no effect and computes nothing read
 after it (`mirl.opt.idle`), as dead stores, carrying and unswitching leave
 one, with dead code removal over the functions it changed, past the rows that
-empty a loop and ahead of the rows that copy one, then the
+empty a loop and ahead of the rows that copy one, then the forwarding of a private array between consecutive
+loops (`mirl.opt.fusion`), with dead code removal to take out its slot, ahead of the
 vectorisation of a counted loop over arrays, which reads the loop as licm
 left it and before unrolling copies its body, then the copying of a
 counted loop as many times as make each offset into a slot it moves a
@@ -182,6 +183,7 @@ Source: [`src/pass/rows.mach`](../../../src/pass/rows.mach)
 | `UNSWITCH_ROW` | `Row` | `Row{...}` |  |
 | `JAM_ROW` | `Row` | `Row{...}` |  |
 | `IDLE_ROW` | `Row` | `Row{...}` |  |
+| `FUSION_ROW` | `Row` | `Row{...}` |  |
 | `VECTORISE_ROW` | `Row` | `Row{...}` |  |
 | `OVERFLOW_ROW` | `Row` | `Row{...}` |  |
 | `PACK_ROW` | `Row` | `Row{...}` |  |
