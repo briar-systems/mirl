@@ -1,0 +1,232 @@
+# the price of spreading a straight-line loop over a fixed table. ask the folder about just one operation on
+# fields of the row, without making constants or following its result (doc/analysis/unroll.md)
+
+use std.collections.slice.Slice;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use constants: mirl.ct.global;
+use mirl.fold.eval;
+use mirl.fold.record;
+use mirl.ir.body.Source;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.table;
+use mirl.ir.type.format.Format;
+use mirl.ir.type.format.Nans;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl.opt.fixed;
+use mirl.opt.instance;
+use mirl.opt.unroll.spread.Spread;
+use mirl.pass.analysis.induction;
+use mirl.pass.refusal;
+use mirl.target.basis;
+use mirl.target.layout;
+use TargetError: mirl.target.record.Error;
+use mirl.target.steps;
+use mirl.transform.demand;
+use mirl.transform.number;
+use mirl.transform.region;
+
+# the most fields probed per trip
+val FIELDS: usize = 4;
+
+# one scalar read of a row
+# ---
+# value:  the load's result
+# offset: bytes from the row address
+rec Field {
+    value:  Value;
+    offset: i64;
+}
+
+# the position of a field among the reads so far
+# ---
+# fields: the reads
+# v:      the operand
+# ret:    its position, the length where it is no field
+fun find(fields: Slice[Field], v: Value) usize {
+    var k: usize = 0;
+    for (k < fields.size && fields.data[k].value != v) { k = k + 1; }
+    ret k;
+}
+
+# the row address on trip j is base + (first + j * step) * stride
+# ---
+# base:   the fixed address
+# first:  the index on entry
+# step:   the step in elements, in bytes after strength reduction
+# width:  the width at which the index wraps before sign extension
+# stride: bytes per element
+rec Walk {
+    base:   fixed.At;
+    first:  u64;
+    step:   u64;
+    width:  u32;
+    stride: u64;
+}
+
+# the stepping index or byte offset that selects each row of a fixed table
+# ---
+# r:   the reader
+# ind: the function's inductions
+# p:   the plan with one entry
+# row: the address the reads share
+# ret: the walk, none for any other address
+fun walk(r: *fixed.Reader, ind: *induction.Inductions, p: *Spread, row: Value) opt[Walk] {
+    val no:      opt[Walk]        = opt[Walk].none{};
+    val b:       *Body            = r.b;
+    val opt_row: opt[Instruction] = steps.former(b, row);
+    if (sel opt_row.none) { ret no; }
+    val d: *InstructionData = ?b.instructions.data[opt_row.some];
+    if (d.opcode != table.PTR_ADD && d.opcode != table.PTR_INDEX) { ret no; }
+    val root:  Value = d.operands.data[0];
+    val index: Value = d.operands.data[1];
+    if (!(sel b.values.data[root].def.constant) || b.values.data[index].secret) { ret no; }
+    val opt_base: opt[fixed.At] = fixed.at(r, root);
+    if (sel opt_base.none) { ret no; }
+    val base:   fixed.At = opt_base.some;
+    var stride: u64      = 1;
+    if (d.opcode == table.PTR_INDEX) {
+        val imm: Immediate = d.immediates.data[0];
+        if (!(sel imm.ty)) { ret no; }
+        val res_stride: res[u64, TargetError] = layout.stride(r.l, imm.ty, base.space);
+        if (sel res_stride.err) { ret no; }
+        stride = res_stride.ok;
+    }
+
+    val list: Slice[induction.Step] = induction.steps(ind, p.loop);
+    var k:    usize                 = 0;
+    for (k < list.size && list.data[k].value != index) { k = k + 1; }
+    if (k == list.size || list.data[k].step == 0) { ret no; }
+    val st:        induction.Step = list.data[k];
+    val way:       Source         = p.entries.data[0];
+    val start:     Value          = b.instructions.data[way.branch].edges.data[way.edge].arguments.data[st.index];
+    val opt_start: opt[i64]       = constants.constant_of(r.m, b, start);
+    if (sel opt_start.none)          { ret no; }
+    if (b.values.data[start].secret) { ret no; }
+    val width: u32 = type_table.integer_bits(?r.m.types, b.values.data[index].type);
+    if (width == 0 || width > 64) { ret no; }
+
+    ret opt[Walk].some{Walk{base: base, first: opt_start.some::u64, step: st.step::u64, width: width, stride: stride}};
+}
+
+# whether one direct operation on fixed fields folds on every trip, at the target's precision and nan rule
+# ---
+# x:     the run over the function, the loop marked
+# ind:   its inductions
+# head:  the loop's header
+# p:     the full plan without early exits
+# limit: the most work to leave across all copies
+# ret:   whether to spread it, or why the query failed
+pub fun worth(x: *region.Run, ind: *induction.Inductions, head: Block, p: *Spread, limit: usize) res[bool, refusal.Error] {
+    val no:   res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    val b:    *Body                    = region.body_of(x);
+    val test: *InstructionData         = ?b.instructions.data[b.blocks.data[head].first];
+    if (test.next != b.blocks.data[head].last || test.opcode != p.ct.compare || !demand.plain(test))                              { ret no; }
+    if (b.values.data[test.results.data[0]].uses.len != 1 || b.instructions.data[b.blocks.data[p.latch].last].opcode != table.BR) { ret no; }
+
+    # charge each read for a pool reference. only its private member address and one proved operation come off
+    var lay:    layout.Layout    = layout.of(x.c.t, ?x.c.m.types, basis.context_of(x.c.basis));
+    var r:      fixed.Reader     = fixed.Reader{m: x.c.m, f: x.f, b: b, l: ?lay, order: x.c.t.arch.order, scratch: x.scratch};
+    var fields: [FIELDS]Field;
+    var count:  usize            = 0;
+    var cost:   usize            = 0;
+    var row:    Value            = 0;
+    var op:     *InstructionData = nil;
+    var left:   usize            = 0;
+    var right:  usize            = 0;
+    var i:      Instruction      = b.blocks.data[p.latch].first;
+    for (i != b.blocks.data[p.latch].last) {
+        val d:       *InstructionData = ?b.instructions.data[i];
+        val opt_row: opt[*Row]        = table.at(d.opcode);
+        if (sel opt_row.none)                                       { ret no; }
+        if (!instance.plain(d, opt_row.some) || d.results.len != 1) { ret no; }
+        val v: Value = d.results.data[0];
+        if (b.values.data[v].secret) { ret no; }
+        cost = cost + 1;
+        if (d.opcode == table.LOAD) {
+            val res_format: res[Format, type_table.Error] = type_table.format(?r.m.types, b.values.data[v].type);
+            if (count == FIELDS || sel res_format.err) { ret no; }
+            var address:  Value            = d.operands.data[0];
+            var offset:   i64              = 0;
+            val opt_step: opt[Instruction] = steps.former(b, address);
+            if (sel opt_step.none) { ret no; }
+            val step: *InstructionData = ?b.instructions.data[opt_step.some];
+            if (step.opcode == table.PTR_MEMBER) {
+                val opt_by: opt[i64] = steps.moved_by(r.m, r.l, b, opt_step.some);
+                if (sel opt_by.none)                                                         { ret no; }
+                if (b.values.data[address].uses.len == 1 && region.within(x, opt_step.some)) { cost = cost - 1; }
+                offset  = opt_by.some;
+                address = step.operands.data[0];
+            }
+            if (count != 0 && row != address) { ret no; }
+            row           = address;
+            fields[count] = Field{value: v, offset: offset};
+            count         = count + 1;
+        }
+        or (!opt_row.some.effects.mergeable) { ret no; }
+        or (op == nil && (d.opcode == table.FMUL || d.opcode == table.FADD || d.opcode == table.FSUB || d.opcode == table.FDIV)) {
+            val reads: Slice[Field] = Slice[Field]{data: ?fields[0], size: count};
+            left  = find(reads, d.operands.data[0]);
+            right = find(reads, d.operands.data[1]);
+            if (left < count && right < count) { op = d; }
+        }
+        i = d.next;
+    }
+    if (op == nil || (cost - 1) * p.copies::usize > limit) { ret no; }
+
+    val opt_walk: opt[Walk] = walk(?r, ind, p, row);
+    if (sel opt_walk.none) { ret no; }
+    val w:    Walk     = opt_walk.some;
+    val base: fixed.At = w.base;
+
+    # every field must read a public number the target holds, even those the operation does not take
+    var k: usize = 0;
+    for (k < count) {
+        val res_held: res[bool, refusal.Error] = number.held(x.c, b.values.data[fields[k].value].type);
+        if (sel res_held.err) { ret res_held; }
+        if (!res_held.ok)     { ret no; }
+        k = k + 1;
+    }
+    val res_rules: res[Slice[Nans], refusal.Error] = number.rules(x.c, x.scratch);
+    if (sel res_rules.err) { ret res[bool, refusal.Error].err{res_rules.err}; }
+    fin { number.rules_free(x.scratch, res_rules.ok); }
+
+    var j: u64 = 0;
+    for (j < p.copies) {
+        val delta: u64 = steps.element_offset(w.first + j * w.step, w.width, w.stride, base.bits);
+        var args:  [2]record.Operand;
+        k = 0;
+        for (k < count) {
+            var at: fixed.At = base;
+            at.offset = steps.signed(steps.wrap(base.offset::u64 + delta + fields[k].offset::u64, base.bits), base.bits);
+            val ty:        Type                                  = b.values.data[fields[k].value].type;
+            val res_value: res[opt[record.Value], refusal.Error] = fixed.probe(?r, at, ty);
+            if (sel res_value.err)     { ret res[bool, refusal.Error].err{res_value.err}; }
+            if (sel res_value.ok.none) { ret no; }
+            val arg: record.Operand = record.Operand{value: res_value.ok.some, secret: false};
+            if (k == left)  { args[0] = arg; }
+            if (k == right) { args[1] = arg; }
+            k = k + 1;
+        }
+        val req: record.Request = record.Request{opcode: op.opcode, operands: Slice[record.Operand]{data: ?args[0], size: 2}, immediates: Slice[Immediate]{data: op.immediates.data, size: op.immediates.len}};
+        val out: record.Outcome = eval.fold(x.scratch, ?r.m.types, res_rules.ok, req);
+        if (sel out.refused) {
+            if (sel out.refused.unfoldable || sel out.refused.trap || sel out.refused.nan) { ret no; }
+            ret res[bool, refusal.Error].err{number.unfolded(out.refused)};
+        }
+        j = j + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
