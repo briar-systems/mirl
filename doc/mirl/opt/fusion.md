@@ -15,3 +15,4 @@ Source: [`src/opt/fusion.mach`](../../../src/opt/fusion.mach)
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `FUSION` | `Pass` | `Pass{...}` | joining the loops removes a branch and memory traffic, so functions requiring constant time keep both loops |
+
