@@ -32,6 +32,7 @@ Uses types from [`mirl.machine.instruction`](../instruction.md).
 | Functions | |
 | :--- | :--- |
 | [`dnit`](#dnit) | give back a plan's storage |
+| [`alternate`](#alternate) | the arm opposite `to` if placing that opposite arm next drops the jump |
 | [`plan`](#plan-1) | plan the branches of a function laid out in an order |
 | [`apply`](#apply) | apply a plan: every operand naming a bypassed block names the block it lands at, the planned branches are inverted and the jumps that fall through go |
 
@@ -100,6 +101,23 @@ pub fun dnit(p: *Plan)
 ```
 
 give back a plan's storage
+
+### alternate
+
+```mach
+pub fun alternate(f: *Function, t: *Threads, b: u32, to: u32) res[u32, std.allocator.Error]
+```
+
+the arm opposite `to` if placing that opposite arm next drops the jump. try any inversion with the very
+operands and checks planning uses. an unavailable inverse rules out that order, not the function
+
+| Parameter | |
+| :--- | :--- |
+| `f` | the function, unchanged |
+| `t` | where its bypassed blocks land |
+| `b` | the block ending in a conditional branch and a jump |
+| `to` | the arm to branch to |
+| **returns** | the arm to fall through to, NONE if not possible, or the allocator's refusal |
 
 ### plan
 

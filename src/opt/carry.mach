@@ -47,6 +47,7 @@ use mirl.ir.value.Declaration;
 use mirl.ir.value.Def;
 use mirl.ir.value.ValueData;
 use mirl.opt.instance.Prefix;
+use mirl.opt.instance.limit_alignment;
 use mirl.opt.instance.past;
 use mirl.pass.analysis;
 use mirl.pass.analysis.induction;
@@ -142,7 +143,7 @@ rec Access {
 
 # one place, by the first access that reaches it
 # ---
-# place:  where it lies
+# place:  where it lies as proved at the header, before any test of the trip
 # ty:     the type every access of it reads or writes
 # secret: whether those values are secret
 # fine:   it may be carried
@@ -150,6 +151,7 @@ rec Access {
 # stores: how many stores of the loop write it
 # entry:  whether a load reads the value it holds on entry to the header
 # proof:  the load whose copy in the preheader gives that value, NO_INSTRUCTION for none yet
+# align:  the alignment proved on entry for copies of accesses, at the first trip only for a moving place
 # step:   the bytes a moving place moves by on each trip, zero for a place that does not move
 # iv:     the stepping parameter a moving place moves with
 # feed:   the group whose value at the end of a trip the place holds on entry to the next: its own for a place that
@@ -171,6 +173,7 @@ rec Group {
     stores: u32;
     entry:  bool;
     proof:  Instruction;
+    align:  u64;
     step:   i64;
     iv:     Value;
     feed:   u32;
@@ -387,8 +390,7 @@ fun group_of(s: *Run, p: Place, v: Value, mv: Moving) res[u32, refusal.Error] {
         }
         g = g + 1;
     }
-    # the bounds of where an access starts hold only at that access, and the place is asked of every writer of the
-    # loop
+    # compare the group to every writer across trips without relying on bounds on individual starts
     var whole: Place = p;
     whole.starts = opt[Span].none{};
     var owned: bool = memory.owned(s.mem, whole).writable;
@@ -412,7 +414,9 @@ fun gather(s: *Run) err[refusal.Error] {
             val opt_row: opt[*Row]        = table.at(d.opcode);
             if (sel opt_row.none) { ret err[refusal.Error].err{refusal.Error.defect{"an instruction whose opcode has no row"}}; }
             if (opt_row.some.effects.reads || opt_row.some.effects.writes) {
-                val res_effect: res[Effect, refusal.Error] = memory.effect_of(s.mem, j);
+                # the group stands for every trip, including entry, reloads and exits that skip this access. even a
+                # constant offset at the access may depend on a guard, so form the group at the header from the start
+                val res_effect: res[Effect, refusal.Error] = memory.effect_at(s.mem, j, s.header);
                 if (sel res_effect.err) { ret err[refusal.Error].err{res_effect.err}; }
                 var e:     Effect = res_effect.ok;
                 val plain: bool   = !d.metadata.flags.volatile && !d.metadata.flags.kept && !e.ordered && !e.anywhere && e.places.len == 1 && e.places.data[0].sized;
@@ -876,6 +880,7 @@ fun reached(s: *Run, k: Block, p: Place, align: u64) res[bool, refusal.Error] {
         if (opt_row.some.effects.reads || opt_row.some.effects.writes) {
             var res_effect: res[Effect, refusal.Error] = memory.effect_of(s.mem, j);
             if (sel res_effect.err) { ret res[bool, refusal.Error].err{res_effect.err}; }
+            fin { memory.dnit(?res_effect.ok); }
             val e:     Effect = res_effect.ok;
             var plain: bool   = !e.anywhere && !e.ordered && e.places.len != 0;
             var n:     usize  = 0;
@@ -883,11 +888,8 @@ fun reached(s: *Run, k: Block, p: Place, align: u64) res[bool, refusal.Error] {
                 if (!e.places.data[n].sized) { plain = false; }
                 n = n + 1;
             }
-            memory.dnit(?res_effect.ok);
-            if (!plain) { ret res[bool, refusal.Error].ok{false}; }
-            val res_covers: res[bool, refusal.Error] = memory.covers(s.mem, j, p, align);
-            if (sel res_covers.err) { ret res_covers; }
-            if (res_covers.ok)      { ret res_covers; }
+            if (!plain)                                     { ret res[bool, refusal.Error].ok{false}; }
+            if (memory.covers(d, ?res_effect.ok, p, align)) { ret res[bool, refusal.Error].ok{true}; }
         }
         j = d.prev;
     }
@@ -896,13 +898,14 @@ fun reached(s: *Run, k: Block, p: Place, align: u64) res[bool, refusal.Error] {
 
 # whether a load of moving group `g` like `load`, at the place it reaches where the stepping parameter holds what each
 # edge into the header from outside the loop passes it, cannot fault: on every such edge that place lies inside a
-# global or the edge's block reached it (`reached`)
+# readable range or the edge's block reached it (`reached`). keep only the alignment proved on every edge
 fun entered_safely(s: *Run, g: u32, load: Instruction, sources: Slice[Source]) res[bool, refusal.Error] {
     val gr:    *Group = ?s.groups.data[g];
     val def:   Def    = s.b.values.data[gr.iv].def;
     val align: u64    = alignment(?s.b.instructions.data[load]);
     if (sources.size == 0)    { ret res[bool, refusal.Error].ok{false}; }
     if (!(sel def.parameter)) { ret res[bool, refusal.Error].ok{false}; }
+    gr.align = align;
     val index: usize = def.parameter.index::usize;
     var n:     usize = 0;
     for (n < sources.size) {
@@ -910,15 +913,19 @@ fun entered_safely(s: *Run, g: u32, load: Instruction, sources: Slice[Source]) r
         val edge: usize            = sources.data[n].edge::usize;
         if (!(sel d.place.placed))                     { ret res[bool, refusal.Error].ok{false}; }
         if (index >= d.edges.data[edge].arguments.len) { ret res[bool, refusal.Error].ok{false}; }
-        var p: Place = s.groups.data[g].place;
-        p.sized = true;
-        val res_moved: res[opt[Place], refusal.Error] = memory.moved(s.mem, p, gr.iv, d.edges.data[edge].arguments.data[index]);
+        val res_moved: res[opt[Place], refusal.Error] = memory.moved(s.mem, gr.place, gr.iv, d.edges.data[edge].arguments.data[index], d.place.placed);
         if (sel res_moved.err)     { ret res[bool, refusal.Error].err{res_moved.err}; }
         if (sel res_moved.ok.none) { ret res[bool, refusal.Error].ok{false}; }
-        if (!memory.contains(s.mem, res_moved.ok.some)) {
-            val res_reached: res[bool, refusal.Error] = reached(s, d.place.placed, res_moved.ok.some, align);
+        var entry:     Place = res_moved.ok.some;
+        val contained: bool  = memory.contains(s.mem, entry);
+        val known:     u64   = memory.place_align(s.mem, s.b, ?entry);
+        if (!contained || known < gr.align) {
+            val res_reached: res[bool, refusal.Error] = reached(s, d.place.placed, entry, gr.align);
             if (sel res_reached.err) { ret res_reached; }
-            if (!res_reached.ok)     { ret res_reached; }
+            if (!res_reached.ok) {
+                if (!contained) { ret res_reached; }
+                gr.align = known;
+            }
         }
         n = n + 1;
     }
@@ -936,7 +943,7 @@ fun sunk_store(s: *Run, i: Instruction) bool {
 
 # find for each place whose entry value a load reads a load of the header that runs on every entry ahead of anything
 # that traps or writes but plain reads that may only fault (`instance.past`) and the stores of places that leave the
-# loop (`sunk_store`), or for a place that does not move a load of it inside a global, or for a moving place a load
+# loop (`sunk_store`), or for a place that does not move a load of it in a readable range, or for a moving place a load
 # of it that cannot fault where the loop is entered (`entered_safely`), and keep in memory each place with none. a
 # moving place's load is taken only where its address may be copied into the preheader (`copyable`)
 fun prove(s: *Run, order: *vector.Vector[u32], sources: Slice[Source]) err[refusal.Error] {
@@ -950,6 +957,8 @@ fun prove(s: *Run, order: *vector.Vector[u32], sources: Slice[Source]) err[refus
             if (gr.fine && gr.entry && (gr.step == 0 || copyable(s, s.b.instructions.data[j].operands.data[0], 0))) {
                 if (gr.proof == NO_INSTRUCTION) {
                     gr.proof = j;
+                    val stated: u64 = alignment(?s.b.instructions.data[j]);
+                    if (stated > gr.align) { gr.align = stated; }
                     val res_pushed: res[usize, allocator.Error] = vector.push[u32](order, s.accesses.data[at].group);
                     if (sel res_pushed.err) { ret lost(res_pushed.err); }
                 }
@@ -975,9 +984,7 @@ fun prove(s: *Run, order: *vector.Vector[u32], sources: Slice[Source]) err[refus
                 n = a.next;
                 if (a.store || a.call) { cnt; }
                 if (gr.step == 0) {
-                    val res_contained: res[bool, refusal.Error] = memory.contained(s.mem, a.at);
-                    if (sel res_contained.err)                              { ret err[refusal.Error].err{res_contained.err}; }
-                    if (res_contained.ok || memory.framed(s.mem, gr.place)) { gr.proof = a.at; }
+                    if (memory.contains(s.mem, gr.place) || memory.framed(s.mem, gr.place)) { gr.proof = a.at; }
                 }
                 or (copyable(s, s.b.instructions.data[a.at].operands.data[0], 0)) {
                     val res_safe: res[bool, refusal.Error] = entered_safely(s, g, a.at, sources);
@@ -1060,7 +1067,7 @@ fun copy_value(s: *Run, v: Value, before: Instruction, made: *vector.Vector[Copy
 }
 
 # a copy of load `load` from address `address` made just before instruction `before`, its result
-fun copy_load(s: *Run, load: Instruction, address: Value, before: Instruction) res[Value, refusal.Error] {
+fun copy_load(s: *Run, load: Instruction, address: Value, align: u64, before: Instruction) res[Value, refusal.Error] {
     val d:       *InstructionData = ?s.b.instructions.data[load];
     val md:      Metadata         = copied_metadata(d);
     val opcode:  u32              = d.opcode;
@@ -1079,11 +1086,12 @@ fun copy_load(s: *Run, load: Instruction, address: Value, before: Instruction) r
     if (sel res_made.err) { ret res[Value, refusal.Error].err{refusal.Error.ir{res_made.err}}; }
     val err_placed: err[refusal.Error] = edit(body.insert(s.m, s.f, before, res_made.ok));
     if (sel err_placed.err) { ret res[Value, refusal.Error].err{err_placed.err}; }
+    limit_alignment(s.b, res_made.ok, align);
     ret res[Value, refusal.Error].ok{s.b.instructions.data[res_made.ok].results.data[0]};
 }
 
 # a copy of store `store` of value `v` instead of its own, at the same address, made just before instruction `before`
-fun copy_store(s: *Run, store: Instruction, v: Value, before: Instruction) err[refusal.Error] {
+fun copy_store(s: *Run, store: Instruction, v: Value, align: u64, before: Instruction) err[refusal.Error] {
     val d:       *InstructionData = ?s.b.instructions.data[store];
     val md:      Metadata         = copied_metadata(d);
     val opt_row: opt[*Row]        = table.at(d.opcode);
@@ -1099,6 +1107,7 @@ fun copy_store(s: *Run, store: Instruction, v: Value, before: Instruction) err[r
     var at:       [2]Value                       = [2]Value{d.operands.data[0], v};
     val res_made: res[Instruction, module.Error] = body.builder_make(s.m, s.f, opt_row.some, Request{opcode: d.opcode, operands: Slice[Value]{data: ?at[0], size: $length_of(at)}, immediates: Slice[Immediate]{data: imms.data, size: imms.len}, targets: Slice[Branch]{data: nil, size: 0}}, md);
     if (sel res_made.err) { ret err[refusal.Error].err{refusal.Error.ir{res_made.err}}; }
+    limit_alignment(s.b, res_made.ok, align);
     ret edit(body.insert(s.m, s.f, before, res_made.ok));
 }
 
@@ -1164,7 +1173,7 @@ fun reload(s: *Run, g: u32) err[refusal.Error] {
         if (x.reload) {
             if (template == NONE) { ret err[refusal.Error].err{refusal.Error.defect{"a place lent to a call has no load to reload it by"}}; }
             val load:     Instruction               = s.accesses.data[template].at;
-            val res_made: res[Value, refusal.Error] = copy_load(s, load, s.b.instructions.data[load].operands.data[0], s.b.instructions.data[x.at].next);
+            val res_made: res[Value, refusal.Error] = copy_load(s, load, s.b.instructions.data[load].operands.data[0], s.groups.data[g].align, s.b.instructions.data[x.at].next);
             if (sel res_made.err) { ret err[refusal.Error].err{res_made.err}; }
             x.made = res_made.ok;
         }
@@ -1437,7 +1446,8 @@ fun sink(s: *Run, g: u32, entry: Value) err[refusal.Error] {
         fin { remap.dnit(?r); }
         val err_bound: err[allocator.Error] = remap.bind_value(?r, stored, held);
         if (sel err_bound.err) { ret lost(err_bound.err); }
-        builder.copy(?st.bld, s.f, store, ?r);
+        val copy: Instruction = builder.copy(?st.bld, s.f, store, ?r);
+        if (copy != NO_INSTRUCTION) { limit_alignment(s.b, copy, gr.align); }
         var onward: [1]Branch = [1]Branch{on};
         builder.emit(?st.bld, Request{opcode: table.BR, operands: Slice[Value]{data: nil, size: 0}, immediates: Slice[Immediate]{data: nil, size: 0}, targets: Slice[Branch]{data: ?onward[0], size: $length_of(onward)}});
         var into: Block = put;
@@ -1467,7 +1477,7 @@ fun sink(s: *Run, g: u32, entry: Value) err[refusal.Error] {
     for (at != NONE) {
         val x: Access = s.accesses.data[at];
         if (x.call) {
-            val err_made: err[refusal.Error] = copy_store(s, store, resolve(s, g, x.value), x.at);
+            val err_made: err[refusal.Error] = copy_store(s, store, resolve(s, g, x.value), gr.align, x.at);
             if (sel err_made.err) { ret err_made; }
         }
         at = x.next;
@@ -1583,8 +1593,10 @@ fun loop(s: *Run, header: Block) res[bool, refusal.Error] {
         vector.truncate[u32](?order, 0);
         g = 0;
         for (g::usize < s.groups.len) {
-            s.groups.data[g].proof = NO_INSTRUCTION;
-            g                      = g + 1;
+            val gr: *Group = ?s.groups.data[g];
+            gr.proof = NO_INSTRUCTION;
+            gr.align = memory.place_align(s.mem, s.b, ?gr.place);
+            g        = g + 1;
         }
         val err_proved: err[refusal.Error] = prove(s, ?order, Slice[Source]{data: sources.data, size: sources.len});
         if (sel err_proved.err) { ret res[bool, refusal.Error].err{err_proved.err}; }
@@ -1631,7 +1643,7 @@ fun loop(s: *Run, header: Block) res[bool, refusal.Error] {
                 if (sel res_address.err) { ret res[bool, refusal.Error].err{res_address.err}; }
                 address = res_address.ok;
             }
-            val res_copy: res[Value, refusal.Error] = copy_load(s, proof, address, end);
+            val res_copy: res[Value, refusal.Error] = copy_load(s, proof, address, s.groups.data[h].align, end);
             if (sel res_copy.err) { ret res[bool, refusal.Error].err{res_copy.err}; }
             entries.data[h] = res_copy.ok;
         }

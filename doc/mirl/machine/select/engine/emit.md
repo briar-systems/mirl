@@ -17,8 +17,7 @@ Uses types from [`mirl.ir.id`](../../../ir/id.md), [`mirl.machine.function`](../
 | [`virtual`](#virtual) | a new virtual register for a value of a type |
 | [`unextended`](#unextended) | whether every reader of the result of extension `d` reads only bits its operand holds (`mirl.transform.demand`), so none reads a bit the extension makes, as a shift left that drops them all |
 | [`renamed`](#renamed) | the value whose register holds the result of instruction `at` as well, none where the result takes its own: the operand of an `inttoptr` or a `ptrtoint`, whose bits it is unchanged, where a register holds the two alike, and of an extension whose readers read none of the bits it makes (`unextended`), which the register then holds as anything |
-| [`renames`](#renames) | whether instruction `at` makes no code since a register holds its result already (`renamed`) |
-| [`named`](#named) | settle the register of the result of an instruction `renames` names, which a variable bound to it is read in |
+| [`named`](#named) | settle the register of the result of a `renamed` instruction, which a variable bound to it is read in |
 | [`register`](#register) | the virtual register a value is held in, made when first asked for, the operand's for a `renamed` value |
 | [`transfer_of`](#transfer_of) | how machine instruction `at` transfers control, or why it is undecided |
 | [`made`](#made) | append an instruction to block `b` under the configuration state it runs under, stating `clobbered` at it when it is a call |
@@ -84,7 +83,7 @@ none reads a bit the extension makes, as a shift left that drops them all
 ### renamed
 
 ```mach
-pub fun renamed(st: *State, at: mirl.ir.id.Instruction) opt[mirl.ir.id.Value]
+pub fun renamed(st: *State, at: mirl.ir.id.Instruction) res[opt[mirl.ir.id.Value], *Error]
 ```
 
 the value whose register holds the result of instruction `at` as well, none where the result takes its own: the
@@ -93,13 +92,11 @@ extension whose readers read none of the bits it makes (`unextended`), which the
 operand formed where it is read, as a constant and a stack slot's address are, has no register to share. no code is
 made for such an instruction, so an address computed as an integer and an extension a shift drops cost nothing
 
-### renames
-
-```mach
-pub fun renames(st: *State, at: mirl.ir.id.Instruction) bool
-```
-
-whether instruction `at` makes no code since a register holds its result already (`renamed`)
+| Parameter | |
+| :--- | :--- |
+| `st` | the selection |
+| `at` | the instruction |
+| **returns** | the shared operand, none for a separate result, or why its holding could not be decided |
 
 ### named
 
@@ -107,7 +104,7 @@ whether instruction `at` makes no code since a register holds its result already
 pub fun named(st: *State, at: mirl.ir.id.Instruction) err[*Error]
 ```
 
-settle the register of the result of an instruction `renames` names, which a variable bound to it is read in
+settle the register of the result of a `renamed` instruction, which a variable bound to it is read in
 
 ### register
 

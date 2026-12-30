@@ -1,0 +1,165 @@
+# reach before latch placement. bound the whole function, not just the loop:
+# swapping terminal blocks can stretch an edge to a third block. the bound
+# holds for every permutation, so later turns cannot invalidate an earlier one.
+
+use std.collections.slice.Slice;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use masc.asm.source;
+use masc.core.diagnostic;
+use masc.core.invert;
+use mo: masc.core.operand;
+use masc.core.relax;
+use rows: masc.core.row;
+use masc.core.state;
+
+use mirl.machine.function;
+use mirl.machine.function.Function;
+use mirl.machine.inline.Inline;
+use mirl.machine.instruction;
+use mirl.machine.instruction.InstructionData;
+use mirl.machine.isa.Isa;
+use mirl.machine.operand;
+use mirl.machine.operand.Instruction;
+use mirl.machine.operand.Operand;
+
+# only a bare mnemonic: no data, directives, labels, substitutions or target operands. masc reads one
+# such statement into one relax.Expansion. leave longer or opaque text to ordinary layout
+fun single(x: *Inline) bool {
+    var scratch: [64]u8;
+    val n:       usize = x.block.text.len;
+    if (x.operands.size != 0 || n > $length_of(scratch) || x.block.set == nil) { ret false; }
+    var lexer: source.Lexer                     = source.lexer(x.block.text.data, ?scratch[0], n, diagnostic.START, ?x.block.set.source);
+    var feed:  source.Feed                      = source.feed(?lexer);
+    var st:    source.Statement;
+    val first: res[bool, diagnostic.Diagnostic] = feed.next(feed.context, ?st);
+    if (sel first.err)                                                                      { ret false; }
+    if (!first.ok || st.kind != source.INSTRUCTION || st.head.len == 0 || st.body.len != 0) { ret false; }
+    val more: res[bool, diagnostic.Diagnostic] = feed.next(feed.context, ?st);
+    ret sel more.ok && !more.ok;
+}
+
+# the greatest number of instructions a row can emit, assuming local branches each take one.
+# a nonlocal relocation may grow independently. a table could invite dispatch duplication
+fun steps(d: *InstructionData) u32 {
+    val op: instruction.Opcode = d.opcode;
+    if (sel op.inline) {
+        if (single(op.inline)) { ret relax.MAX_STEPS; }
+        ret 0;
+    }
+    if (!(sel op.row)) { ret 0; }
+    var k: usize = 0;
+    for (k < d.operands.size) {
+        val o: Operand = d.operands.data[k];
+        if (sel o.symbol || sel o.partner || (sel o.address && operand.symbolic(o.address))) { ret relax.MAX_STEPS; }
+        k = k + 1;
+    }
+    ret 1;
+}
+
+# both anchors lie inside the function. every displacement is a multiple of the set's code unit
+fun covers(r: *rows.Row, k: u32, unit: u32, span: u64) bool {
+    if (k >= r.operands.len) { ret false; }
+    val o: *mo.Operand = ?r.operands.at[k];
+    if (!(sel o.shape.relative)) { ret false; }
+    val anchor: mo.Anchor = o.shape.relative.anchor;
+    if (anchor != mo.START && anchor != mo.END) { ret false; }
+    val imm: *mo.Immediate = ?o.shape.relative.offset;
+    if (imm.sign != mo.SIGNED || imm.format != mo.INTEGER || imm.bits == 0 || imm.bits > 64 || imm.bias != 0 || imm.extends != 0 || imm.excluded.len != 0) { ret false; }
+    if (imm.scale >= 32 || unit % (1u32 << imm.scale) != 0)                                                                                                { ret false; }
+    ret span < (1u64 << (imm.bits - 1));
+}
+
+# a wider single transfer also counts, never an inverse over a jump
+fun reaches(f: *Function, ctx: *state.Context, r: *rows.Row, k: u32, span: u64) bool {
+    val unit: u32 = f.set.fill.unit;
+    if (covers(r, k, unit, span)) { ret true; }
+    val rx: opt[*relax.Relaxation] = relax.find(f.set.relax, r);
+    if (sel rx.none)          { ret false; }
+    if (rx.some.operand != k) { ret false; }
+    val form: opt[*relax.Steps] = relax.form_of(f.set.codec, ctx, rx.some);
+    if (sel form.none)      { ret false; }
+    if (form.some.len != 1) { ret false; }
+    val step: *relax.Step = ?form.some.at[0];
+    var i:    u32         = 0;
+    for (i < step.values.len) {
+        if (sel step.values.at[i].target) { ret covers(?f.set.codec.rows.at[step.row], i, unit, span); }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# branch layout can invert a conditional and take its target at another position
+fun either(f: *Function, ctx: *state.Context, r: *rows.Row, k: u32, span: u64) bool {
+    if (!reaches(f, ctx, r, k, span)) { ret false; }
+    val got: opt[*invert.Inversion] = invert.find(f.set.invert, r);
+    if (sel got.none) { ret true; }
+    val inv: *invert.Inversion = got.some;
+    val all: rows.Rows         = instruction.rows_of(f.set);
+    if (inv.inverse >= all.len) { ret false; }
+    var i: u32 = 0;
+    for (i < inv.values.len) {
+        val src: invert.Source = inv.values.at[i];
+        if (sel src.operand && src.operand == k) { ret reaches(f, ctx, ?all.at[inv.inverse], i, span); }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# whether every local transfer can cross the entire emitted span in one instruction
+# ---
+# f:      the function after tail duplication, before dropping jumps or sharing copies
+# ctx:    the context that selects each longer form
+# target: the target's instruction size and dispatch alignment
+# order:  every block that stays, including cold code
+# loops:  an upper bound on the number of alignments, one per loop
+# line:   the loop fit boundary, 0 for none
+# ret:    whether every permutation keeps all local branches within single-transfer reach
+pub fun proven(f: *Function, ctx: *state.Context, target: *Isa, order: Slice[u32], loops: u32, line: u32) bool {
+    if (target.longest == 0 || f.set.fill == nil || f.set.fill.unit == 0) { ret false; }
+    val unit: u32 = f.set.fill.unit;
+    if (line % unit != 0 || target.dispatch % unit != 0) { ret false; }
+    var boundary: u32 = line;
+    if (target.dispatch > boundary) { boundary = target.dispatch; }
+    var span: u64 = 0;
+    if (boundary != 0) { span = (boundary - 1)::u64 * loops::u64; }
+    var b: usize = 0;
+    for (b < order.size) {
+        val list: Slice[Instruction] = function.instructions(f, order.data[b]);
+        var j:    usize              = 0;
+        for (j < list.size) {
+            val n: u32 = steps(function.data(f, list.data[j]));
+            if (n == 0 || span >= (1u64 << 63)) { ret false; }
+            span = span + target.longest::u64 * n::u64;
+            j    = j + 1;
+        }
+        b = b + 1;
+    }
+
+    # include edges to displaced returns, not just those that change their destination
+    b = 0;
+    for (b < order.size) {
+        val list: Slice[Instruction] = function.instructions(f, order.data[b]);
+        var j:    usize              = 0;
+        for (j < list.size) {
+            val d: *InstructionData = function.data(f, list.data[j]);
+            var k: usize            = 0;
+            for (k < d.operands.size) {
+                if (sel d.operands.data[k].block) {
+                    val op: instruction.Opcode = d.opcode;
+                    if (!(sel op.row))                         { ret false; }
+                    if (!either(f, ctx, op.row, k::u32, span)) { ret false; }
+                }
+                k = k + 1;
+            }
+            j = j + 1;
+        }
+        b = b + 1;
+    }
+    ret true;
+}

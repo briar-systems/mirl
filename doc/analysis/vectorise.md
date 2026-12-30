@@ -1,7 +1,8 @@
 # Loop vectorization
 
 Vectorisation: a counted innermost loop over arrays becomes, where a runtime test admits it, one copy or fill of
-the bytes it moves, or a loop over vectors of the lanes the build's units hold followed by the loop for the rest
+the bytes it moves, a loop reducing flags by the byte, or a loop over vectors of the lanes the build's units hold
+followed by the loop for the rest
 
 A loop is taken when it is counted (`mirl.pass.analysis.induction`) by a compare of its stepping parameter itself,
 stepping by one, against a bound it does not define, staying while `iv < bound`, `iv <= bound` or `iv != bound`
@@ -23,12 +24,44 @@ header goes on from there.
 An index is affine in the stepping parameter: the latch computes it from the stepping parameter, constants and
 values the loop does not define by sums, differences, products by a constant and shifts by a constant, each of the
 stepping parameter's type, so it is `stride * iv + rest`, `rest` the same on every trip. the stride is in elements.
-a stride of one walks the array one element a trip, and the stream's origin, the element address of its base at
-`rest`, is made once ahead of the loop (ahead of the outermost loop around it that defines none of `rest`'s values
-and is entered by one edge), so the vector loop and the tests index the origin by the stepping parameter alone. a
-stride of any other number reads lanes that lie apart, which needs a strided or gathering access: the ir states
-none, so no unit serves one, and a loop holding such a stream is left alone by that rule. an index of the stepping
-parameter alone keeps its base as its origin and makes nothing.
+a stride of one walks the array one element a trip. the pass computes `rest` once, ahead of the outermost loop
+entered by one edge that defines neither the base nor any term of `rest`. each access adds it to the stepping
+parameter at the index's width, then forms `ptr.index` from the original base and the complete index (`access.element`).
+for `p[i - start]` the first index is zero, but `p - start` need not even be in the address space. nor may a stream
+in general use another's address plus their wrapped difference as a signed displacement. a stride of any other number
+needs a strided or gathering access, which the ir does not state, so the loop is left alone.
+
+Packed flags (`flags`) are a separate form before the stream test. a loop staying while `iv < bound` or
+`iv <= bound` unsigned may read one byte at `iv >> 3` and test its bit `iv & 7`. after if-conversion each
+accumulator must count or exclusive-or an index field on the same bits, all set or all clear. the trip has no
+other access or early exit. the byte load stays in place, with its address and flags. only the values passed
+back to the header change, so an empty loop loads nothing and a store after the loop still follows the last load
+even where it writes into the same array.
+
+The first bit in the byte is `offset = iv & 7`, the byte's base `iv - offset`. from that base the bound is
+`left = bound - base` bits away. the first position past the live bits is `min(left, 8)` for a strict test and
+`min(left, 7) + 1` for a closed one, always between `offset + 1` and eight. invert the byte for clear flags,
+then intersect it with `255 << offset` and `255 >> (8 - past)`, even when both ends fall in the same byte.
+the header takes `base + past`, either the first excluded index or the next byte boundary. only at a closed
+maximum does it wrap, to zero, where the original test continues the loop. a known aligned start needs no
+lower mask or adjustment of the base.
+
+The population is counted in pairs, then in fours, then over the byte. the low bit of each count is the parity of
+its group. where only indices are reduced, exclusive ors compute those parities alone. the aligned base contributes
+to the exclusive or once for odd byte parity and not at all for even. its low three bits are clear. bit zero of the
+result is the parity of the odd positions, bit one that of the second pair in each four, and bit two that of the
+upper four. these are folds of the byte, the pair counts and the counts in fours, with no table access.
+
+An index field may shift the index left by a constant `k` below the width and combine it with a constant below
+`2^k` by `add`, `or` or `xor`. the fields do not overlap, so all three give the exclusive or. shift
+the group's index result at the original width and include the constant only for odd population. truncation and
+zero extension distribute over exclusive or, so conversions before and after the shift stay on their own sides of it.
+
+This form takes public values outside constant-time functions, plain accesses and native integer arithmetic. it
+compares the word operations, including both masks, field conversions and the target's variable shift and choice
+costs, with the scalar trips they replace. a known finite range pays for each byte touched, including both
+partial bytes. a dynamic range or a closed maximum is priced by the full byte. this form does not serve a
+requirement for vectors.
 
 The trip is the chain of blocks from the header to the latch, each entered by the one edge of the block before it. a
 block a `br` runs straight into, a block per statement or one taking an expanded callee's result, is joined into the
@@ -40,24 +73,28 @@ after its loads and steps and before its stores, a comparison as its mask and a 
 its operands' masks, which are as wide, and where any lane takes an exit (`any_exit`: the masks or'd and tested once,
 a target's `ptest`, `pmovmskb`, `umaxp` or `vredor`) it stores nothing of that vector and continues the scalar loop
 from the vector's first trip with the accumulators combined so far, which runs the exiting trip and leaves the loop as
-the scalar loop would.
+the scalar loop would. so the lanes past the exit are loaded and never used: a global or a parameter promise must
+cover every byte each load reads for every trip the count gives, the stream base and each pointer it was formed
+through (`memory.spans`). a displacement that brings the load back inside does not justify a base outside. the
+stride is one and `rest` a constant. the first index is the sum at the index's width, so a negative constant may
+cancel the start. from that index the whole run must fit without wrapping, in elements and in bytes
+(`levels.load_bytes`).
 
-The lanes past the exit are loaded and never used. for every load, the whole byte interval at its constant offset
-must lie inside a global or a parameter's promised bytes (`memory.spans`). where the trip count is not fixed,
-`levels.loads_faultless` bounds the limit on the edge entering the loop (`range.range_on`). from a constant start
-it checks through the greatest possible limit, including that element only for a closed test. the count must not
-wrap: for `iv != limit` even the least limit must reach the start. this bound proves readability only. the loop
-still tests the actual limit on entry and uses it to count full vectors and scalar trips.
+Where the trip count is not fixed, `levels.load_extent` asks for the range of the limit on the one edge entering
+the loop (`range.range_on`). from a constant nonnegative start it covers up to the greatest possible limit,
+including that element only for a closed test. the exclusive end must stay below the sign bit. for `iv != limit`
+even the least limit must be at least the start, or the index could wrap through zero. this interval proves
+readability only. the entry test, full vectors and scalar tail still use the actual limit.
 
 A variable the loop binds has no one value while a vector of trips runs, and its records stand in the scalar loop.
 so the code that enters the vectors, the copy or the fill binds each such variable `unavailable`, the scalar loop's
 own records bind it again where that loop runs, and code that passes the scalar loop by binds what the header's
 records would have at its last test (`mirl.opt.vectorise.bound`).
 
-The proofs below hold with an origin: the trips are the stepping parameter's alone; the stream's element at trip
-`t` is at `origin + t * size`, the address the latch's access at that trip reads, so every vector access covers
-exactly the addresses of its trips' accesses, at the alignment each of them stated; and two streams of one size lie
-the same bytes apart on every trip, their origins' difference, which is what each test of a distance reads.
+The stepping parameter is as wide as the address (`shape.pointer_wide`). as numbers modulo that width, the
+addresses at trip `t` are `base + (t + rest) * size`. two streams of one size therefore lie the same bytes apart
+on every trip, even where an index sum wraps. this equality of differences lets a guard omit common terms. it
+does not give the pass a pointer at any partial sum.
 
 A vector trip makes every load of its lanes, then every store in the order the trip makes them, each for all its
 lanes at once, so what one lane does may come before what an earlier trip did. two loads never mind it. every other
@@ -78,10 +115,10 @@ distance, at the bytes of the widest level's vector, which settles every narrowe
 apart at paces of their own, so no one distance tells: the test reads whether the bytes each touches over the whole
 loop share one (`mirl.transform.overlap.paced`), ahead of the outermost loop that defines none of their bases and
 terms, the start and the bound, and where it passes the two lie apart on every two trips. a test of a distance reads
-what tells the two addresses apart, each base at its constant and the terms the other index does not share, which lie
-as far apart as the streams do, and for a copy the trips, and is made ahead of the outermost loop around the loop
-taken that defines none of them, so a nest tests once where its operands are fixed and not on every entry of the
-inner loop.
+each base as an integer (`ptrtoint`) plus the size times the constant and the terms the other index does not share.
+a test of ranges instead uses each complete starting index. neither forms a pointer, since even the first trip's
+address need not be valid where no trip runs. the test stands ahead of the outermost loop that fixes its operands,
+including the count for a copy, so a nest need not test again on every entry of its inner loop.
 
 A copy loop loads one element of a source and stores it, itself or declassified, to the same element of a destination.
 a fill loop stores one value the loop does not define whose bytes are all one byte: any byte, or a constant integer or
@@ -141,9 +178,15 @@ mask of all ones and zeros, as the latch states it: the canonical form puts a co
 (`mirl.opt.algebraic`) and runs again over the legal ir, so a comparison exchanged to a form a unit computes would be
 exchanged back, and every target states the converse of each comparison it computes instead. an unsigned comparison is
 formed as the signed one of its operands with their sign bits flipped by an exclusive or (`compared`), which orders them
-the same way, where no unit states it or the two take fewer instructions (`compare_code`). the target must carry out an
-access below its type's alignment, since a vector access states only what its element's alignment and its stream prove:
-a level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base whose alignment is
+the same way, where no unit states it or the two take fewer instructions (`compare_code`).
+
+The target must carry out an access below its type's alignment. a vector starts at its first lane's address, so it
+may use the alignment the scalar access states only where that lane reaches the access. the first trip of each
+vector reaches the loads before the first exit. a later load, even in that first lane, may be skipped. the exit
+mask is tested after the loads and readable bytes promise no alignment, so such a stream takes its alignment from
+the address alone (`block_accesses`), including where a slide uses it. stores run only where no lane exits.
+
+A level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base whose alignment is
 known (`mirl.pass.analysis.memory.aligned`), indexed by the stepping parameter and a constant from a constant start,
 states the alignment its first vector's address holds, at most the vector's size. the overlapping tail vector ends at
 the bound and states its element's. that count is the widest level of a chain: after it come the narrower links of the
@@ -260,13 +303,16 @@ header at the parameter it reached, so the header runs that trip and every trip 
 test reads no memory the trips step through is not extracted: its condition is arithmetic on the stepping parameter and
 what is fixed (a triangular nest's inner bound against its start), which a vector computes no faster than the
 scalar steps, and its search covers no stream of loads for the lanes to read at once. what does not change from
-trip to trip is computed ahead of the search where it runs anywhere without effect (a load of a global's bytes
-`mirl.pass.analysis.memory.spans` takes), since the trips the search runs write nothing. the search runs between
-two trips of the loop that did anything, so it reads memory as each trip it skips read it, and the trips it skips
-are those the loop would have run doing nothing. the search's own span is the loop's, which its loads are checked
-over as any early exit's are (`Search`). where the pass does not take the search, it is taken
-back and the function left as it was (`mirl.ir.body.rewind`). a function that requires constant time is left
-alone.
+trip to trip is computed ahead of the search where it runs anywhere without effect, since the trips the search runs
+write nothing. for a fixed load, `faultless_at` asks `memory.spans` about the address the copy actually uses. a
+folded index is read as signed at its own width before scaling. an index known only by assuming a guard is not a
+constant in the copy ahead of that guard. the search runs between two trips of the loop that did anything, so it
+reads memory as each trip it skips read it, and the trips it skips are those the loop would have run doing nothing.
+the search's own span is the loop's, which its loads are checked over as any early exit's are (`Search`). combining the
+tests makes the search read later ones even where the first fails. loads copied for those tests or moved ahead of
+the guards take only the alignment their copied addresses prove (`cloned`), even in the search's scalar loop.
+where the pass does not take the search, it is taken back and the function left as it was (`mirl.ir.body.rewind`).
+a function that requires constant time is left alone.
 
 A loop left scalar keeps one remark, of the first thing that stops it. one the pass does not count, or whose body
 branches within a trip, is named by its shape (`remark_scalar`). past that the reading of the trip refuses it at one

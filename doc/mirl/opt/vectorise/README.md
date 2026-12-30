@@ -11,12 +11,13 @@ The directory's root module is [`mirl.opt.vectorise`](../vectorise.md).
 
 | Module | |
 | :--- | :--- |
-| [`access`](access.md) | stream origins, distance tests and entry guards |
+| [`access`](access.md) | stream indices, distance tests and entry guards |
 | [`base`](base.md) | queries shared by vector analysis and emission |
 | [`bound`](bound.md) | the value binding records of a loop whose vector form runs in its place |
 | [`bulk`](bulk.md) | lower contiguous transfers to copies and fills |
 | [`choose`](choose.md) | width selection and cost of guarded vector loops |
 | [`extreme`](extreme.md) | minimums and maximums of a loop's lanes |
+| [`flags`](flags.md) | reduce a group of flags already packed in one byte, without treating the byte as a stream of the bit loop |
 | [`generate`](generate.md) | emit vector operations and exit masks |
 | [`levels`](levels.md) | width and tail eligibility |
 | [`loop`](loop.md) | apply the chosen vector plan and reconnect the loop |

@@ -11,6 +11,9 @@ touch none of its bytes: one that may, a call, a fence, a store of another place
 its slot, keeps it in memory. a place nothing of the loop writes is invariant, which loop invariant code motion takes
 (`mirl.opt.licm`).
 
+The place shared by those accesses is found at the header (`memory.effect_at`), before any test of the trip.
+Even a constant offset proved only past such a test cannot justify a load on entry, a reload or a store on exit.
+
 a place that does not move and lies in a private slot (`memory.Place.private`) is lent to each call of the loop that
 reaches it, one neither ordered nor kept: the slot's address escapes only to calls that keep it within the call, so
 such a call reaches the place only as the slot it names among its places. the call stands among the place's accesses
@@ -33,9 +36,13 @@ the header's parameter is entered from outside the loop with a load of the place
 where the loop's own access would not have first: a load of the place stands in the header before any other
 instruction that traps or writes, plain reads whose one trap is a fault aside, as loop invariant code motion asks of a
 load it moves (`mirl.opt.instance.past`), the loads of other places
-carried before it in the same order passed over, or the place lies inside a global (`memory.contained`) or a slot
-(`memory.framed`). a place
-whose first access in the header is a store needs no load, since every trip stores it before reading it.
+carried before it in the same order passed over, or the place lies inside a global or a promised range
+(`memory.contains`) or a slot (`memory.framed`). a place whose first access in the header is a store needs no load,
+since every trip stores it before reading it.
+
+A load that runs on every entry proves its stated alignment. readable or writable bytes alone do not. a copy made
+where its original may not run, including a reload or a store on exit, uses at most the alignment the address or
+such an entry load proves (`Group.align`).
 
 a moving place is at an address the loop defines that is a stepping parameter of its header
 (`mirl.pass.analysis.induction`) plus an offset the loop does not define, or a base the loop does not define plus a
@@ -55,9 +62,11 @@ in the trip, a writer of it, so it is not carried.
 the load of a moving place's entry value is made at the end of the preheader at an address formed as the loop forms
 it, each header parameter it reads taking what the loop is entered with, so every instruction that forms it is one
 that may run anywhere. it is made where the header rule above holds, where the place it reaches on every entry lies
-inside a global, or where every block that enters the header from outside reached all of its bytes, at an alignment
-the load's holds, with an access followed up to the block's branch by nothing that may end that memory's life: a
-call, an access of no stated size or reaching anywhere, or one ordered against others (`memory.covers`).
+inside a readable range, or where the block that enters the header reached all of its bytes with an unmasked
+access followed up to the block's branch by nothing that may end that memory's life: a call, an access of no stated
+size or reaching anywhere, or one ordered against others (`memory.covers`). the copy takes only the alignment
+proved on every incoming edge. `memory.moved` resolves the incoming argument in the block the edge leaves
+and substitutes it in the place proved at the header.
 
 a carried place that does not move may also leave its stores to the loop's exits, so a trip keeps it in a register
 alone. that needs a load of it on entry to the header, as above, and no instruction of the loop but its own accesses
