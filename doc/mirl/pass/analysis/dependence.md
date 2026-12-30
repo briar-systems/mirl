@@ -66,10 +66,11 @@ parameter's width, wrapping as the index does
 
 ```mach
 pub rec Series {
-    base:   Value;
-    index:  Affine;
-    size:   u64;
-    region: Region;
+    base:      Value;
+    index:     Affine;
+    size:      u64;
+    region:    Region;
+    immutable: bool;
 }
 ```
 
@@ -81,6 +82,7 @@ a stream of equal width accesses over an affine index
 | `index` | `Affine` | element index |
 | `size` | `u64` | bytes per element |
 | `region` | `Region` | storage and proof scope of the original access |
+| `immutable` | `bool` | a load whose entire run lies in fixed storage, which no store may write |
 
 ### Relation
 

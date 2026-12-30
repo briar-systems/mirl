@@ -15,6 +15,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`narrower`](#narrower) | the next count of the chain of units below `c` for a lane type (`mirl.target.vector.narrower_for`), zero for none |
 | [`accs_copy`](#accs_copy) | a copy of the accumulators, which `plan` gives the lanes of its count |
 | [`level_ok`](#level_ok) | whether a level of `count` lanes is taken at its count: no two of the loop's accesses lie a constant distance apart that a vector of the count would cross (`mirl.opt.vectorise.pairs.crossed`) |
+| [`fixed_loads`](#fixed_loads) | mark loads no store can reach on any trip, before either a bulk copy or the lanes compare streams |
 | [`loads_faultless`](#loads_faultless) | whether every load stays in readable bytes even in lanes past an early exit |
 
 ---
@@ -62,6 +63,22 @@ pub fun level_ok(x: *Run, s: *Shape, list: *std.collections.vector.Vector[Pair],
 
 whether a level of `count` lanes is taken at its count: no two of the loop's accesses lie a constant distance apart
 that a vector of the count would cross (`mirl.opt.vectorise.pairs.crossed`)
+
+### fixed_loads
+
+```mach
+pub fun fixed_loads(x: *Run, s: *Shape, acc: *Accesses) err[mirl.pass.refusal.Error]
+```
+
+mark loads no store can reach on any trip, before either a bulk copy or the lanes compare streams. use the
+actual span of a counted loop, never the speculative cover of `load_extent`
+
+| Parameter | |
+| :--- | :--- |
+| `x` | pass state |
+| `s` | loop shape |
+| `acc` | ordered accesses |
+| **returns** | why a memory query was refused, if any |
 
 ### loads_faultless
 

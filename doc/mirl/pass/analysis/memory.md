@@ -52,6 +52,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`framed`](#framed) | whether every byte of a place, at a constant offset from its base, lies inside a slot of the function, whose storage the frame holds from entry to return |
 | [`live_from`](#live_from) | whether a place lies inside a private slot (`framed`, `Place.private`) whose storage is the slot's own at every point block `at` reaches: no marker ends it, and none begins it or one that begins it dominates `at` |
 | [`spans`](#spans) | whether a global or parameter promise covers the address, every intermediate pointer and the bytes from `from` up to, not including, `to` past it, so a pass may access them where no access of the program reached them |
+| [`fixed_span`](#fixed_span) | whether a fixed global covers the entire address chain and a nonempty run of bytes past it |
 | [`moved`](#moved) | resolve an access anew where it will run, following the steps its copy will take |
 | [`covered`](#covered) | whether every byte an access reaches was reached by another access, at an address that access's alignment already holds of it, so that once the other ran without a fault this one cannot fault either: each place of `i` lies, with a stated size, inside a place of `by` with a stated size, from the same base, the same multiple of the same value and both within one span of offsets, and the alignment `i` states divides the one `by` states and the distance between their starts |
 | [`covers`](#covers) | whether an earlier access proves both the new chain and the requested bytes and alignment |
@@ -702,6 +703,24 @@ up to, not including, `to` past it, so a pass may access them where no access of
 | `from` | the first byte past it |
 | `to` | the byte past the last |
 | **returns** | whether the range and address chain are covered, or why the query was refused |
+
+### fixed_span
+
+```mach
+pub fun fixed_span(mem: *Memory, root: Base, address: Value, from: i64, to: i64) res[bool, mirl.pass.refusal.Error]
+```
+
+whether a fixed global covers the entire address chain and a nonempty run of bytes past it. check the root
+again without the ranges at the original access, and count the base's own offset through the last byte
+
+| Parameter | |
+| :--- | :--- |
+| `mem` | the analysis |
+| `root` | the original access's root |
+| `address` | the address the run is indexed from |
+| `from` | the first byte past it |
+| `to` | the byte past the last |
+| **returns** | whether all the bytes are immutable, or why the query was refused |
 
 ### moved
 
