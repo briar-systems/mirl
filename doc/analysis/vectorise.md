@@ -40,10 +40,12 @@ after its loads and steps and before its stores, a comparison as its mask and a 
 its operands' masks, which are as wide, and where any lane takes an exit (`any_exit`: the masks or'd and tested once,
 a target's `ptest`, `pmovmskb`, `umaxp` or `vredor`) it stores nothing of that vector and continues the scalar loop
 from the vector's first trip with the accumulators combined so far, which runs the exiting trip and leaves the loop as
-the scalar loop would. so the lanes past the exit are loaded and never used: every load of such a loop must read bytes
-a global or a parameter promise covers for every trip the count gives (`memory.spans`). the stride is one and `rest`
-a constant. the first index is the sum at the index's width, so a negative constant may cancel the start. from that
-index the whole run must fit without wrapping, in elements and in bytes (`levels.load_bytes`).
+the scalar loop would. so the lanes past the exit are loaded and never used: a global or a parameter promise must
+cover every byte each load reads for every trip the count gives, the stream base and each pointer it was formed
+through (`memory.spans`). a displacement that brings the load back inside does not justify a base outside. the
+stride is one and `rest` a constant. the first index is the sum at the index's width, so a negative constant may
+cancel the start. from that index the whole run must fit without wrapping, in elements and in bytes
+(`levels.load_bytes`).
 
 A variable the loop binds has no one value while a vector of trips runs, and its records stand in the scalar loop.
 so the code that enters the vectors, the copy or the fill binds each such variable `unavailable`, the scalar loop's
@@ -257,13 +259,13 @@ test reads no memory the trips step through is not extracted: its condition is a
 what is fixed (a triangular nest's inner bound against its start), which a vector computes no faster than the
 scalar steps, and its search covers no stream of loads for the lanes to read at once. what does not change from
 trip to trip is computed ahead of the search where it runs anywhere without effect, since the trips the search runs
-write nothing. for a load at a folded index, `faultless_at` reads that index as signed at its own width before
-scaling it and asking `memory.spans` about the bytes it reaches. the search runs between
-two trips of the loop that did anything, so it reads memory as each trip it skips read it, and the trips it skips
-are those the loop would have run doing nothing. the search's own span is the loop's, which its loads are checked
-over as any early exit's are (`Search`). where the pass does not take the search, it is taken
-back and the function left as it was (`mirl.ir.body.rewind`). a function that requires constant time is left
-alone.
+write nothing. for a fixed load, `faultless_at` asks `memory.spans` about the address the copy actually uses. a
+folded index is read as signed at its own width before scaling. an index known only by assuming a guard is not a
+constant in the copy ahead of that guard. the search runs between two trips of the loop that did anything, so it
+reads memory as each trip it skips read it, and the trips it skips are those the loop would have run doing nothing.
+the search's own span is the loop's, which its loads are checked over as any early exit's are (`Search`). where the
+pass does not take the search, it is taken back and the function left as it was (`mirl.ir.body.rewind`). a function
+that requires constant time is left alone.
 
 A loop left scalar keeps one remark, of the first thing that stops it. one the pass does not count, or whose body
 branches within a trip, is named by its shape (`remark_scalar`). past that the reading of the trip refuses it at one
