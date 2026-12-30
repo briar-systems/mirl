@@ -32,6 +32,7 @@ Source: [`src/pass/analysis/calls.mach`](../../../../src/pass/analysis/calls.mac
 | [`end`](#end) | end the listing once every function of a unit of `n` functions has begun |
 | [`direct`](#direct) | the callee of a direct call the unit follows, none for any other instruction |
 | [`of`](#of) | list the direct calls every function of the unit the unit follows makes of the functions it follows |
+| [`counted`](#counted) | list the same edges as `of`, counting just the calls that name the function themselves |
 | [`groups`](#groups-1) | the groups of the graph `c` lists over the functions of `m`, into `out`, which is empty |
 | [`groups_init`](#groups_init) | no groups yet |
 | [`groups_dnit`](#groups_dnit) | give back the storage of the groups |
@@ -147,6 +148,22 @@ pub fun of(m: *Module, out: *Calls) err[std.allocator.Error]
 ```
 
 list the direct calls every function of the unit the unit follows makes of the functions it follows
+
+### counted
+
+```mach
+pub fun counted(m: *Module, out: *Calls, sites: *std.collections.vector.Vector[u32]) err[std.allocator.Error]
+```
+
+list the same edges as `of`, counting just the calls that name the function themselves. a formed address can
+feed several calls and other uses, so none of those calls replaces a reference counted by `named.of`
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `out` | where to list the calls |
+| `sites` | count by callee of calls naming it from other functions, nil to omit |
+| **returns** | ok or the allocation failure |
 
 ### groups
 

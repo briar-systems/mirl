@@ -152,9 +152,10 @@ val UNSIZED: usize = 0 - 1;
 # carried: whether each function is carried into a loop, a call of it standing in one copying it there
 # recurs:  whether each function is a member of a recursion small enough that every call it makes stands as in a loop
 # named:   what names each function of the unit before any expansion (`mirl.pass.analysis.named`)
-# sites:   how many direct calls of each function the unit holds before any expansion
+# sites:   how many references counted by `named` are themselves calls (`calls.counted`)
 # answers: what the family answered of each address reach it was asked of (`mirl.target.folding`), the basis being
 #          the unit's throughout the run
+# exposed: whether a kept copy revealed a call missing from the graph
 rec Run {
     calls:   calls.Calls;
     groups:  calls.Groups;
@@ -168,6 +169,7 @@ rec Run {
     named:   named.Named;
     sites:   vector.Vector[u32];
     answers: vector.Vector[Answer];
+    exposed: bool;
 }
 
 # what the family answered of whether it names an address of a reach in an access's memory operand
@@ -1020,7 +1022,7 @@ fun min_of(a: usize, b: usize) usize {
 # reference names, and that a direct call the caller holds
 fun sole(m: *Module, x: *Run, h: Function) bool {
     val d: *FunctionData = ?m.functions.data[h].data;
-    ret !d.available && linkage.unit(d.linkage) && named.count(?x.named, h) == 1;
+    ret !d.available && linkage.unit(d.linkage) && named.count(?x.named, h) == 1 && x.sites.data[h] == 1;
 }
 
 # the scalars a value of type `ty` is moved as, its leaves through every structure and array, counted up to SMALL past
@@ -1166,26 +1168,84 @@ fun choose(c: *Context, x: *Run, f: Function, asked: *vector.Vector[Instruction]
     ret err[refusal.Error].ok{};
 }
 
-# list the direct calls of functions the unit follows that `f` holds onto `out`, in the order its blocks and their
-# instructions stand
-fun held_calls(m: *Module, f: Function, out: *vector.Vector[Instruction]) err[refusal.Error] {
-    val b: *Body = ?m.functions.data[f].body;
-    var k: usize = 0;
+# name the function a call through a formed address reaches. unlike a call already naming it, the call through a
+# value has not had its signature checked against the declaration, including the convention and extensions
+# ---
+# m:   the module
+# f:   the caller
+# i:   the call through a value
+# g:   the function its address names
+# ret: whether the call now names the function, or why the edit failed
+fun name_callback(m: *Module, f: Function, i: Instruction, g: Function) res[bool, refusal.Error] {
+    val b:  *Body                    = ?m.functions.data[f].body;
+    val d:  *InstructionData         = ?b.instructions.data[i];
+    val no: res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    if (d.opcode != table.CALL || sel b.entry.placed || sel d.metadata.stated.some)      { ret no; }
+    if (d.metadata.flags.kept || d.metadata.flags.volatile || d.metadata.secret)         { ret no; }
+    if (in_constant_time(m.functions.data[f].data.constant_time) || kept_timed(m, f, g)) { ret no; }
+    if (d.immediates.len < 2)                                                            { ret no; }
+    if (!(sel d.immediates.data[0].ty))                                                  { ret no; }
+    if (!(sel d.immediates.data[1].named))                                               { ret no; }
+    if (!(sel d.immediates.data[1].named.all))                                           { ret no; }
+    if (!type_table.same(d.immediates.data[0].ty, m.functions.data[g].data.signature))   { ret no; }
+    val v: Value = d.operands.data[0];
+    if (b.values.data[v].secret) { ret no; }
+    val ty:        Type                       = b.values.data[v].type;
+    val res_space: res[u32, type_table.Error] = type_table.space(?m.types, ty);
+    if (sel res_space.err)                        { ret no; }
+    if (res_space.ok != type_table.DEFAULT_SPACE) { ret no; }
+
+    # substitute changes every occurrence in this instruction, but only the callee may be a function constant
+    var k: usize = 1;
+    for (k < d.operands.len) {
+        if (d.operands.data[k] == v) { ret no; }
+        k = k + 1;
+    }
+    val res_constant: res[Constant, module.Error] = module.add_constant(m, ConstantData.address{Address{type: ty, symbol: Symbol.function{g}, offset: 0, minus: opt[Symbol].none{}}});
+    if (sel res_constant.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_constant.err}}; }
+    val res_value: res[Value, module.Error] = body.constant(m, f, res_constant.ok);
+    if (sel res_value.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_value.err}}; }
+    val err_named: err[module.Error] = body.substitute(m, f, i, v, res_value.ok);
+    if (sel err_named.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{err_named.err}}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# list the calls to decide in block order, naming compatible callbacks even where expansion will leave the call
+# ---
+# m:         the module
+# f:         the caller
+# callbacks: whether to ask only of calls through formed addresses
+# out:       where the calls go
+# ret:       whether a callback was named, or why the edit failed
+fun held_calls(m: *Module, f: Function, callbacks: bool, out: *vector.Vector[Instruction]) res[bool, refusal.Error] {
+    var named_one: bool  = false;
+    val b:         *Body = ?m.functions.data[f].body;
+    var k:         usize = 0;
     for (k < b.blocks.len) {
         if (!b.blocks.data[k].erased) {
             var i: Instruction = b.blocks.data[k].first;
             for (i != NO_INSTRUCTION) {
                 val opt_callee: opt[Function] = calls.direct(m, b, i);
                 if (sel opt_callee.some) {
-                    val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](out, i);
-                    if (sel res_pushed.err) { ret lost(res_pushed.err); }
+                    val v:   Value = b.instructions.data[i].operands.data[0];
+                    var ask: bool  = !callbacks;
+                    if (!(sel b.values.data[v].def.constant)) {
+                        val res_named: res[bool, refusal.Error] = name_callback(m, f, i, opt_callee.some);
+                        if (sel res_named.err) { ret res_named; }
+                        ask       = res_named.ok;
+                        named_one = named_one || ask;
+                    }
+                    if (ask) {
+                        val res_pushed: res[usize, allocator.Error] = vector.push[Instruction](out, i);
+                        if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+                    }
                 }
                 i = b.instructions.data[i].next;
             }
         }
         k = k + 1;
     }
-    ret err[refusal.Error].ok{};
+    ret res[bool, refusal.Error].ok{named_one};
 }
 
 # one expansion in progress
@@ -1525,12 +1585,19 @@ fun copy_one(e: *Expansion, i: Instruction, into: Block, tail: Block) err[refusa
     if (sel err_copied.err) { ret err_copied; }
     val err_stated: err[refusal.Error] = scopes.restate(?e.scopes, e.f, made);
     if (sel err_stated.err) { ret err_stated; }
-    val opt_callee: opt[Function] = calls.direct(e.c.m, ?e.c.m.functions.data[e.g].body, i);
+    val source:     *Body         = ?e.c.m.functions.data[e.g].body;
+    val opt_callee: opt[Function] = calls.direct(e.c.m, source, i);
     if (sel opt_callee.some) {
-        if (reasked(e.c, e.x, e.g, opt_callee.some)) {
+        val v: Value = src.operands.data[0];
+        if (sel source.values.data[v].def.constant && reasked(e.c, e.x, e.g, opt_callee.some)) {
             val res_listed: res[usize, allocator.Error] = vector.push[Instruction](e.again, made);
             if (sel res_listed.err) { ret lost(res_listed.err); }
         }
+    }
+    or (src.opcode == table.CALL && !e.x.exposed && e.f::usize < e.x.groups.group.len) {
+        # a parameter may now be a formed address. the old graph cannot rule out recursion on this edge
+        val opt_target: opt[Function] = calls.direct(e.c.m, ?e.c.m.functions.data[e.f].body, made);
+        e.x.exposed = sel opt_target.some;
     }
     if (sel e.lasts.data[i].copy) {
         val res_scope: res[opt[debug.Scope], refusal.Error] = scopes.scope(?e.scopes, src.metadata.scope);
@@ -2351,13 +2418,31 @@ fun dnit(x: *Run) {
     vector.dnit[Answer](?x.answers);
 }
 
-# expand the chosen calls of every function of the unit, callees first, marking each caller it rewrote
+# ask once more of newly revealed callbacks with the graph and its recursive groups rebuilt. a callback can itself
+# expose another callback, so this is one further walk, not a fixed point
 fun run(c: *Context, ch: *Changed) res[bool, refusal.Error] {
+    var exposed: bool                     = false;
+    val first:   res[bool, refusal.Error] = sweep(c, ch, false, ?exposed);
+    if (sel first.err) { ret first; }
+    if (!exposed)      { ret first; }
+    val second: res[bool, refusal.Error] = sweep(c, ch, true, ?exposed);
+    if (sel second.err) { ret second; }
+    ret res[bool, refusal.Error].ok{first.ok || second.ok};
+}
+
+# expand the chosen calls of every function of the unit, callees first
+# ---
+# c:         the pass context
+# ch:        where each rewritten caller is marked
+# callbacks: whether to consider only callbacks left by the first walk
+# exposed:   set if a copy revealed a call missing from the graph
+# ret:       whether the unit changed, or why the walk failed
+fun sweep(c: *Context, ch: *Changed, callbacks: bool, exposed: *bool) res[bool, refusal.Error] {
     val m: *Module              = c.m;
     val a: *allocator.Allocator = m.a;
     var x: Run                  = Run{calls: calls.init(a), groups: calls.groups_init(a), sizes: vector.init[usize](a), raw: vector.init[usize](a), hot: vector.init[usize](a), hot_raw: vector.init[usize](a), grown: vector.init[bool](a), carried: vector.init[bool](a), recurs: vector.init[bool](a), named: named.init(a), sites: vector.init[u32](a), answers: vector.init[Answer](a)};
     fin { dnit(?x); }
-    var err_failed: err[allocator.Error] = calls.of(m, ?x.calls);
+    var err_failed: err[allocator.Error] = calls.counted(m, ?x.calls, ?x.sites);
     if (!(sel err_failed.err)) { err_failed = calls.groups(a, m, ?x.calls, ?x.groups); }
     if (!(sel err_failed.err)) { err_failed = slice.fill[usize](?x.sizes, m.functions.len, UNSIZED); }
     if (!(sel err_failed.err)) { err_failed = slice.fill[usize](?x.raw, m.functions.len, UNSIZED); }
@@ -2367,13 +2452,7 @@ fun run(c: *Context, ch: *Changed) res[bool, refusal.Error] {
     if (!(sel err_failed.err)) { err_failed = slice.fill[bool](?x.carried, m.functions.len, false); }
     if (!(sel err_failed.err)) { err_failed = slice.fill[bool](?x.recurs, m.functions.len, false); }
     if (!(sel err_failed.err)) { err_failed = named.of(m, ?x.named); }
-    if (!(sel err_failed.err)) { err_failed = slice.fill[u32](?x.sites, m.functions.len, 0); }
     if (sel err_failed.err)    { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_failed.err}}; }
-    var k: usize = 0;
-    for (k < x.calls.callees.len) {
-        x.sites.data[x.calls.callees.data[k]] = x.sites.data[x.calls.callees.data[k]] + 1;
-        k                                     = k + 1;
-    }
     val err_heated: err[refusal.Error] = heat(c, ?x);
     if (sel err_heated.err) { ret res[bool, refusal.Error].err{err_heated.err}; }
     var chosen: vector.Vector[Chosen]      = vector.init[Chosen](a);
@@ -2389,8 +2468,12 @@ fun run(c: *Context, ch: *Changed) res[bool, refusal.Error] {
         n = n + 1;
         if (x.calls.first.data[f] == x.calls.first.data[f + 1]) { cnt; }
         vector.truncate[Instruction](?asked, 0);
-        val err_held: err[refusal.Error] = held_calls(m, f, ?asked);
-        if (sel err_held.err) { ret res[bool, refusal.Error].err{err_held.err}; }
+        val res_held: res[bool, refusal.Error] = held_calls(m, f, callbacks, ?asked);
+        if (sel res_held.err) { ret res_held; }
+        if (res_held.ok) {
+            changed(ch, f);
+            any = true;
+        }
 
         # each round asks of the calls the last one's copies brought, which reach strictly further down the call graph
         for (asked.len != 0) {
@@ -2411,5 +2494,6 @@ fun run(c: *Context, ch: *Changed) res[bool, refusal.Error] {
             any = true;
         }
     }
+    @exposed = x.exposed;
     ret res[bool, refusal.Error].ok{any};
 }
