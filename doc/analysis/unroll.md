@@ -13,6 +13,7 @@ The parts sit under `mirl.opt.unroll`, one module per form and one per kind of k
 | `mirl.opt.unroll` | the pass, the choice of a form per loop, and the rule by which a loop is left alone |
 | `mirl.opt.unroll.full` | the full form's plan (`full_of`) and the trips it reads off a constant start and bound |
 | `mirl.opt.unroll.fields` | the price of a full form without early exits and the folds that pay for it |
+| `mirl.opt.unroll.scan` | the full form's plan for a scan of fixed bytes (`scan_of`) |
 | `mirl.opt.unroll.pair` | the pair form's plan (`paired_of`) and its run (`run_paired`) |
 | `mirl.opt.unroll.chain` | the reduction ring: the chains a pass of the pair form keeps one per copy |
 | `mirl.opt.unroll.few` | whether every way into a counted loop leaves fewer trips than a pass of the pair form runs |
@@ -106,6 +107,13 @@ the copies together may leave at most three times SIZE instructions of the body.
 constant pool reference and take off only its single-use member address and the one operation proved to fold. the
 original size and copy limits still apply before these deductions. spreading and the following passes make the same
 edits as for other full forms, without changing the order of the remaining float operations.
+
+a scan can also give the full form its trips. the header alone leaves, when an ordinary byte load equals a constant.
+the one entry starts at a fixed global's address and the latch advances the pointer by one byte, or an index from
+zero by one on an unchanged base. in either case the address on trip `j` is byte `j` of the global. `scan_of` reads
+only a packed byte initializer, stopping at the first match, before any secret byte, at the end of the object or
+after MOST + 1 tests. a match at `j` gives `j` trips and one last header, even for `j` zero. the same copy budget
+applies. the copies keep the effects of each trip and the last header, and no parameter is made constant by the plan.
 
 ## The lane form
 

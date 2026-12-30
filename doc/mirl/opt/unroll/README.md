@@ -3,9 +3,9 @@
 # mirl.opt.unroll
 
 loop unrolling, the pass `UNROLL`: a small innermost loop is copied, so a trip of the copied loop runs its body two
-or more times. each loop is run in the first form that takes it: the full form (`mirl.opt.unroll.full`), the pair
-form (`mirl.opt.unroll.pair`, with the reduction ring of `mirl.opt.unroll.chain`), or the once form
-(`mirl.opt.unroll.once`). the lane form is a pass of its own (`mirl.opt.lanes`) that shares the copying
+or more times. each loop is run in the first form that takes it: the full form (`mirl.opt.unroll.full` and
+`mirl.opt.unroll.scan`), the pair form (`mirl.opt.unroll.pair`, with the reduction ring of `mirl.opt.unroll.chain`),
+or the once form (`mirl.opt.unroll.once`). the lane form is a pass of its own (`mirl.opt.lanes`) that shares the copying
 (`mirl.opt.unroll.spread`). it reads the loops and inductions. the schedule runs it after vectorisation and before
 rotation (`mirl.pass.rows`), and the design is in doc/analysis/unroll.md
 
@@ -22,5 +22,6 @@ The directory's root module is [`mirl.opt.unroll`](../unroll.md).
 | [`full`](full.md) | the full form: a counted loop of a few known trips, run as one copy per trip and the loop itself gone (doc/analysis/unroll.md) |
 | [`once`](once.md) | the once form: any loop no other form takes is copied once, so each trip runs the loop's body and then the copy's, each keeping its every exit test (doc/analysis/unroll.md) |
 | [`pair`](pair.md) | the pair form: a counted loop run as passes of two trips, or of `WAYS` where it carries a reduction, with one test per pass (doc/analysis/unroll.md) |
-| [`spread`](spread.md) | a loop run as copies each of which runs one trip at a value of its stepping parameter it knows: the plan the full form (`mirl.opt.unroll.full`) and the lane form (`mirl.opt.lanes`) both make, and `run_spread`, which runs either (doc/analysis/unroll.md) |
+| [`scan`](scan.md) | the full form for a scan that leaves on the first occurrence of a byte in fixed data |
+| [`spread`](spread.md) | a loop run as copies, one per trip: the plan the full form (`mirl.opt.unroll.full`, `mirl.opt.unroll.scan`) and the lane form (`mirl.opt.lanes`) both make, and `run_spread`, which runs either (doc/analysis/unroll.md) |
 
