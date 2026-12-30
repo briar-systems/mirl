@@ -21,6 +21,10 @@ the entries, and an instruction whose footprint masc leaves undecided
 refuses them all. a stage after the effects are given back asks one
 instruction's footprint at a time (`alone`).
 
+an address contributes each assigned base, index and segment independently.
+masc reads these and writes the base where the mode writes it back. a frame
+slot names no register until placed, and liveness handles virtual registers.
+
 with r rows and w words a set over the register file spans, reading the
 effects asks masc 2r footprints at most and holds 3 r w words and every
 write of each row.
@@ -177,6 +181,12 @@ dest half, for a stage after allocation that reads a few instructions once the f
 
 | Parameter | |
 | :--- | :--- |
+| `fp` | the footprint to fill |
+| `ctx` | the context |
+| `r` | the row |
+| `given` | its operands |
+| `cfg` | the configuration it runs under |
+| `room` | scratch for footprint_values, whose addresses may be incomplete |
 | **returns** | `fp`, none where masc leaves the footprint undecided, refused only when the allocator cannot hold its writes |
 
 ### read
