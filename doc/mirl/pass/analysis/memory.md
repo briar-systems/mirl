@@ -50,7 +50,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`contains`](#contains) | whether a place lies at a constant offset inside a readable global or promised range |
 | [`framed`](#framed) | whether every byte of a place, at a constant offset from its base, lies inside a slot of the function, whose storage the frame holds from entry to return |
 | [`live_from`](#live_from) | whether a place lies inside a private slot (`framed`, `Place.private`) whose storage is the slot's own at every point block `at` reaches: no marker ends it, and none begins it or one that begins it dominates `at` |
-| [`spans`](#spans) | whether the bytes from `from` up to, not including, `to` past an address, at a constant offset from its base, lie inside a global an access to which cannot fault wherever it runs, as `contained` asks of an instruction's accesses, so an access a pass makes to any of them may run where no access of the program reached them |
+| [`spans`](#spans) | whether a global or parameter promise covers the address, every intermediate pointer and the bytes from `from` up to, not including, `to` past it, so a pass may access them where no access of the program reached them |
 | [`covered`](#covered) | whether every byte an access reaches was reached by another access, at an address that access's alignment already holds of it, so that once the other ran without a fault this one cannot fault either: each place of `i` lies, with a stated size, inside a place of `by` with a stated size, from the same base, the same multiple of the same value and both within one span of offsets, and the alignment `i` states divides the one `by` states and the distance between their starts |
 | [`covers`](#covers) | whether an earlier access reached a place at the requested alignment |
 | [`moved`](#moved) | substitute an incoming value in a place proved at the block it enters |
@@ -667,9 +667,8 @@ place there changes no byte another access reads but the slot's own
 pub fun spans(mem: *Memory, address: Value, from: i64, to: i64) res[bool, mirl.pass.refusal.Error]
 ```
 
-whether the bytes from `from` up to, not including, `to` past an address, at a constant offset from its base, lie
-inside a global an access to which cannot fault wherever it runs, as `contained` asks of an instruction's accesses,
-so an access a pass makes to any of them may run where no access of the program reached them
+whether a global or parameter promise covers the address, every intermediate pointer and the bytes from `from`
+up to, not including, `to` past it, so a pass may access them where no access of the program reached them
 
 | Parameter | |
 | :--- | :--- |
@@ -677,7 +676,7 @@ so an access a pass makes to any of them may run where no access of the program 
 | `address` | the address |
 | `from` | the first byte past it |
 | `to` | the byte past the last |
-| **returns** | whether they lie inside such a global, or why the query was refused |
+| **returns** | whether the range and address chain are covered, or why the query was refused |
 
 ### covered
 
