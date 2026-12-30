@@ -37,6 +37,16 @@ trip would run it.
 an index narrower than an address is read through its extension, which counter widening (`mirl.opt.widen`) has made a
 stepping parameter of the address's width where it may.
 
+a counter j from zero by one while j \< n unsigned may instead step two shared array indices, x = base + j and
+y = x + offset. the first x equal to base + n comes after exactly n trips, even at zero or across wrap, since
+adding base permutes the counter's values. both indices step at their original width. no pointer moves.
+
+take only two sums by public values not constant, with no other use of the counter, in a single trip block. two
+independent steps replace two dependent sums and one step. that costs one more carried index, seed copies and up
+to two adds on entry (one when the second seed doubles as the limit), plus unrolling's subtraction for parity.
+leave constant counts to unrolling. require reuse of both indices and a family that takes the adjacent element
+by displacement as well as the scale, so neither lane needs the sums and no walking pointers are called for.
+
 it runs after vectorisation, which reads the products as the strides of its streams, and before unrolling, which
 steps the new parameter twice once per pair as any other. running it after rotation was measured and loses products
 (mirl#1533), as the parameter of a loop copied by then reaches a product through the parameters of other blocks, where
