@@ -13,6 +13,7 @@ use mirl.ir.opcode.row.Opcode;
 use mirl.ir.opcode.table;
 use mirl.ir.point;
 use mirl.ir.point.Reads;
+use mirl.ir.type.table.Type;
 use mirl.ir.type.table.integer_bits;
 use mirl.ir.value.ValueData;
 use mirl.opt.vectorise.base.body_of;
@@ -77,8 +78,9 @@ fun shifted(b: *Body, iv: Value) bool {
 # n:       the loop
 # iv:      its stepping parameter
 # address: the address the load reads
+# g:       the group to charge for widening the index
 # ret:     whether the index is the byte number
-fun grouped(x: *Run, n: u32, iv: Value, address: Value) bool {
+fun grouped(x: *Run, n: u32, iv: Value, address: Value, g: *Group) bool {
     val b:       *Body                 = body_of(x);
     val opt_ptr: opt[*InstructionData] = read.made(b, address);
     if (sel opt_ptr.none) { ret false; }
@@ -86,7 +88,13 @@ fun grouped(x: *Run, n: u32, iv: Value, address: Value) bool {
     if (d.opcode != table.PTR_INDEX || d.operands.len != 2 || !outside(x, n, d.operands.data[0])) { ret false; }
     val opt_index: opt[*InstructionData] = read.made(b, d.operands.data[1]);
     if (sel opt_index.none) { ret false; }
-    val index: *InstructionData = opt_index.some;
+    var index: *InstructionData = opt_index.some;
+    if (index.opcode == table.EXT_U) {
+        val opt_src: opt[*InstructionData] = read.made(b, index.operands.data[0]);
+        if (sel opt_src.none) { ret false; }
+        g.widen = true;
+        index   = opt_src.some;
+    }
     ret index.opcode == table.SHR_U && index.operands.data[0] == iv && equals(x, index.operands.data[1], 3);
 }
 
@@ -110,22 +118,134 @@ fun mask(x: *Run, iv: Value, v: Value) bool {
         if (sel opt_src.none) { ret false; }
         by = opt_src.some;
     }
+    # the shift may still cap its count at eight before narrowing it. the low three bits never reach the cap
+    if (by.opcode == table.SELECT) {
+        val count: Value = by.operands.data[2];
+        if (!equals(x, by.operands.data[0], 0)) {
+            val opt_test: opt[*InstructionData] = read.made(b, by.operands.data[0]);
+            if (sel opt_test.none) { ret false; }
+            val cap: *InstructionData = opt_test.some;
+            if (cap.opcode != table.LT_U || !equals(x, cap.operands.data[0], 8) || cap.operands.data[1] != count) { ret false; }
+        }
+        val opt_count: opt[*InstructionData] = read.made(b, count);
+        if (sel opt_count.none) { ret false; }
+        by = opt_count.some;
+    }
     ret by.opcode == table.AND && by.operands.data[0] == iv && equals(x, by.operands.data[1], 7);
 }
 
-# whether accumulator `a` combines one for a sum or the stepping parameter for an exclusive or, exactly when
-# the flag is set. a sum may already be adding the widened condition in place of choosing by it
+# an index converted to `word`, shifted there and combined with disjoint low bits before conversion to the
+# accumulator's type. a count needs only the final conversion
+# ---
+# word: where the shift runs
+# by:   the constant shift, none for an unshifted index
+# low:  the constant below the shift, if any
+rec Field {
+    word: Type;
+    by:   opt[Value];
+    low:  opt[Value];
+}
+
+# the work shared by every accumulator
+# ---
+# aligned: every group starts on a byte boundary
+# widen:   the byte address extends the index
+# clear:   take the clear bits rather than the set ones
+# count:   compute population, not just parity
+# indices: compute the exclusive or of the indices
+# fields:  one field per accumulator, in their order
+rec Group {
+    aligned: bool;
+    widen:   bool;
+    clear:   bool;
+    count:   bool;
+    indices: bool;
+    fields:  *Field;
+}
+
+# whether the target runs the arithmetic at this width
+# ---
+# x:   the function run
+# ty:  the integer type
+# ret: whether a native word holds it
+fun native(x: *Run, ty: Type) bool {
+    val width: u32 = integer_bits(?x.c.m.types, ty);
+    ret width <= 64 && capability.holds(x.c.t.caps.widths.alu, width);
+}
+
+# peel one unsigned conversion, which distributes over exclusive or
+# ---
+# b:   the body
+# v:   a value
+# ret: the operand, or the value itself
+fun converted(b: *Body, v: Value) Value {
+    val opt_d: opt[*InstructionData] = read.made(b, v);
+    if (sel opt_d.none) { ret v; }
+    val d: *InstructionData = opt_d.some;
+    if (d.opcode == table.TRUNC || d.opcode == table.EXT_U) { ret d.operands.data[0]; }
+    ret v;
+}
+
+# match an index or a shifted index with an optional constant field. addition is exclusive or only if no
+# constant bit can carry into the index. check that at the shift's width, before any final truncation
+# ---
+# x:    the function run
+# iv:   the stepping parameter
+# v:    the value combined with the accumulator
+# into: how to form the field over a group
+# ret:  whether the group can compute it
+fun field_of(x: *Run, iv: Value, v: Value, into: *Field) bool {
+    val b:    *Body = body_of(x);
+    val term: Value = converted(b, v);
+    if (term == iv) { ret true; }
+    into.word = b.values.data[term].type;
+    if (!native(x, into.word)) { ret false; }
+    val opt_d: opt[*InstructionData] = read.made(b, term);
+    if (sel opt_d.none) { ret false; }
+    var d:   *InstructionData = opt_d.some;
+    var low: u64              = 0;
+    if (d.opcode == table.ADD || d.opcode == table.OR || d.opcode == table.XOR) {
+        var shifted:  Value    = d.operands.data[0];
+        var constant: Value    = d.operands.data[1];
+        val opt_left: opt[u64] = emit.known_in(x.c.m, b, shifted);
+        if (sel opt_left.some) {
+            constant = shifted;
+            shifted  = d.operands.data[1];
+        }
+        val opt_low: opt[u64] = emit.known_in(x.c.m, b, constant);
+        if (sel opt_low.none) { ret false; }
+        low      = opt_low.some;
+        into.low = opt[Value].some{constant};
+        val opt_shift: opt[*InstructionData] = read.made(b, shifted);
+        if (sel opt_shift.none) { ret false; }
+        d = opt_shift.some;
+    }
+    if (d.opcode != table.SHL || converted(b, d.operands.data[0]) != iv) { ret false; }
+    val by:     Value    = d.operands.data[1];
+    val opt_by: opt[u64] = emit.known_in(x.c.m, b, by);
+    if (sel opt_by.none)                                                                   { ret false; }
+    if (opt_by.some >= integer_bits(?x.c.m.types, into.word) || (low >> opt_by.some) != 0) { ret false; }
+    into.by = opt[Value].some{by};
+    ret true;
+}
+
+# whether accumulator `a` counts or combines an index field exactly when the chosen bit has the group's
+# polarity. a sum may already be adding the widened condition in place of choosing by it
 # ---
 # x:    the run over the function
 # ops:  the operations of the trip
 # a:    one reduction
 # iv:   the stepping parameter
 # byte: the loaded byte
+# g:    the group to add the reduction to
+# k:    the accumulator's position
 # ret:  whether the group computes this reduction
-fun flagged(x: *Run, ops: *Accesses, a: *Accumulator, iv: Value, byte: Value) bool {
-    val b:         *Body  = body_of(x);
-    val code:      Opcode = b.instructions.data[a.op].opcode;
-    var condition: Value  = 0;
+fun flagged(x: *Run, ops: *Accesses, a: *Accumulator, iv: Value, byte: Value, g: *Group, k: usize) bool {
+    val b:     *Body  = body_of(x);
+    val code:  Opcode = b.instructions.data[a.op].opcode;
+    val field: *Field = ?g.fields[k];
+    field.word = b.values.data[iv].type;
+    var condition: Value = 0;
     if (a.choice == NO_INSTRUCTION) {
         val opt_test: opt[Value] = tallied(x, ops, a);
         if (sel opt_test.none) { ret false; }
@@ -135,15 +255,20 @@ fun flagged(x: *Run, ops: *Accesses, a: *Accumulator, iv: Value, byte: Value) bo
         if (code == table.ADD) {
             if (!equals(x, a.other, 1)) { ret false; }
         }
-        or (code != table.XOR || a.other != iv) { ret false; }
+        or (code != table.XOR || !field_of(x, iv, a.other, field)) { ret false; }
         condition = b.instructions.data[a.choice].operands.data[0];
     }
 
     val opt_test: opt[*InstructionData] = read.made(b, condition);
     if (sel opt_test.none) { ret false; }
     val test_op: *InstructionData = opt_test.some;
-    if (test_op.opcode != table.NE && test_op.opcode != table.EQ)                           { ret false; }
-    if ((test_op.opcode == table.NE) != a.taken || !equals(x, test_op.operands.data[1], 0)) { ret false; }
+    if (test_op.opcode != table.NE && test_op.opcode != table.EQ) { ret false; }
+    if (!equals(x, test_op.operands.data[1], 0))                  { ret false; }
+    val clear: bool = (test_op.opcode == table.EQ) == a.taken;
+    if (k != 0 && g.clear != clear) { ret false; }
+    g.clear = clear;
+    if (code == table.ADD) { g.count = true; }
+    or                     { g.indices = true; }
     val opt_bits: opt[*InstructionData] = read.made(b, test_op.operands.data[0]);
     if (sel opt_bits.none) { ret false; }
     val bits: *InstructionData = opt_bits.some;
@@ -160,20 +285,19 @@ fun flagged(x: *Run, ops: *Accesses, a: *Accumulator, iv: Value, byte: Value) bo
 fun operation(op: Opcode) bool {
     if (op == table.SHR_U || op == table.SHL || op == table.TRUNC || op == table.EXT_U) { ret true; }
     if (op == table.AND || op == table.EQ || op == table.NE || op == table.SELECT)      { ret true; }
-    ret op == table.ADD || op == table.XOR;
+    ret op == table.ADD || op == table.XOR || op == table.OR || op == table.LT_U;
 }
 
 # compare the work of a group with its scalar trips. charge one for each native word operation, the target's
 # variable shift length and a mask blend where it has no select. count the load but neither loop's index step
 # ---
-# x:       the run over the function
-# s:       the loop shape
-# ops:     the operations of one bit trip
-# updates: the number of reductions
-# count:   whether the group needs the population
-# indices: whether it needs the exclusive or of the indices
-# ret:     whether a full group costs less, or why the target could not be read
-fun worth(x: *Run, s: *Shape, ops: *Accesses, updates: usize, count: bool, indices: bool) res[bool, refusal.Error] {
+# x:    the run over the function
+# s:    the loop shape
+# ops:  the operations of one bit trip
+# accs: the reductions
+# g:    the work of a group
+# ret:  whether a full group costs less, or why the target could not be read
+fun worth(x: *Run, s: *Shape, ops: *Accesses, accs: *vector.Vector[Accumulator], g: *Group) res[bool, refusal.Error] {
     val res_scalar: res[u64, refusal.Error] = scalar_trip(x, ops);
     if (sel res_scalar.err) { ret res[bool, refusal.Error].err{res_scalar.err}; }
     val res_shift: res[u32, refusal.Error] = packs.scalar_length(x.c, x.f, table.SHR_U, form.one_shift(table.SHR_U, false), s.word, s.word);
@@ -182,14 +306,37 @@ fun worth(x: *Run, s: *Shape, ops: *Accesses, updates: usize, count: bool, indic
     if (sel res_choice.err) { ret res[bool, refusal.Error].err{refusal.Error.condition{res_choice.err}}; }
 
     # byte index and load, distance and cap (three), padding and mask (four including the extension), updates
-    var work: u64 = 9 + res_shift.ok::u64 + updates::u64;
+    var work: u64 = 9 + res_shift.ok::u64 + accs.len::u64;
+    if (!g.aligned) {
+        val res_low: res[u32, refusal.Error] = packs.scalar_length(x.c, x.f, table.SHL, form.one_shift(table.SHL, false), s.word, s.word);
+        if (sel res_low.err) { ret res[bool, refusal.Error].err{res_low.err}; }
+        # offset, aligned base and intersection with the lower mask
+        work = work + 3 + res_low.ok::u64;
+    }
+    if (g.widen)        { work = work + 1; }
+    if (s.closed)       { work = work + 1; }
+    if (g.clear)        { work = work + 1; }
     if (!res_choice.ok) { work = work + 4; }
 
     # pair, nibble and byte counts (3 + 4 + 3) or three parity folds. indices need three further folds,
     # three bit extractions, a parity mask of the base and three exclusive ors to put the four parts together
-    if (count)   { work = work + 10; }
-    or           { work = work + 6; }
-    if (indices) { work = work + 18; }
+    if (g.count)   { work = work + 10; }
+    or             { work = work + 6; }
+    if (g.indices) { work = work + 18; }
+
+    # conversions of the term and parity mask, shift, masking and combining the low field
+    var k: usize = 0;
+    for (k < accs.len) {
+        val field: Field = g.fields[k];
+        if (field.word != s.word)                                          { work = work + 1; }
+        if (field.word != body_of(x).values.data[accs.data[k].param].type) { work = work + 1; }
+        if (sel field.by.some)                                             { work = work + 1; }
+        if (sel field.low.some) {
+            if (field.word != s.word) { work = work + 1; }
+            work = work + 2;
+        }
+        k = k + 1;
+    }
     ret res[bool, refusal.Error].ok{work < 8 * (1 + res_scalar.ok)};
 }
 
@@ -222,18 +369,32 @@ fun unbind_run(x: *Run, run: point.Run) err[refusal.Error] {
     ret err[refusal.Error].ok{};
 }
 
-# replace the latch arguments. the step never exceeds the distance left, even at the last unsigned bound.
-# only the last trip may start fewer than eight bits below it, so every trip starts on a byte boundary
+# change the width of a group result without changing surviving bits. extend the parity mask with its sign
 # ---
-# x:       the run over the function
-# s:       the loop shape
-# iv:      the stepping parameter
-# byte:    the loaded byte
-# accs:    the accumulators the loop carries
-# count:   whether the group needs the population
-# indices: whether it needs the exclusive or of the indices
-# ret:     true on success, or why the edit failed
-fun combine(x: *Run, s: *Shape, iv: Value, byte: Value, accs: *vector.Vector[Accumulator], count: bool, indices: bool) res[bool, refusal.Error] {
+# st:     where to make the conversion
+# v:      the group result
+# from:   its type
+# to:     the required type
+# signed: whether the high bit must be repeated
+# ret:    the result at that width
+fun resize(st: *Site, v: Value, from: Type, to: Type, signed: bool) Value {
+    if (from == to)                                                      { ret v; }
+    if (integer_bits(?st.m.types, from) > integer_bits(?st.m.types, to)) { ret emit.convert(st, table.TRUNC, v, to); }
+    if (signed)                                                          { ret emit.convert(st, table.EXT_S, v, to); }
+    ret emit.convert(st, table.EXT_U, v, to);
+}
+
+# replace the latch arguments. the next trip starts at a byte boundary unless the header will leave. at a
+# closed maximum the last byte steps to zero and the same header starts the next circuit
+# ---
+# x:    the run over the function
+# s:    the loop shape
+# iv:   the stepping parameter
+# byte: the loaded byte
+# accs: the accumulators the loop carries
+# g:    the work of a group
+# ret:  true on success, or why the edit failed
+fun combine(x: *Run, s: *Shape, iv: Value, byte: Value, accs: *vector.Vector[Accumulator], g: *Group) res[bool, refusal.Error] {
     val b:        *Body                        = body_of(x);
     val last:     Instruction                  = b.blocks.data[s.latch].last;
     val params:   usize                        = b.blocks.data[s.head].parameters.len;
@@ -269,18 +430,33 @@ fun combine(x: *Run, s: *Shape, iv: Value, byte: Value, accs: *vector.Vector[Acc
     val all: res[Value, refusal.Error] = emit.word_constant(?st, s.word, 0xff);
     if (sel all.err) { ret res[bool, refusal.Error].err{all.err}; }
 
-    val left: Value = emit.binary(?st, table.SUB, s.bound, iv);
-    val step: Value = emit.ternary(?st, table.SELECT, emit.binary(?st, table.LT_U, left, eight.ok), left, eight.ok);
-    res_args.ok[s.iv] = emit.binary(?st, table.ADD, iv, step);
-    val pad:  Value = emit.binary(?st, table.AND, emit.binary(?st, table.SUB, eight.ok, step), seven.ok);
-    val live: Value = emit.binary(?st, table.SHR_U, all.ok, pad);
-    val bits: Value = emit.binary(?st, table.AND, emit.convert(?st, table.EXT_U, byte, s.word), live);
+    # measure from the byte's base, not the first live bit. cap before adding one for an inclusive bound
+    var base:   Value = iv;
+    var offset: Value = 0;
+    if (!g.aligned) {
+        offset = emit.binary(?st, table.AND, iv, seven.ok);
+        base   = emit.binary(?st, table.SUB, iv, offset);
+    }
+    val left: Value = emit.binary(?st, table.SUB, s.bound, base);
+    var cap:  Value = eight.ok;
+    if (s.closed) { cap = seven.ok; }
+    var past: Value = emit.ternary(?st, table.SELECT, emit.binary(?st, table.LT_U, left, cap), left, cap);
+    if (s.closed) { past = emit.binary(?st, table.ADD, past, one.ok); }
+    res_args.ok[s.iv] = emit.binary(?st, table.ADD, base, past);
+
+    # invert before intersecting both ends, which may fall in this same byte
+    var flags: Value = emit.convert(?st, table.EXT_U, byte, s.word);
+    if (g.clear) { flags = emit.binary(?st, table.XOR, flags, all.ok); }
+    val pad:  Value = emit.binary(?st, table.AND, emit.binary(?st, table.SUB, eight.ok, past), seven.ok);
+    var live: Value = emit.binary(?st, table.SHR_U, all.ok, pad);
+    if (!g.aligned) { live = emit.binary(?st, table.AND, live, emit.binary(?st, table.SHL, all.ok, offset)); }
+    val bits: Value = emit.binary(?st, table.AND, flags, live);
 
     # the count in each pair, nibble and finally byte. for parity alone each fold needs only an exclusive or
     var pairs: Value = 0;
     var fours: Value = 0;
     var total: Value = 0;
-    if (count) {
+    if (g.count) {
         val nibble: res[Value, refusal.Error] = emit.word_constant(?st, s.word, 15);
         if (sel nibble.err) { ret res[bool, refusal.Error].err{nibble.err}; }
         val twos: res[Value, refusal.Error] = emit.word_constant(?st, s.word, 0x33);
@@ -303,24 +479,35 @@ fun combine(x: *Run, s: *Shape, iv: Value, byte: Value, accs: *vector.Vector[Acc
 
     # bit j of the low index is the parity of the upper halves of all groups of size 2^(j+1). reuse the
     # low bits of the counts above. the aligned base contributes exactly when the whole byte has odd parity
-    var index: Value = 0;
-    if (indices) {
+    var index:  Value = 0;
+    var parity: Value = 0;
+    if (g.indices) {
         val odds:       Value = fold(?st, fold(?st, bits, four.ok), two.ok);
         val high_pairs: Value = fold(?st, pairs, four.ok);
         val low:        Value = emit.binary(?st, table.AND, emit.binary(?st, table.SHR_U, odds, one.ok), one.ok);
         val mid:        Value = emit.binary(?st, table.AND, emit.binary(?st, table.SHR_U, high_pairs, one.ok), two.ok);
         val high:       Value = emit.binary(?st, table.AND, emit.binary(?st, table.SHR_U, fours, two.ok), four.ok);
         val odd:        Value = emit.binary(?st, table.AND, total, one.ok);
-        val base:       Value = emit.binary(?st, table.AND, iv, emit.unary(?st, table.NEG, odd));
-        index = emit.binary(?st, table.XOR, emit.binary(?st, table.XOR, base, high), emit.binary(?st, table.XOR, mid, low));
+        parity = emit.unary(?st, table.NEG, odd);
+        val upper: Value = emit.binary(?st, table.AND, base, parity);
+        index = emit.binary(?st, table.XOR, emit.binary(?st, table.XOR, upper, high), emit.binary(?st, table.XOR, mid, low));
     }
 
     var k: usize = 0;
     for (k < accs.len) {
-        val a:    *Accumulator = ?accs.data[k];
-        val op:   Opcode       = b.instructions.data[a.op].opcode;
-        var term: Value        = total;
-        if (op == table.XOR) { term = index; }
+        val a:     *Accumulator = ?accs.data[k];
+        val op:    Opcode       = b.instructions.data[a.op].opcode;
+        var term:  Value        = total;
+        val field: Field        = g.fields[k];
+        if (op == table.XOR) {
+            term = resize(?st, index, s.word, field.word, false);
+            if (sel field.by.some) { term = emit.binary(?st, table.SHL, term, field.by.some); }
+            if (sel field.low.some) {
+                val take: Value = resize(?st, parity, s.word, field.word, true);
+                term = emit.binary(?st, table.XOR, term, emit.binary(?st, table.AND, take, field.low.some));
+            }
+        }
+        term                 = resize(?st, term, field.word, b.values.data[a.param].type, false);
         res_args.ok[a.index] = emit.binary(?st, op, a.param, term);
         k                    = k + 1;
     }
@@ -340,7 +527,7 @@ fun combine(x: *Run, s: *Shape, iv: Value, byte: Value, accs: *vector.Vector[Acc
 # ret: whether the grouped loop took its place, or why the edit failed
 pub fun flags(x: *Run, n: u32, s: *Shape) res[bool, refusal.Error] {
     val no: res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
-    if (s.exits.len != 0 || s.compare != table.LT_U || sel x.search.some || sel x.c.basis.none) { ret no; }
+    if (s.exits.len != 0 || (s.compare != table.LT_U && s.compare != table.LE_U) || sel x.search.some || sel x.c.basis.none) { ret no; }
     val f: Function = x.f;
     if (sel x.c.m.functions.data[f].data.vectorising.required || in_constant_time(packs.time_of(x.c, f))) { ret no; }
     val b: *Body = body_of(x);
@@ -350,16 +537,20 @@ pub fun flags(x: *Run, n: u32, s: *Shape) res[bool, refusal.Error] {
     if (!shifted(b, iv))                                                                                       { ret no; }
 
     val width: u32 = integer_bits(?x.c.m.types, s.word);
-    if (width < 32 || width > 64 || !capability.holds(x.c.t.caps.widths.alu, width)) { ret no; }
+    if (width < 32 || !native(x, s.word) || b.values.data[s.start].secret) { ret no; }
+    var g:         Group;
     val opt_start: opt[u64] = emit.known_in(x.c.m, b, s.start);
-    if (sel opt_start.none) { ret no; }
-    val start: u64 = opt_start.some;
-    if ((start & 7) != 0) { ret no; }
-    val opt_end: opt[u64] = emit.known_in(x.c.m, b, s.bound);
-    if (sel opt_end.some && (opt_end.some <= start || opt_end.some - start < 8)) { ret no; }
+    if (sel opt_start.some) {
+        val start: u64 = opt_start.some;
+        g.aligned = (start & 7) == 0;
+        val opt_end: opt[u64] = emit.known_in(x.c.m, b, s.bound);
+        if (sel opt_end.some) {
+            if (opt_end.some < start || opt_end.some - start < 8 - s.closed::u64) { ret no; }
+        }
+    }
 
     val last: Instruction = b.blocks.data[s.latch].last;
-    if (b.instructions.data[last].opcode != table.BR) { ret no; }
+    if (b.instructions.data[last].opcode != table.BR || !plain(b, last) || !plain(b, b.blocks.data[s.head].last)) { ret no; }
     var ops:    Accesses    = Accesses{ops: vector.init[Instruction](x.a)};
     var loaded: Instruction = NO_INSTRUCTION;
     var i:      Instruction = b.blocks.data[s.latch].first;
@@ -367,8 +558,8 @@ pub fun flags(x: *Run, n: u32, s: *Shape) res[bool, refusal.Error] {
         val d: *InstructionData = ?b.instructions.data[i];
         if (!plain(b, i) || d.results.len != 1 || b.values.data[d.results.data[0]].secret) { ret no; }
         if (d.opcode == table.LOAD) {
-            if (loaded != NO_INSTRUCTION || integer_bits(?x.c.m.types, b.values.data[d.results.data[0]].type) != 8) { ret no; }
-            if (!grouped(x, n, iv, d.operands.data[0]))                                                             { ret no; }
+            if (d.metadata.flags.coherent || loaded != NO_INSTRUCTION || integer_bits(?x.c.m.types, b.values.data[d.results.data[0]].type) != 8) { ret no; }
+            if (!grouped(x, n, iv, d.operands.data[0], ?g))                                                                                      { ret no; }
             loaded = i;
         }
         or (d.opcode != table.PTR_INDEX && d.results.data[0] != s.step) {
@@ -385,20 +576,19 @@ pub fun flags(x: *Run, n: u32, s: *Shape) res[bool, refusal.Error] {
     val res_read: res[bool, refusal.Error]   = accumulators(x, s, ?ops, ?accs);
     if (sel res_read.err) { ret res_read; }
     if (!res_read.ok)     { ret no; }
-    var count:   bool  = false;
-    var indices: bool  = false;
-    var k:       usize = 0;
+    val res_fields: res[*Field, allocator.Error] = allocator.zallocate[Field](x.a, accs.len);
+    if (sel res_fields.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_fields.err}}; }
+    g.fields = res_fields.ok;
+    var k: usize = 0;
     for (k < accs.len) {
         val a: *Accumulator = ?accs.data[k];
-        if (b.values.data[a.param].secret || b.values.data[a.param].type != s.word) { ret no; }
-        if (!flagged(x, ?ops, a, iv, byte))                                         { ret no; }
-        if (b.instructions.data[a.op].opcode == table.ADD)                          { count = true; }
-        or                                                                          { indices = true; }
+        if (b.values.data[a.param].secret || !native(x, b.values.data[a.param].type)) { ret no; }
+        if (!flagged(x, ?ops, a, iv, byte, ?g, k))                                    { ret no; }
         k = k + 1;
     }
 
-    val res_worth: res[bool, refusal.Error] = worth(x, s, ?ops, accs.len, count, indices);
+    val res_worth: res[bool, refusal.Error] = worth(x, s, ?ops, ?accs, ?g);
     if (sel res_worth.err) { ret res_worth; }
     if (!res_worth.ok)     { ret no; }
-    ret combine(x, s, iv, byte, ?accs, count, indices);
+    ret combine(x, s, iv, byte, ?accs, ?g);
 }
