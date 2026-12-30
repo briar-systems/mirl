@@ -31,23 +31,37 @@ for `p[i - start]` the first index is zero, but `p - start` need not even be in 
 in general use another's address plus their wrapped difference as a signed displacement. a stride of any other number
 needs a strided or gathering access, which the ir does not state, so the loop is left alone.
 
-Packed flags (`flags`) are a separate form before the stream test. a loop starting at a multiple of eight and
-staying while `iv < bound` unsigned may read one byte at `iv >> 3` and test its bit `iv & 7`. after if-conversion
-each accumulator must add one or exclusive-or `iv` exactly when that bit is set. the trip has no other access or
-early exit. the byte load stays in place, with its address and flags. only the values passed back to the header
-change, so an empty loop loads nothing and a store after the loop still follows the last load even where it writes
-into the same array. the step is `min(bound - iv, 8)`, so it cannot wrap and only the last group can be short.
-masking the byte with `255 >> (8 - step)` clears the bits past the bound without reading another byte.
+Packed flags (`flags`) are a separate form before the stream test. a loop staying while `iv < bound` or
+`iv <= bound` unsigned may read one byte at `iv >> 3` and test its bit `iv & 7`. after if-conversion each
+accumulator must count or exclusive-or an index field on the same bits, all set or all clear. the trip has no
+other access or early exit. the byte load stays in place, with its address and flags. only the values passed
+back to the header change, so an empty loop loads nothing and a store after the loop still follows the last load
+even where it writes into the same array.
+
+The first bit in the byte is `offset = iv & 7`, the byte's base `iv - offset`. from that base the bound is
+`left = bound - base` bits away. the first position past the live bits is `min(left, 8)` for a strict test and
+`min(left, 7) + 1` for a closed one, always between `offset + 1` and eight. invert the byte for clear flags,
+then intersect it with `255 << offset` and `255 >> (8 - past)`, even when both ends fall in the same byte.
+the header takes `base + past`, either the first excluded index or the next byte boundary. only at a closed
+maximum does it wrap, to zero, where the original test continues the loop. a known aligned start needs no
+lower mask or adjustment of the base.
 
 The population is counted in pairs, then in fours, then over the byte. the low bit of each count is the parity of
-its group. where only indices are reduced, exclusive ors compute those parities alone. the aligned `iv` contributes
+its group. where only indices are reduced, exclusive ors compute those parities alone. the aligned base contributes
 to the exclusive or once for odd byte parity and not at all for even. its low three bits are clear. bit zero of the
 result is the parity of the odd positions, bit one that of the second pair in each four, and bit two that of the
 upper four. these are folds of the byte, the pair counts and the counts in fours, with no table access.
 
-This form takes public values outside constant-time functions, plain accesses and a native integer word for the
-counter and reductions. it compares the word operations, including the target's variable shift and choice costs,
-with eight scalar trips. it does not serve a requirement for vectors.
+An index field may shift the index left by a constant `k` below the width and combine it with a constant below
+`2^k` by `add`, `or` or `xor`. the fields do not overlap, so all three give the exclusive or. shift
+the group's index result at the original width and include the constant only for odd population. truncation and
+zero extension distribute over exclusive or, so conversions before and after the shift stay on their own sides of it.
+
+This form takes public values outside constant-time functions, plain accesses and native integer arithmetic. it
+compares the word operations, including both masks, field conversions and the target's variable shift and choice
+costs, with the scalar trips they replace. a known finite range pays for each byte touched, including both
+partial bytes. a dynamic range or a closed maximum is priced by the full byte. this form does not serve a
+requirement for vectors.
 
 The trip is the chain of blocks from the header to the latch, each entered by the one edge of the block before it. a
 block a `br` runs straight into, a block per statement or one taking an expanded callee's result, is joined into the
