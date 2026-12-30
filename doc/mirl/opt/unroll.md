@@ -3,9 +3,9 @@
 # mirl.opt.unroll
 
 loop unrolling, the pass `UNROLL`: a small innermost loop is copied, so a trip of the copied loop runs its body two
-or more times. each loop is run in the first form that takes it: the full form (`mirl.opt.unroll.full`), the pair
-form (`mirl.opt.unroll.pair`, with the reduction ring of `mirl.opt.unroll.chain`), or the once form
-(`mirl.opt.unroll.once`). the lane form is a pass of its own (`mirl.opt.lanes`) that shares the copying
+or more times. each loop is run in the first form that takes it: the full form (`mirl.opt.unroll.full` and
+`mirl.opt.unroll.scan`), the pair form (`mirl.opt.unroll.pair`, with the reduction ring of `mirl.opt.unroll.chain`),
+or the once form (`mirl.opt.unroll.once`). the lane form is a pass of its own (`mirl.opt.lanes`) that shares the copying
 (`mirl.opt.unroll.spread`). it reads the loops and inductions. the schedule runs it after vectorisation and before
 rotation (`mirl.pass.rows`), and the design is in doc/analysis/unroll.md
 

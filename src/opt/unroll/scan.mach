@@ -1,0 +1,228 @@
+# the full form for a scan that leaves on the first occurrence of a byte in fixed data
+
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mirl.ir.body.Source;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.constant.ConstantData;
+use mirl.ir.function.Body;
+use mirl.ir.global;
+use mirl.ir.global.GlobalData;
+use mirl.ir.id.Block;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Edge;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.instruction.alignment;
+use mirl.ir.module;
+use mirl.ir.opcode.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.type.table.integer_bits;
+use mirl.ir.value.Def;
+use mirl.opt.fixed;
+use mirl.opt.unroll.spread.BUDGET;
+use mirl.opt.unroll.spread.MOST;
+use mirl.opt.unroll.spread.Shape;
+use mirl.opt.unroll.spread.Spread;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.read;
+use mirl.target.basis;
+use mirl.target.layout;
+use TargetError: mirl.target.record.Error;
+use mirl.transform.emit;
+use mirl.transform.region;
+
+# the first match, looking only at public bytes through the test of the last trip the full form takes
+# ---
+# g:     the fixed global
+# bytes: its packed initial value
+# byte:  the byte that ends the scan
+# ret:   its first offset, none where the public prefix within budget holds no match
+fun first(g: *GlobalData, bytes: Slice[u8], byte: u8) opt[u64] {
+    var i: usize = 0;
+    for (i < bytes.size && i <= MOST) {
+        if (global.overlaps(g, bytes.size::u64, opt[i64].some{i::i64}, 1)) { brk; }
+        if (bytes.data[i] == byte)                                         { ret opt[u64].some{i::u64}; }
+        i = i + 1;
+    }
+    ret opt[u64].none{};
+}
+
+test first__through_the_match_only {
+    var data:  [4]u8      = "a:b:";
+    val bytes: Slice[u8]  = Slice[u8]{data: ?data[0], size: $length_of(data)};
+    var g:     GlobalData = GlobalData{secret: global.Secrecy.public{}};
+    val zero:  opt[u64]   = first(?g, bytes, 'a');
+    if (sel zero.none)  { ret 1; }
+    if (zero.some != 0) { ret 2; }
+    val missing: opt[u64] = first(?g, bytes, 'x');
+    if (sel missing.some) { ret 3; }
+    var ranges: [1]global.Range = [1]global.Range{global.Range{offset: 2, length: 1}};
+    g.secret = global.Secrecy.ranges{Slice[global.Range]{data: ?ranges[0], size: 1}};
+    val repeated: opt[u64] = first(?g, bytes, ':');
+    if (sel repeated.none)  { ret 4; }
+    if (repeated.some != 1) { ret 5; }
+    val hidden: opt[u64] = first(?g, bytes, 'b');
+    if (sel hidden.some) { ret 6; }
+    data[1] = 'a';
+    val beyond: opt[u64] = first(?g, bytes, ':');
+    if (sel beyond.some) { ret 7; }
+    g.secret = global.Secrecy.public{};
+    val last: opt[u64] = first(?g, bytes, ':');
+    if (sel last.none)  { ret 8; }
+    if (last.some != 3) { ret 9; }
+}
+
+# whether the array places successive elements one byte apart
+# ---
+# l:     the target layout
+# ty:    the array type
+# space: the address space the array is laid out in
+# ret:   whether its stride is one
+fun packed(l: *layout.Layout, ty: Type, space: u32) bool {
+    val stride: res[u64, TargetError] = layout.stride(l, ty, space);
+    if (sel stride.err) { ret false; }
+    ret stride.ok == 1;
+}
+
+# whether the pointer step counts bytes, not elements of a larger stride
+# ---
+# l:     the target layout
+# d:     the instruction forming the address
+# space: the address space it steps in
+# ret:   whether an operand of one advances the pointer one byte
+fun bytes_of(l: *layout.Layout, d: *InstructionData, space: u32) bool {
+    if (d.opcode == table.PTR_ADD)   { ret true; }
+    if (d.opcode != table.PTR_INDEX) { ret false; }
+    if (sel d.immediates.data[0].ty) { ret packed(l, d.immediates.data[0].ty, space); }
+    ret false;
+}
+
+# the address on trip j must be the global's start plus j. either the pointer itself advances by one byte or
+# an index from zero steps by one on a base passed unchanged. accept no other steps, even ones that cancel
+# ---
+# r:       the module, body and layout for reading the address
+# head:    the loop header
+# entry:   the one edge into it from outside
+# back:    the latch's edge into it
+# address: the byte load's pointer
+# byte:    the byte that ends the scan
+# ret:     the trips before the first match, none where not proved
+fun trips(r: *fixed.Reader, head: Block, entry: *Edge, back: *Edge, address: Value, byte: u8) opt[u64] {
+    val b:    *Body                 = r.b;
+    val none: opt[u64]              = opt[u64].none{};
+    var base: Value                 = address;
+    var step: *InstructionData;
+    val made: opt[*InstructionData] = read.made(b, address);
+    if (sel made.some) {
+        step = made.some;
+        if (step.opcode != table.PTR_INDEX && step.opcode != table.PTR_ADD) { ret none; }
+        val index: Value = step.operands.data[1];
+        val d:     Def   = b.values.data[index].def;
+        if (!(sel d.parameter))                                       { ret none; }
+        if (d.parameter.block != head || b.values.data[index].secret) { ret none; }
+        # every index up to MOST fits signed, as the address step reads it
+        if (integer_bits(?r.m.types, b.values.data[index].type) < 8) { ret none; }
+        val k:     u32      = d.parameter.index;
+        val start: opt[u64] = emit.known_in(r.m, b, entry.arguments.data[k]);
+        val by:    opt[i64] = induction.stepped(r.m, b, index, back.arguments.data[k]);
+        if (sel start.none)                  { ret none; }
+        if (sel by.none)                     { ret none; }
+        if (start.some != 0 || by.some != 1) { ret none; }
+        base = step.operands.data[0];
+        val def: Def = b.values.data[base].def;
+        if (sel def.parameter) {
+            if (def.parameter.block != head || back.arguments.data[def.parameter.index] != base) { ret none; }
+            base = entry.arguments.data[def.parameter.index];
+        }
+    }
+    or {
+        val def: Def = b.values.data[address].def;
+        if (!(sel def.parameter))        { ret none; }
+        if (def.parameter.block != head) { ret none; }
+        val k:    u32                   = def.parameter.index;
+        val next: opt[*InstructionData] = read.made(b, back.arguments.data[k]);
+        if (sel next.none) { ret none; }
+        step = next.some;
+        if (step.operands.len != 2 || step.operands.data[0] != address) { ret none; }
+        val by: opt[i64] = emit.signed_in(r.m, b, step.operands.data[1]);
+        if (sel by.none)  { ret none; }
+        if (by.some != 1) { ret none; }
+        base = entry.arguments.data[k];
+    }
+
+    # require the direct address before fixed.at wraps any offsets at the pointer width
+    val root: opt[ConstantData] = emit.constant_of(r.m, b, base);
+    if (sel root.none)                 { ret none; }
+    if (!(sel root.some.address))      { ret none; }
+    if (root.some.address.offset != 0) { ret none; }
+    val at: opt[fixed.At] = fixed.at(r, base);
+    if (sel at.none)                         { ret none; }
+    if (!bytes_of(r.l, step, at.some.space)) { ret none; }
+    val g: *GlobalData = ?r.m.globals.data[at.some.global].data;
+    if (sel g.section.some || !packed(r.l, g.type, at.some.space)) { ret none; }
+    if (sel g.initial.none)                                        { ret none; }
+    val data: res[ConstantData, module.Error] = module.constant_data(r.m, g.initial.some);
+    if (sel data.err)         { ret none; }
+    if (!(sel data.ok.bytes)) { ret none; }
+    ret first(g, data.ok.bytes.data, byte);
+}
+
+# the full form where a header's ordinary byte load tells the first trip that leaves. no parameter needs
+# pinning: the copies pass their values on just as the latch did
+# ---
+# x:    the run over the function, the loop marked
+# l:    the function's loops
+# n:    the loop
+# exit: its own exit block
+# ret:  the plan, none where no first match is proved, or the allocator's refusal
+pub fun scan_of(x: *region.Run, l: *Loops, n: u32, exit: Block) res[opt[Spread], allocator.Error] {
+    val no: res[opt[Spread], allocator.Error] = region.declined[Spread]();
+    if (loops.exits(l, n).size != 1 || loops.latches(l, n).size != 1) { ret no; }
+    val head:  Block            = loops.loop(l, n).header;
+    val latch: Block            = loops.latches(l, n).data[0];
+    val b:     *Body            = region.body_of(x);
+    val jump:  *InstructionData = ?b.instructions.data[b.blocks.data[latch].last];
+    val test:  *InstructionData = ?b.instructions.data[b.blocks.data[head].last];
+    if (jump.opcode != table.BR || test.opcode != table.CBR) { ret no; }
+    val condition: Value                 = test.operands.data[0];
+    val cmp:       opt[*InstructionData] = read.made(b, condition);
+    if (sel cmp.none) { ret no; }
+    val c: *InstructionData = cmp.some;
+    if (!(c.opcode == table.NE && test.edges.data[1].block == exit) && !(c.opcode == table.EQ && test.edges.data[0].block == exit)) { ret no; }
+    val v: Value = c.operands.data[0];
+    if (b.values.data[condition].secret || b.values.data[v].secret || integer_bits(?x.c.m.types, b.values.data[v].type) != 8) { ret no; }
+    val byte: opt[u64] = emit.known_in(x.c.m, b, c.operands.data[1]);
+    if (sel byte.none) { ret no; }
+    val load: opt[*InstructionData] = read.made(b, v);
+    if (sel load.none) { ret no; }
+    val d: *InstructionData = load.some;
+    if (d.opcode != table.LOAD || d.metadata.flags.volatile || d.metadata.flags.kept || alignment(d) != 1) { ret no; }
+    val address: Value = d.operands.data[0];
+    if (b.values.data[address].secret) { ret no; }
+
+    var p:      Spread               = Spread{loop: n, shape: Shape.full{}, latch: latch, entries: vector.init[Source](x.scratch), exits: vector.init[Block](x.scratch), taken: true};
+    val listed: err[allocator.Error] = region.entries(x, head, ?p.entries);
+    if (sel listed.err)     { ret res[opt[Spread], allocator.Error].err{listed.err}; }
+    if (p.entries.len != 1) { ret no; }
+    val src:    Source        = p.entries.data[0];
+    var ly:     layout.Layout = layout.of(x.c.t, ?x.c.m.types, basis.context_of(x.c.basis));
+    var reader: fixed.Reader  = fixed.Reader{m: x.c.m, b: b, l: ?ly};
+    val count:  opt[u64]      = trips(?reader, head, ?b.instructions.data[src.branch].edges.data[src.edge], ?jump.edges.data[0], address, byte.some::u8);
+    if (sel count.none) { ret no; }
+    val fits: opt[usize] = region.count(x, loops.body(l, n), BUDGET / (count.some + 1)::usize);
+    if (sel fits.none) { ret no; }
+    val added: res[usize, allocator.Error] = vector.push[Block](?p.exits, exit);
+    if (sel added.err) { ret res[opt[Spread], allocator.Error].err{added.err}; }
+    p.copies = count.some;
+    ret res[opt[Spread], allocator.Error].ok{opt[Spread].some{p}};
+}

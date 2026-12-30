@@ -2,9 +2,8 @@
 
 # mirl.opt.unroll.spread
 
-a loop run as copies each of which runs one trip at a value of its stepping parameter it knows: the plan the full
-form (`mirl.opt.unroll.full`) and the lane form (`mirl.opt.lanes`) both make, and `run_spread`, which runs either
-(doc/analysis/unroll.md)
+a loop run as copies, one per trip: the plan the full form (`mirl.opt.unroll.full`, `mirl.opt.unroll.scan`) and
+the lane form (`mirl.opt.lanes`) both make, and `run_spread`, which runs either (doc/analysis/unroll.md)
 
 Source: [`src/opt/unroll/spread.mach`](../../../../src/opt/unroll/spread.mach)
 
@@ -13,7 +12,7 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 | Type | | |
 | :--- | :--- | :--- |
 | [`Shape`](#shape) | `tag` | how the copies of a spread loop run |
-| [`Spread`](#spread) | `rec` | a loop run as copies, each a trip at a value of its stepping parameter it knows: the lane form, copied until every index into a slot its trips reach through the stepping parameter is a constant in each copy, so the slot can be taken out of memory (`mirl.opt.split`, `mirl.transform.promote`), or the full form of a loop that leaves early, its every trip copied |
+| [`Spread`](#spread) | `rec` | a loop run as copies: the lane form, copied until every index into a slot its trips reach through the stepping parameter is a constant in each copy, so the slot can be taken out of memory (`mirl.opt.split`, `mirl.transform.promote`), or the full form, every trip copied |
 
 | Functions | |
 | :--- | :--- |
@@ -67,10 +66,10 @@ pub rec Spread {
 }
 ```
 
-a loop run as copies, each a trip at a value of its stepping parameter it knows: the lane form, copied until every
-index into a slot its trips reach through the stepping parameter is a constant in each copy, so the slot can be taken
-out of memory (`mirl.opt.split`, `mirl.transform.promote`), or the full form of a loop that leaves early, its every
-trip copied
+a loop run as copies: the lane form, copied until every index into a slot its trips reach through the stepping
+parameter is a constant in each copy, so the slot can be taken out of memory (`mirl.opt.split`, `mirl.transform.promote`),
+or the full form, every trip copied. a scan knows the trips without a stepping parameter and uses none of `bits`,
+`start`, `ct` or `st`
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -84,7 +83,7 @@ trip copied
 | `latch` | `Block` | its one latch |
 | `entries` | `std.collections.vector.Vector[Source]` | every edge into its header from outside it |
 | `exits` | `std.collections.vector.Vector[Block]` | every block its exits leave to, each entered from the loop alone |
-| `indexes` | `std.collections.vector.Vector[Value]` | the index values each copy makes constant, the stepping parameter alone where full |
+| `indexes` | `std.collections.vector.Vector[Value]` | the index values each copy makes constant, none for a scan |
 | `accesses` | `std.collections.vector.Vector[Instruction]` | the lane form's accesses of a slot the indexes reach it through, none where full |
 | `slots` | `std.collections.vector.Vector[Instruction]` | the slot each of those reaches |
 | `taken` | `bool` | whether the lane pass takes it, as some slot its accesses reach leaves memory (`mirl.opt.lanes.judge`) |
@@ -108,7 +107,7 @@ itself goes
 | `x` | the run over the function, the loop marked |
 | `l` | the function's loops |
 | `ind` | their inductions |
-| `p` | the plan, from `mirl.opt.unroll.full.full_of` or `mirl.opt.lanes.lanes_of` |
+| `p` | the plan, from `mirl.opt.unroll.full.full_of`, `mirl.opt.unroll.scan.scan_of` or `mirl.opt.lanes.lanes_of` |
 | `out` | the values of the loop read after it (`mirl.transform.region.escaping`) |
 | **returns** | whether it ran the loop so, or why it was refused |
 
