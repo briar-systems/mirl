@@ -1,7 +1,8 @@
 # Loop vectorization
 
 Vectorisation: a counted innermost loop over arrays becomes, where a runtime test admits it, one copy or fill of
-the bytes it moves, or a loop over vectors of the lanes the build's units hold followed by the loop for the rest
+the bytes it moves, a loop reducing flags by the byte, or a loop over vectors of the lanes the build's units hold
+followed by the loop for the rest
 
 A loop is taken when it is counted (`mirl.pass.analysis.induction`) by a compare of its stepping parameter itself,
 stepping by one, against a bound it does not define, staying while `iv < bound`, `iv <= bound` or `iv != bound`
@@ -29,6 +30,24 @@ and is entered by one edge), so the vector loop and the tests index the origin b
 stride of any other number reads lanes that lie apart, which needs a strided or gathering access: the ir states
 none, so no unit serves one, and a loop holding such a stream is left alone by that rule. an index of the stepping
 parameter alone keeps its base as its origin and makes nothing.
+
+Packed flags (`flags`) are a separate form before the stream test. a loop starting at a multiple of eight and
+staying while `iv < bound` unsigned may read one byte at `iv >> 3` and test its bit `iv & 7`. after if-conversion
+each accumulator must add one or exclusive-or `iv` exactly when that bit is set. the trip has no other access or
+early exit. the byte load stays in place, with its address and flags. only the values passed back to the header
+change, so an empty loop loads nothing and a store after the loop still follows the last load even where it writes
+into the same array. the step is `min(bound - iv, 8)`, so it cannot wrap and only the last group can be short.
+masking the byte with `255 >> (8 - step)` clears the bits past the bound without reading another byte.
+
+The population is counted in pairs, then in fours, then over the byte. the low bit of each count is the parity of
+its group. where only indices are reduced, exclusive ors compute those parities alone. the aligned `iv` contributes
+to the exclusive or once for odd byte parity and not at all for even. its low three bits are clear. bit zero of the
+result is the parity of the odd positions, bit one that of the second pair in each four, and bit two that of the
+upper four. these are folds of the byte, the pair counts and the counts in fours, with no table access.
+
+This form takes public values outside constant-time functions, plain accesses and a native integer word for the
+counter and reductions. it compares the word operations, including the target's variable shift and choice costs,
+with eight scalar trips. it does not serve a requirement for vectors.
 
 The trip is the chain of blocks from the header to the latch, each entered by the one edge of the block before it. a
 block a `br` runs straight into, a block per statement or one taking an expanded callee's result, is joined into the
