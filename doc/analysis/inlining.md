@@ -17,7 +17,7 @@ one copy wherever its sizes, grown by their own expansions, stay under SMALL. a 
 carried, in no loop of the caller's own, is expanded only where the caller, grown by it and the expansions chosen
 before it in the caller, stays under the size SMALL measures it at, so a colder expansion into a carried function
 never costs it the hotter one at the loop.
-a call within a recursion is never expanded, so it carries nothing, and a call through a pointer or from another
+a call within a recursion is never expanded, so it carries nothing, and a call through an unknown pointer or to another
 unit is no edge of the graph. a call is also expanded at any size, with no cap on the caller and whatever it returns, where its callee is a unit function
 (`linkage.unit`) whose one reference in the unit (`mirl.pass.analysis.named`) is that call: the copy replaces the
 only way to reach the callee, which the erasure of unit functions (`mirl.opt.prune`) then takes before any later
@@ -41,9 +41,16 @@ its address space states is not free (`mirl.target.capability.Passing`), read fo
 passed on and for any other pointer apart (`whole`). such a call states a requirement or a refusal of passing, as
 SPIR-V's call of part of a Workgroup variable needs VariablePointers, which the expansion would hide, so whether a
 module is accepted and what it needs never follow the size rule or the build's optimisation. a replaceable callee, one with
-no body here and one reached through a pointer are no direct call the unit follows and stay calls, a call through a
+no body here and one reached through an unknown pointer are no direct call the unit follows and stay calls, a call through a
 function type marked constant time among them: the declaration it states its callee keeps (`Metadata.stated`) names
 no body to copy.
+
+an ordinary call through the result of `func.addr` can name the function directly (`name_callback`), even where
+it stays a call. the function must be one the unit follows, the call's type must match its signature including
+convention and extensions, and the address must not also be an argument. a kept, volatile, secret or stated call
+and a call in or of a constant-time function keep their form. one address may feed several calls and remain in
+use elsewhere, so only calls naming their callee themselves before the walk count against its references for
+`sole` and `spread` (`calls.counted`).
 
 a function's selection is the build's widened by the extensions its function names (`mirl.target.widening`, whose
 table is made from those names alone), so a callee whose names are all among the caller's stands on a selection the
@@ -57,13 +64,18 @@ pointers, since nothing here states what it computes. a callee that holds one is
 `always`, and the caller then gives that relaxation up (`surrendered`).
 
 a function's own expansions leave in it a call of a callee that states `always` where the callee names an extension the
-function does not. a copy of the function stands in a caller that may name it, so each call of an `always` callee a
+function does not. a copy of the function stands in a caller that may name it, so each call naming an `always` callee a
 copy brings is asked of again there, by the rules above, in rounds until a round's copies bring none. so an `always`
 function reaches a final caller that names its extensions through any run of functions that name none, and is never
 placed in one that does not. a call within a recursion is not asked of again, so each round's calls stand strictly
 further down the call graph and the rounds end. a call of any other callee is decided once, in the function that holds
 it, whatever kept it there: that function's size counts it as the one call its copies bring, so the sizes bound what an
-expansion adds, and only what states `always` adds code past them.
+expansion adds within the walk, and only what states `always` adds code past them.
+
+a copy may give a call through a parameter a known address. that edge was not in the graph and may close a
+recursion. where a copy reveals such an edge, one further walk rebuilds the graph, groups, sizes, loops and
+counts before deciding calls through formed addresses. it does not reconsider ordinary calls, and a callback
+revealed by a copy in this second walk starts no further walk.
 
 a call left of a callee that states `always` is given to the client as a warning
 (`mirl.target.warning.Unexpanded`), with the rule that keeps it: a recursion, an extension the caller does not name, a
@@ -150,7 +162,7 @@ callee is made from a value, an argument passes to a parameter of the callee's d
 holding the call result's, so rules 1 and 2 hold, a kept or volatile access is copied, never moved or merged (rule 3),
 and the pass runs on open ir before any timing row exists (rule 4).
 
-cost: one scan of every body for its direct calls, one count of what names each function, one walk of the call
+cost per walk: one scan of every body for its direct calls, one count of what names each function, one walk of the call
 graph, one more scan of the body and one
 reading of the loops of each function that calls and is not carried, a size measure of each function a call standing
 in a loop reaches, and per expansion the callee's instructions and records copied, its dominance read and the moved
