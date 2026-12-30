@@ -11,6 +11,9 @@ touch none of its bytes: one that may, a call, a fence, a store of another place
 its slot, keeps it in memory. a place nothing of the loop writes is invariant, which loop invariant code motion takes
 (`mirl.opt.licm`).
 
+The place shared by those accesses is found at the header (`memory.effect_at`), before any test of the trip.
+Even a constant offset proved only past such a test cannot justify a load on entry, a reload or a store on exit.
+
 a place that does not move and lies in a private slot (`memory.Place.private`) is lent to each call of the loop that
 reaches it, one neither ordered nor kept: the slot's address escapes only to calls that keep it within the call, so
 such a call reaches the place only as the slot it names among its places. the call stands among the place's accesses
@@ -34,7 +37,7 @@ where the loop's own access would not have first: a load of the place stands in 
 instruction that traps or writes, plain reads whose one trap is a fault aside, as loop invariant code motion asks of a
 load it moves (`mirl.opt.instance.past`), the loads of other places
 carried before it in the same order passed over, or the place lies inside a global or a promised range
-(`memory.contained`) or a slot (`memory.framed`). a place whose first access in the header is a store needs no load,
+(`memory.contains`) or a slot (`memory.framed`). a place whose first access in the header is a store needs no load,
 since every trip stores it before reading it.
 
 A load that runs on every entry proves its stated alignment. readable or writable bytes alone do not. a copy made
@@ -62,7 +65,8 @@ that may run anywhere. it is made where the header rule above holds, where the p
 inside a readable range, or where the block that enters the header reached all of its bytes with an unmasked
 access followed up to the block's branch by nothing that may end that memory's life: a call, an access of no stated
 size or reaching anywhere, or one ordered against others (`memory.covers`). the copy takes only the alignment
-proved on every incoming edge, at the address formed with that edge's arguments.
+proved on every incoming edge. `memory.moved` resolves the incoming argument in the block the edge leaves
+and substitutes it in the place proved at the header.
 
 a carried place that does not move may also leave its stores to the loop's exits, so a trip keeps it in a register
 alone. that needs a load of it on entry to the header, as above, and no instruction of the loop but its own accesses
