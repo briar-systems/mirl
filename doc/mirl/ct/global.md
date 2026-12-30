@@ -28,7 +28,7 @@ Source: [`src/ct/global.mach`](../../../src/ct/global.mach)
 | [`seeds`](#seeds) | the walk's seed of each secret range of every global of `m`, each the bytes of a global off its symbol, into `out` |
 | [`extents`](#extents) | the walk's extent of each secret range of every global of `m`, off its symbol, into `out` |
 | [`any`](#any) | whether `m` holds a global that states a secret byte |
-| [`constant_of`](#constant_of) | the signed value of a value of body `b` that is an integer constant, none for any other |
+| [`constant_of`](#constant_of) | the signed value of an integer constant in a body |
 | [`reached`](#reached) | the global address `v` of body `b` of module `m` is formed from, laid out by `l`: an address constant of a global past its steps (`mirl.target.steps`), its offset known where every step's is |
 | [`reads_secret`](#reads_secret) | whether a read of a value of type `ty` at address `v` of body `b` may take a byte of a secret range of the global it is formed from, the value and the global laid out by `l` in the address's space: false for an address of no global the ir places, and any byte of a secret global where either size is not known |
 
@@ -95,7 +95,14 @@ whether `m` holds a global that states a secret byte
 pub fun constant_of(m: *Module, b: *Body, v: Value) opt[i64]
 ```
 
-the signed value of a value of body `b` that is an integer constant, none for any other
+the signed value of an integer constant in a body
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `b` | the body |
+| `v` | the value |
+| **returns** | its value, none unless it is an integer constant of at most 64 bits |
 
 ### reached
 
