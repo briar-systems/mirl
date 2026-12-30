@@ -12,7 +12,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | :--- | :--- |
 | [`vector_type`](#vector_type) | the vector of a lane type and count |
 | [`as_origin`](#as_origin) | the next instructions read as `origin` and carry its flags |
-| [`splats`](#splats) | a splat of every value the loop does not define that a step reads or the loop stores, and a vector of each constant of the plan, made where the builder is |
+| [`splats`](#splats) | start a level with one splat per invariant operand or stored value and the plan's constants in order |
 | [`vector_align`](#vector_align) | the alignment a vector of `c` lanes of stream `a` states at an index the loop's start plus a whole number of `c` lanes: the stream's safe element alignment (`Stream.align`), raised to what the base's alignment, the index's constant and a constant start prove of the vector's first byte, at most the vector's size |
 | [`load_vector`](#load_vector) | the vector of `c` lanes load `a` reads at index `at`, made where the builder is, `phased` as `lanes_body` reads it |
 | [`slide`](#slide) | the shuffle taking lanes `by` onward of `low` and `high` joined, `c` of them: the slide of `mirl.ir.form` |
@@ -41,11 +41,20 @@ the next instructions read as `origin` and carry its flags
 ### splats
 
 ```mach
-pub fun splats(x: *Run, n: u32, st: *Site, acc: *Accesses, p: *Plan, c: u32, into: *Made) err[mirl.pass.refusal.Error]
+pub fun splats(x: *Run, n: u32, st: *Site, acc: *Accesses, lv: *Level, into: *Made) err[mirl.pass.refusal.Error]
 ```
 
-a splat of every value the loop does not define that a step reads or the loop stores, and a vector of each
-constant of the plan, made where the builder is
+start a level with one splat per invariant operand or stored value and the plan's constants in order
+
+| Parameter | |
+| :--- | :--- |
+| `x` | pass state |
+| `n` | loop number |
+| `st` | entry of the level or the overlapping tail |
+| `acc` | accesses of a trip |
+| `lv` | level giving the plan and lane count |
+| `into` | fresh mapping from the scalar values to their vectors |
+| **returns** | why a vector could not be made, if any |
 
 ### vector_align
 
