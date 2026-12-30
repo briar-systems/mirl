@@ -714,7 +714,7 @@ pub fun covers(mem: *Memory, by: Instruction, p: Place, align: u64) res[bool, mi
 
 whether access `by` reached every byte of place `p` at an address an access of `p` at alignment `align` holds of it,
 so that such an access, made after `by`, cannot fault where `by` did not: what `covered` asks of each place of an
-instruction, of a place no instruction need make yet
+instruction, of a place no instruction need make yet. a masked access may have skipped every lane
 
 ### moved
 

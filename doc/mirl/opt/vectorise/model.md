@@ -68,7 +68,7 @@ an array the loop walks one element a trip
 | :--- | :--- | :--- |
 | `series` | `Series` | the original memory access and its affine index |
 | `indexed` | `Type` | the type the element address states, whose stride is the element's size |
-| `align` | `u64` | the alignment its accesses state |
+| `align` | `u64` | the element alignment a vector may use, from the address alone where an exit can skip its first lane |
 | `rest` | `opt[Value]` | invariant part of the element index at the stepping parameter's width, none for zero (`access.adjust`) |
 
 ### Exit

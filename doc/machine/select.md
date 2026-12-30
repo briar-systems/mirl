@@ -70,6 +70,14 @@ A node may name a form (`Node.form`, `mirl.ir.form`), an operation the IR spells
 
 A pattern's node is consumed, and emits nothing, when its parent is consumed and the parent is the only use of its results. A node several patterns read is shared. The engine counts the node slots of chosen patterns that read each instruction, and when that count equals the uses of the instruction's results, every use is a pattern and the instruction is consumed, each pattern repeating its computation. A load or a store of a slot's bytes in place through the instruction's result as its address (`in_place`) reads no register, since it names the slot, so it does not count as a use: a frame address that volatile accesses repeat and plain accesses reach in place is formed at each volatile access and nowhere else. Only an instruction whose opcode row neither reads, writes nor traps is repeated. Any other is selected once, on its own, and the patterns that would read it do not match. This concerns selection of shared nodes and no particular opcode.
 
+## Block arguments
+
+An edge assigns its arguments to the target parameters in parallel. Ordering the copies between two distinct sets of virtual registers too early can prevent them from sharing registers or spill slots. A destination then interferes with every source still to be read, and the copies on the way back can make incompatible demands.
+
+Before ordering any edge, `engine.coalesce` finds the parameters that can feed a cycle of copies. It repeatedly removes parameters that pass nothing on, leaving recomputed values to the allocator's ordinary copy preferences. It takes the remaining assignments in reverse postorder of their targets, so a loop header comes before the other blocks in its loop. An argument and a parameter of the same type and secrecy share a virtual register if no pair across their groups interferes. Two parameters interfere if they belong to the same block or one is live into the other's block. Entry parameters, values read by binding records and values a rename may keep alive take no part.
+
+The identities disappear. `engine.calling.sequence` orders the remaining copies by those virtual registers, saving one value to break a cycle. Each copy and save can spill on its own, so the assignment never needs a register for every argument at once.
+
 ## Calls, entries and returns
 
 The abi legalisation leaves every call, entry and return in piece form, each piece a scalar at the place the convention gave it (see [the ir](../ir.md)). Selection never classifies. It reads the places.
