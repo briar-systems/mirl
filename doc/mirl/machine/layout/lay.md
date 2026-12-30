@@ -156,7 +156,7 @@ give back an order no function is laid out in
 ### settle
 
 ```mach
-pub fun settle(a: *std.allocator.Allocator, m: *Module, x: *Framed, target: *Isa, line: u32) res[Settled, Error]
+pub fun settle(a: *std.allocator.Allocator, m: *Module, x: *Framed, target: *Isa, ctx: *masc.core.state.Context, line: u32) res[Settled, Error]
 ```
 
 thread a function's blocks and order those that stay
@@ -167,6 +167,7 @@ thread a function's blocks and order those that stay
 | `m` | the module, whose declarations state which functions are cold |
 | `x` | the framed function, whose matching entry and latch copies may be shared on success |
 | `target` | the layout rules to optimise under, nil when not optimising |
+| `ctx` | the context that admits the function's branch forms |
 | `line` | the line a hot innermost loop is kept within as few of as its length allows, 0 for none |
 | **returns** | the order its blocks are emitted in, which `lay` takes, or why it has none |
 

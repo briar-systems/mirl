@@ -53,7 +53,7 @@ Uses types from [`mirl.machine.layout.exit`](exit.md).
 ### order
 
 ```mach
-pub fun order(a: *std.allocator.Allocator, m: *Module, x: *Framed, t: *Threads, target: *Isa, line: u32, boundaries: *std.collections.vector.Vector[u32], spans: *std.collections.vector.Vector[u32]) res[std.collections.vector.Vector[u32], mirl.machine.layout.exit.Error]
+pub fun order(a: *std.allocator.Allocator, m: *Module, x: *Framed, t: *Threads, target: *Isa, ctx: *masc.core.state.Context, line: u32, boundaries: *std.collections.vector.Vector[u32], spans: *std.collections.vector.Vector[u32]) res[std.collections.vector.Vector[u32], mirl.machine.layout.exit.Error]
 ```
 
 the blocks of a function in the order they are laid out
@@ -65,6 +65,7 @@ the blocks of a function in the order they are laid out
 | `x` | the framed function, whose matching entry and latch copies may be shared on success |
 | `t` | where its bypassed blocks land |
 | `target` | the layout rules to optimise under, nil when not optimising |
+| `ctx` | the context that admits the function's branch forms |
 | `line` | the line a hot innermost loop is kept within as few of as its length allows, 0 for none |
 | `boundaries` | alignment by block, empty if no block needs padding |
 | `spans` | by block, the block that ends the span its alignment keeps within its least lines, NONE for none, empty if no block states a span |

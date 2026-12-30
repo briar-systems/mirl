@@ -41,6 +41,8 @@ use std.collections.heap;
 use std.collections.slice.Slice;
 use std.collections.vector;
 
+use masc.core.state;
+
 use mirl.base.fail.keep;
 use mirl.base.slice;
 use mirl.ir.cfg.dominance;
@@ -53,7 +55,9 @@ use mirl.ir.cfg.loops;
 use mirl.ir.cfg.loops.Loops;
 use mirl.ir.metadata;
 use mirl.ir.module.Module;
+use mirl.machine.class.Physical;
 use cold_code: mirl.machine.cold;
+use mirl.machine.copy.move;
 use mirl.machine.frame.record.Framed;
 use mirl.machine.function;
 use mirl.machine.function.Function;
@@ -63,6 +67,7 @@ use mirl.machine.instruction.Undecided;
 use mirl.machine.isa.Isa;
 use mirl.machine.layout.branch;
 use mirl.machine.layout.exit;
+use mirl.machine.layout.reach;
 use mirl.machine.layout.tail;
 use mirl.machine.layout.thread;
 use mirl.machine.layout.thread.Threads;
@@ -255,8 +260,38 @@ fun bare(d: *InstructionData) bool {
     ret sel d.opcode.row && !d.declassifies && d.label == instruction.NO_LABEL && d.implicit.size == 0 && d.places.size == 0 && sel d.state.none && metadata.same(d.metadata, metadata.Metadata{});
 }
 
+# match the parts copy lowering would have written, including repeated sources and fixed operands
+fun matches(parts: move.Parts, values: Slice[Operand]) bool {
+    if (parts.len::usize != values.size) { ret false; }
+    var to:   Operand = Operand.absent{};
+    var from: Operand = Operand.absent{};
+    var i:    u32     = 0;
+    for (i < parts.len) {
+        val part: move.Part = parts.at[i];
+        val o:    Operand   = values.data[i];
+        if (sel part.literal) {
+            if (!operand.same(o, Operand.immediate{part.literal})) { ret false; }
+        }
+        or (sel part.fixed) {
+            if (!operand.same(o, Operand.physical{Physical.register{part.fixed}})) { ret false; }
+        }
+        or (sel part.absent) {
+            if (!(sel o.absent)) { ret false; }
+        }
+        or {
+            if (!(sel o.physical && sel o.physical.register)) { ret false; }
+            var place: *Operand = ?from;
+            if (sel part.to)                                        { place = ?to; }
+            if (!(sel place[0].absent) && !operand.same(@place, o)) { ret false; }
+            @place = o;
+        }
+        i = i + 1;
+    }
+    ret sel to.physical && sel from.physical;
+}
+
 # whether two instructions are the very same register move, down to the physical operands
-fun same_move(target: *Isa, a: *InstructionData, b: *InstructionData) bool {
+fun same_move(target: *Isa, ctx: *state.Context, a: *InstructionData, b: *InstructionData) bool {
     val left:  instruction.Opcode = a.opcode;
     val right: instruction.Opcode = b.opcode;
     if (!(sel left.row))                                                                     { ret false; }
@@ -265,12 +300,13 @@ fun same_move(target: *Isa, a: *InstructionData, b: *InstructionData) bool {
     var k: usize = 0;
     for (k < a.operands.size) {
         val o: Operand = a.operands.data[k];
-        if (!(sel o.physical) || !operand.same(o, b.operands.data[k])) { ret false; }
+        if (!operand.same(o, b.operands.data[k])) { ret false; }
         k = k + 1;
     }
     var i: u32 = 0;
     for (i < target.moves.moves.len) {
-        if (target.moves.moves.at[i].row == left.row) { ret true; }
+        val m: *move.Move = ?target.moves.moves.at[i];
+        if (m.row == left.row && state.admits(ctx, m.requires) && matches(m.parts, a.operands)) { ret true; }
         i = i + 1;
     }
     ret false;
@@ -278,7 +314,7 @@ fun same_move(target: *Isa, a: *InstructionData, b: *InstructionData) bool {
 
 # the copy suffix of an unconditional entry that can fall into the latch instead. leave every binding and
 # frame fact in place. both jumps already go to the same header after threading
-fun join(x: *Framed, target: *Isa, entry: u32, latch: u32) opt[Join] {
+fun join(x: *Framed, target: *Isa, ctx: *state.Context, entry: u32, latch: u32) opt[Join] {
     val f:     *Function          = ?x.function;
     val left:  Slice[Instruction] = function.instructions(f, entry);
     val right: Slice[Instruction] = function.instructions(f, latch);
@@ -286,7 +322,7 @@ fun join(x: *Framed, target: *Isa, entry: u32, latch: u32) opt[Join] {
     val start: usize = left.size - right.size;
     var k:     usize = 0;
     for (k + 1 < right.size) {
-        if (!same_move(target, function.data(f, left.data[start + k]), function.data(f, right.data[k]))) { ret opt[Join].none{}; }
+        if (!same_move(target, ctx, function.data(f, left.data[start + k]), function.data(f, right.data[k]))) { ret opt[Join].none{}; }
         k = k + 1;
     }
     val last: Instruction = left.data[left.size - 1];
@@ -365,8 +401,9 @@ fun terminal(p: *Placement, k: usize) bool {
 # turn H ... T L X into L H ... T X. L loses its jump into H and T must fall into X. an entry that
 # used to fall into H pays one jump unless its copies can be shared. a conditional entry must still fall
 # through, to its own terminal exit. finish each run before considering the next header
-fun turn(p: *Placement, x: *Framed, target: *Isa, joins: *vector.Vector[Join]) err[allocator.Error] {
-    var k: usize = 1;
+fun turn(p: *Placement, x: *Framed, target: *Isa, ctx: *state.Context, line: u32, joins: *vector.Vector[Join]) err[allocator.Error] {
+    var proven: bool  = false;
+    var k:      usize = 1;
     for (k < p.order.len) {
         val first: usize = k;
         val h:     u32   = p.order.data[first];
@@ -390,12 +427,19 @@ fun turn(p: *Placement, x: *Framed, target: *Isa, joins: *vector.Vector[Join]) e
         if (sel out.err)                       { ret err[allocator.Error].err{out.err}; }
         if (out.ok == NONE || cold(p, out.ok)) { cnt; }
 
+        # prove reach once, only when a loop could turn, before changing any order or sharing copies
+        if (!proven) {
+            val blocks: Slice[u32] = Slice[u32]{data: p.order.data, size: p.order.len};
+            if (!reach.proven(p.f, ctx, target, blocks, loops.count(p.l), line)) { ret err[allocator.Error].ok{}; }
+            proven = true;
+        }
+
         val entry: u32   = p.order.data[first - 1];
         var stop:  u32   = NONE;
         var next:  usize = last + 1;
         if (cold(p, entry)) { cnt; }
         if (jumps(p, entry, h)) {
-            val matched: opt[Join] = join(x, target, entry, l);
+            val matched: opt[Join] = join(x, target, ctx, entry, l);
             if (sel matched.none && saved <= 1) { cnt; }
             if (p.order.data[next] != out.ok)   { cnt; }
             if (sel matched.some) {
@@ -508,12 +552,13 @@ fun hot_run(p: *Placement, at: *vector.Vector[u32], body: Slice[u32]) opt[Run] {
 # x:          the framed function, whose matching entry and latch copies may be shared on success
 # t:          where its bypassed blocks land
 # target:     the layout rules to optimise under, nil when not optimising
+# ctx:        the context that admits the function's branch forms
 # line:       the line a hot innermost loop is kept within as few of as its length allows, 0 for none
 # boundaries: alignment by block, empty if no block needs padding
 # spans:      by block, the block that ends the span its alignment keeps within its least lines, NONE for none, empty
 #             if no block states a span
 # ret:        every block that stays, the entry first, or why it was refused
-pub fun order(a: *allocator.Allocator, m: *Module, x: *Framed, t: *Threads, target: *Isa, line: u32, boundaries: *vector.Vector[u32], spans: *vector.Vector[u32]) res[vector.Vector[u32], exit.Error] {
+pub fun order(a: *allocator.Allocator, m: *Module, x: *Framed, t: *Threads, target: *Isa, ctx: *state.Context, line: u32, boundaries: *vector.Vector[u32], spans: *vector.Vector[u32]) res[vector.Vector[u32], exit.Error] {
     val f:          *Function                                 = ?x.function;
     val res_listed: res[vector.Vector[Edge], allocator.Error] = edges(a, f, t);
     if (sel res_listed.err) { ret res[vector.Vector[u32], exit.Error].err{exit.Error.alloc{res_listed.err}}; }
@@ -572,7 +617,7 @@ pub fun order(a: *allocator.Allocator, m: *Module, x: *Framed, t: *Threads, targ
     var joins: vector.Vector[Join] = vector.init[Join](a);
     fin { vector.dnit[Join](?joins); }
     if (target != nil) {
-        val turned: err[allocator.Error] = turn(?p, x, target, ?joins);
+        val turned: err[allocator.Error] = turn(?p, x, target, ctx, line, ?joins);
         if (sel turned.err) {
             vector.dnit[u32](?p.order);
             ret res[vector.Vector[u32], exit.Error].err{exit.Error.alloc{turned.err}};
