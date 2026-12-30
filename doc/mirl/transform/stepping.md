@@ -26,6 +26,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | [`public`](#public) | whether a stepping parameter and every start an edge from outside its loop passes it are public |
 | [`entry_of`](#entry_of) | the one edge into the header of a stepping parameter's loop from outside the loop |
 | [`beside`](#beside) | add the parameter that holds a line of a stepping parameter to the header of its loop |
+| [`seeded`](#seeded) | add a stepping parameter whose starts are already known |
 
 ---
 
@@ -131,5 +132,23 @@ add the parameter that holds a line of a stepping parameter to the header of its
 | `l` | the function's loops |
 | `sp` | the stepping parameter, public with every start of it (`public`), its header not the function's entry |
 | `n` | the line, by a value only where one edge enters the loop (`entry_of`) |
+| **returns** | the new parameter, or why the edit was refused |
+
+### seeded
+
+```mach
+pub fun seeded(s: *Site, l: *Loops, lp: u32, ty: Type, starts: Slice[Value], by: Value) res[Value, mirl.pass.refusal.Error]
+```
+
+add a stepping parameter whose starts are already known
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the site, over the function |
+| `l` | the function's loops |
+| `lp` | the loop, its header not the function's entry |
+| `ty` | the parameter's type |
+| `starts` | a public value per predecessor, a stand-in for each back edge |
+| `by` | the public step, in bytes for a pointer |
 | **returns** | the new parameter, or why the edit was refused |
 
