@@ -40,9 +40,14 @@ after its loads and steps and before its stores, a comparison as its mask and a 
 its operands' masks, which are as wide, and where any lane takes an exit (`any_exit`: the masks or'd and tested once,
 a target's `ptest`, `pmovmskb`, `umaxp` or `vredor`) it stores nothing of that vector and continues the scalar loop
 from the vector's first trip with the accumulators combined so far, which runs the exiting trip and leaves the loop as
-the scalar loop would. so the lanes past the exit are loaded and never used: every load of such a loop must read bytes
-a global holds whole for every trip the count gives (`memory.spans`), the stride one and the origin a constant offset
-from it, since a load past the exit the program never made may otherwise fault.
+the scalar loop would.
+
+The lanes past the exit are loaded and never used. for every load, the whole byte interval at its constant offset
+must lie inside a global or a parameter's promised bytes (`memory.spans`). where the trip count is not fixed,
+`levels.loads_faultless` bounds the limit on the edge entering the loop (`range.range_on`). from a constant start
+it checks through the greatest possible limit, including that element only for a closed test. the count must not
+wrap: for `iv != limit` even the least limit must reach the start. this bound proves readability only. the loop
+still tests the actual limit on entry and uses it to count full vectors and scalar trips.
 
 A variable the loop binds has no one value while a vector of trips runs, and its records stand in the scalar loop.
 so the code that enters the vectors, the copy or the fill binds each such variable `unavailable`, the scalar loop's

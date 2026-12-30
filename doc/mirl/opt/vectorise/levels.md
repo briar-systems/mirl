@@ -15,7 +15,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`narrower`](#narrower) | the next count of the chain of units below `c` for a lane type (`mirl.target.vector.narrower_for`), zero for none |
 | [`accs_copy`](#accs_copy) | a copy of the accumulators, which `plan` gives the lanes of its count |
 | [`level_ok`](#level_ok) | whether a level of `count` lanes is taken at its count: no two of the loop's accesses lie a constant distance apart that a vector of the count would cross (`mirl.opt.vectorise.pairs.crossed`) |
-| [`loads_faultless`](#loads_faultless) | whether every load of a loop with exits stays inside memory it cannot fault on for every trip of its span, as a vector reads lanes past one that takes an exit, which the scalar loop never reaches: each stream indexes the stepping parameter and a constant alone, the start and the bound are constants (`Counter.span`), and every element from the start's to the one before the bound's lies inside a global `mirl.pass.analysis.memory.spans` takes |
+| [`loads_faultless`](#loads_faultless) | whether every load stays in readable bytes even in lanes past an early exit |
 
 ---
 
@@ -66,11 +66,16 @@ that a vector of the count would cross (`mirl.opt.vectorise.pairs.crossed`)
 ### loads_faultless
 
 ```mach
-pub fun loads_faultless(x: *Run, acc: *Accesses) res[bool, mirl.pass.refusal.Error]
+pub fun loads_faultless(x: *Run, s: *Shape, acc: *Accesses) res[bool, mirl.pass.refusal.Error]
 ```
 
-whether every load of a loop with exits stays inside memory it cannot fault on for every trip of its span, as a vector
-reads lanes past one that takes an exit, which the scalar loop never reaches: each stream indexes the stepping
-parameter and a constant alone, the start and the bound are constants (`Counter.span`), and every element from the
-start's to the one before the bound's lies inside a global `mirl.pass.analysis.memory.spans` takes
+whether every load stays in readable bytes even in lanes past an early exit. check each unit stride stream's
+entire byte interval against its global or parameter promise (`mirl.pass.analysis.memory.spans`)
+
+| Parameter | |
+| :--- | :--- |
+| `x` | pass state |
+| `s` | loop shape |
+| `acc` | ordered accesses |
+| **returns** | whether the loads cannot fault, or why the query was refused |
 

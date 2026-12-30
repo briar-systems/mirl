@@ -1,8 +1,11 @@
 # width and tail eligibility
 
+use mirl.ir.cfg.membership;
 use mirl.ir.function.Body;
+use mirl.ir.id.Block;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.InstructionData;
+use mirl.ir.opcode.table;
 use mirl.ir.type.format.Format;
 use mirl.ir.type.table.Type;
 use mirl.ir.type.table.integer_bits;
@@ -16,9 +19,13 @@ use mirl.opt.vectorise.model.Stream;
 use mirl.opt.vectorise.pairs;
 use mirl.opt.vectorise.route.lane_bits;
 use mirl.pass.analysis.memory;
+use mirl.pass.analysis.range;
+use mirl.pass.analysis.range.Range;
 use mirl.pass.refusal;
 use mirl.target.capability.LaneType;
+use mirl.target.steps;
 use units: mirl.target.vector;
+use mirl.transform.emit;
 use mirl.transform.packs;
 use mirl.transform.trip.Span;
 use std.allocator;
@@ -112,25 +119,93 @@ pub fun level_ok(x: *Run, s: *Shape, list: *vector.Vector[Pair], count: u32) boo
     ret true;
 }
 
-# whether every load of a loop with exits stays inside memory it cannot fault on for every trip of its span, as a vector
-# reads lanes past one that takes an exit, which the scalar loop never reaches: each stream indexes the stepping
-# parameter and a constant alone, the start and the bound are constants (`Counter.span`), and every element from the
-# start's to the one before the bound's lies inside a global `mirl.pass.analysis.memory.spans` takes
-pub fun loads_faultless(x: *Run, acc: *Accesses) res[bool, refusal.Error] {
-    if (sel acc.counter.span.none) { ret res[bool, refusal.Error].ok{false}; }
-    val sp: Span  = acc.counter.span.some;
-    var k:  usize = 0;
+# the indices a load may reach before an exit, bounded on the one edge entering the loop. unlike `Counter.span`,
+# this is only a cover: the loop may run fewer trips even where no exit is taken
+# ---
+# x:    pass state
+# s:    loop shape
+# span: known span of a fixed loop or extracted search, if any
+# last: the greatest nonnegative signed index
+# ret:  the cover from a constant start, none where the count may wrap or is not bounded below the sign bit
+fun load_extent(x: *Run, s: *Shape, span: opt[Span], last: u64) res[opt[Span], refusal.Error] {
+    if (sel span.some) { ret res[opt[Span], refusal.Error].ok{span}; }
+    val start: opt[i64] = emit.signed_in(x.c.m, body_of(x), s.start);
+    if (sel start.none) { ret res[opt[Span], refusal.Error].ok{opt[Span].none{}}; }
+    if (start.some < 0) { ret res[opt[Span], refusal.Error].ok{opt[Span].none{}}; }
+
+    val from:  Block                          = membership.block_of(body_of(x), s.entering);
+    val limit: res[opt[Range], refusal.Error] = range.range_on(x.mem.r, s.limit, from, s.head);
+    if (sel limit.err)     { ret res[opt[Span], refusal.Error].err{limit.err}; }
+    if (sel limit.ok.none) { ret res[opt[Span], refusal.Error].ok{opt[Span].none{}}; }
+
+    # an unequal test with a limit below the start steps through zero before it stops
+    val low: u64   = start.some::u64;
+    val r:   Range = limit.ok.some;
+    if (s.compare == table.NE && r.lo[0] < low) { ret res[opt[Span], refusal.Error].ok{opt[Span].none{}}; }
+
+    # keep the exclusive end in the range where signed and unsigned tests agree
+    val high: i128 = r.hi[0]::i128 + s.closed::i128;
+    if (high <= low || high > last) { ret res[opt[Span], refusal.Error].ok{opt[Span].none{}}; }
+    ret res[opt[Span], refusal.Error].ok{opt[Span].some{Span{low: low, high: high::u64}}};
+}
+
+# the byte interval of a unit stride load, displaced in elements before scaling
+# ---
+# sp:     indices the loop may visit
+# offset: signed displacement at the index width
+# size:   bytes per element, nonzero
+# last:   the greatest nonnegative signed byte offset
+# ret:    the interval, none where either end would fall outside zero through `last`
+fun load_bytes(sp: Span, offset: i64, size: u64, last: u64) opt[Span] {
+    val first: i128 = sp.low::i128 + offset::i128;
+    val past:  i128 = sp.high::i128 + offset::i128;
+    if (first < 0 || past > last / size) { ret opt[Span].none{}; }
+    ret opt[Span].some{Span{low: first::u64 * size, high: past::u64 * size}};
+}
+
+# whether every load stays in readable bytes even in lanes past an early exit. check each unit stride stream's
+# entire byte interval against its global or parameter promise (`mirl.pass.analysis.memory.spans`)
+# ---
+# x:   pass state
+# s:   loop shape
+# acc: ordered accesses
+# ret: whether the loads cannot fault, or why the query was refused
+pub fun loads_faultless(x: *Run, s: *Shape, acc: *Accesses) res[bool, refusal.Error] {
+    val bits: u32 = integer_bits(?x.c.m.types, s.word);
+    if (bits == 0 || bits > 64) { ret res[bool, refusal.Error].ok{false}; }
+    val last:   u64                           = (1::u64 << (bits - 1)) - 1;
+    val extent: res[opt[Span], refusal.Error] = load_extent(x, s, acc.counter.span, last);
+    if (sel extent.err)     { ret res[bool, refusal.Error].err{extent.err}; }
+    if (sel extent.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+
+    var k: usize = 0;
     for (k < acc.loads.len) {
         val a: *Stream = ?acc.loads.data[k].stream;
         if (a.series.index.terms.len != 0 || a.series.index.stride != 1) { ret res[bool, refusal.Error].ok{false}; }
-        val first: i64 = (sp.low + a.series.index.constant):~i64;
-        val past:  i64 = (sp.high + a.series.index.constant):~i64;
-        if (first < 0 || past < first || past > (1::i64 << 40)) { ret res[bool, refusal.Error].ok{false}; }
-        val size:     i64                      = a.series.size::i64;
-        val res_safe: res[bool, refusal.Error] = memory.spans(x.mem, a.series.base, first * size, past * size);
+
+        val offset: i64       = steps.signed(a.series.index.constant, bits);
+        val bytes:  opt[Span] = load_bytes(extent.ok.some, offset, a.series.size, last);
+        if (sel bytes.none) { ret res[bool, refusal.Error].ok{false}; }
+        val res_safe: res[bool, refusal.Error] = memory.spans(x.mem, a.series.base, bytes.some.low::i64, bytes.some.high::i64);
         if (sel res_safe.err) { ret res_safe; }
         if (!res_safe.ok)     { ret res_safe; }
         k = k + 1;
     }
     ret res[bool, refusal.Error].ok{true};
+}
+
+test load_bytes__both_ends_must_fit_after_the_offset_and_scale {
+    val sp:    Span      = Span{low: 1, high: 65};
+    val bytes: opt[Span] = load_bytes(sp, -1, 4, 256);
+    if (sel bytes.none)                                { ret 1; }
+    if (bytes.some.low != 0 || bytes.some.high != 256) { ret 1; }
+
+    val before: opt[Span] = load_bytes(sp, -2, 4, 256);
+    val after:  opt[Span] = load_bytes(sp, -1, 4, 255);
+    if (sel before.some || sel after.some) { ret 1; }
+
+    val last:    u64       = (1::u64 << 63) - 1;
+    val shifted: opt[Span] = load_bytes(sp, last::i64, 1, last);
+    val scaled:  opt[Span] = load_bytes(Span{low: 0, high: 1::u64 << 62}, 0, 4, last);
+    if (sel shifted.some || sel scaled.some) { ret 1; }
 }
