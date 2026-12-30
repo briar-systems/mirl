@@ -41,8 +41,8 @@ its operands' masks, which are as wide, and where any lane takes an exit (`any_e
 a target's `ptest`, `pmovmskb`, `umaxp` or `vredor`) it stores nothing of that vector and continues the scalar loop
 from the vector's first trip with the accumulators combined so far, which runs the exiting trip and leaves the loop as
 the scalar loop would. so the lanes past the exit are loaded and never used: every load of such a loop must read bytes
-a global holds whole for every trip the count gives (`memory.spans`), the stride one and the origin a constant offset
-from it, since a load past the exit the program never made may otherwise fault.
+inside a global or a promised readable range for every trip the count gives (`memory.spans`), the stride one and the
+origin a constant offset from the base, since a load past the exit the program never made may otherwise fault.
 
 A variable the loop binds has no one value while a vector of trips runs, and its records stand in the scalar loop.
 so the code that enters the vectors, the copy or the fill binds each such variable `unavailable`, the scalar loop's
@@ -50,9 +50,9 @@ own records bind it again where that loop runs, and code that passes the scalar 
 records would have at its last test (`mirl.opt.vectorise.bound`).
 
 The proofs below hold with an origin: the trips are the stepping parameter's alone; the stream's element at trip
-`t` is at `origin + t * size`, the address the latch's access at that trip reads, so every vector access covers
-exactly the addresses of its trips' accesses, at the alignment each of them stated; and two streams of one size lie
-the same bytes apart on every trip, their origins' difference, which is what each test of a distance reads.
+`t` is at `origin + t * size`, so every vector access covers exactly the addresses of its trips' elements. two streams
+of one size lie the same bytes apart on every trip, their origins' difference, which is what each test of a distance
+reads.
 
 A vector trip makes every load of its lanes, then every store in the order the trip makes them, each for all its
 lanes at once, so what one lane does may come before what an earlier trip did. two loads never mind it. every other
@@ -136,9 +136,15 @@ mask of all ones and zeros, as the latch states it: the canonical form puts a co
 (`mirl.opt.algebraic`) and runs again over the legal ir, so a comparison exchanged to a form a unit computes would be
 exchanged back, and every target states the converse of each comparison it computes instead. an unsigned comparison is
 formed as the signed one of its operands with their sign bits flipped by an exclusive or (`compared`), which orders them
-the same way, where no unit states it or the two take fewer instructions (`compare_code`). the target must carry out an
-access below its type's alignment, since a vector access states only what its element's alignment and its stream prove:
-a level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base whose alignment is
+the same way, where no unit states it or the two take fewer instructions (`compare_code`).
+
+The target must carry out an access below its type's alignment. a vector starts at its first lane's address, so it
+may use the alignment the scalar access states only where that lane reaches the access. the first trip of each
+vector reaches the loads before the first exit. a later load, even in that first lane, may be skipped. the exit
+mask is tested after the loads and readable bytes promise no alignment, so such a stream takes its alignment from
+the address alone (`block_accesses`), including where a slide uses it. stores run only where no lane exits.
+
+A level's vectors start at the loop's start plus a whole number of vectors, so a stream of a base whose alignment is
 known (`mirl.pass.analysis.memory.aligned`), indexed by the stepping parameter and a constant from a constant start,
 states the alignment its first vector's address holds, at most the vector's size. the overlapping tail vector ends at
 the bound and states its element's. that count is the widest level of a chain: after it come the narrower links of the
@@ -255,11 +261,13 @@ header at the parameter it reached, so the header runs that trip and every trip 
 test reads no memory the trips step through is not extracted: its condition is arithmetic on the stepping parameter and
 what is fixed (a triangular nest's inner bound against its start), which a vector computes no faster than the
 scalar steps, and its search covers no stream of loads for the lanes to read at once. what does not change from
-trip to trip is computed ahead of the search where it runs anywhere without effect (a load of a global's bytes
+trip to trip is computed ahead of the search where it runs anywhere without effect (a load of bytes
 `mirl.pass.analysis.memory.spans` takes), since the trips the search runs write nothing. the search runs between
 two trips of the loop that did anything, so it reads memory as each trip it skips read it, and the trips it skips
 are those the loop would have run doing nothing. the search's own span is the loop's, which its loads are checked
-over as any early exit's are (`Search`). where the pass does not take the search, it is taken
+over as any early exit's are (`Search`). combining the tests makes the search read later ones even where the first
+fails. loads copied for those tests or moved ahead of the guards take only the alignment their copied addresses
+prove (`cloned`), even in the search's scalar loop. where the pass does not take the search, it is taken
 back and the function left as it was (`mirl.ir.body.rewind`). a function that requires constant time is left
 alone.
 
