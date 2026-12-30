@@ -17,6 +17,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
+| [`limit_alignment`](#limit_alignment) | limit a moved or copied access to the alignment proved where it now runs |
 | [`reads_only`](#reads_only) | whether a row only reads memory, with no ordering to state |
 | [`plain`](#plain) | whether an instance gives results, ends nothing, and is neither volatile nor kept, so it may stand for another or move |
 | [`pure_call`](#pure_call) | whether a call reaches no memory beyond its callee's frame, as the declaration it trusts states (`read.call_effects`), so its results depend on its arguments alone: an equal call it dominates gives the same results, and returned where it did |
@@ -47,6 +48,20 @@ how much of the header stands before an instruction that runs on every entry
 | `none` |  | something else, or the instruction is not in the header |
 
 ## Functions
+
+### limit_alignment
+
+```mach
+pub fun limit_alignment(b: *Body, i: Instruction, align: u64)
+```
+
+limit a moved or copied access to the alignment proved where it now runs
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the body holding the access |
+| `i` | the access |
+| `align` | the alignment its address is known to hold |
 
 ### reads_only
 
