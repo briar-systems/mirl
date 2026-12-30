@@ -9,8 +9,9 @@ touching memory in between, may build it in the memory its caller stores the res
 stores it whole, with nothing touching memory between the call and the store, at an address that stands before the
 call, aligned at least as the slot is, into memory the callee cannot name by any other route. then no copy of the
 result is made on either side. the abi legalisation builds a result returned by reference so, the callee's slot
-becoming the memory its carrier addresses and the caller handing the store's destination as that address
-(`mirl.legal.abi`), and the inliner builds the result of a call it expands so, the callee's slot becoming the
+becoming the memory its carrier addresses only if the alignment the convention promises for the result is at
+least the slot's. the caller may hand the store's destination as that address only if it meets the convention's
+alignment (`mirl.legal.abi`). the inliner builds the result of a call it expands so, the callee's slot becoming the
 destination (`mirl.opt.inline`). both judge by this module. a result stored whole so (`stored`) into memory the
 callee may name keeps its slot and is copied out once, at each return of the inliner's copy.
 
