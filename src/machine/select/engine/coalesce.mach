@@ -1,0 +1,269 @@
+# coalescing block parameters before an edge's parallel assignment is ordered
+#
+# ordering two parallel assignments between distinct sets of registers can
+# make a destination interfere with every source still to be read on either
+# edge. give the parameters one virtual register where they can share. the
+# order then follows the registers, including where a cycle needs a save.
+# the allocator can spill any of them, the save included, as ordinary copies
+
+use mirl.ir.block.BlockData;
+use mirl.ir.block.Predecessor;
+use mirl.ir.cfg.dominance;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.membership.home;
+use mirl.ir.cfg.view;
+use mirl.ir.id;
+use mirl.ir.instruction.Edge;
+use mirl.ir.module;
+use mirl.ir.value.OPERAND;
+use mirl.ir.value.Use;
+use mirl.ir.value.ValueData;
+use mirl.machine.select.engine.api.Error;
+use mirl.machine.select.engine.base.alloc_err;
+use mirl.machine.select.engine.base.grow;
+use mirl.machine.select.engine.base.instruction;
+use mirl.machine.select.engine.base.push_u32;
+use mirl.machine.select.engine.base.stop;
+use mirl.machine.select.engine.base.value;
+use mirl.machine.select.engine.emit.register;
+use mirl.machine.select.engine.emit.renames;
+use mirl.machine.select.engine.model.NONE;
+use mirl.machine.select.engine.model.State;
+use mirl.pass.analysis.live;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.sort;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+
+# a parameter whose ir uses cover all reads of its register. a record is no
+# use and a renamed result could keep the register live past the last use
+# ---
+# st:  the selection
+# d:   the parameter
+# ret: whether its ir liveness suffices
+fun eligible(st: *State, d: *ValueData) bool {
+    if (d.bound.len != 0) { ret false; }
+    var i: usize = 0;
+    for (i < d.uses.len) {
+        val u: Use = d.uses.data[i];
+        if (u.edge == OPERAND && renames(st, u.instruction)) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# a parameter live through another's definition
+# ---
+# l:   the ir liveness
+# k:   the block defining the other parameter
+# v:   the parameter sought
+# ret: whether k needs v on entry
+fun through(l: *live.Liveness, k: id.Block, v: id.Value) bool {
+    val vs: Slice[u32] = live.into(l, k);
+    if (vs.size == 0) { ret false; }
+    var want: u32                 = v;
+    val at:   sort.SearchPosition = sort.binary_search[u32](vs.data, vs.size, ?want);
+    ret sel at.found;
+}
+
+# prune the leaves of the graph of parameter copies. what remains can pass
+# from parameter to parameter indefinitely without being computed afresh.
+# count the copies out of each parameter, taking a copy out once its
+# destination has none left, so every copy is visited at most twice
+# ---
+# st:     the selection
+# copies: receives the remaining count per value, zero for nonparameters and the entry
+# ret:    ok, or why the room for the counts or worklist could not be made
+fun carried(st: *State, copies: *vector.Vector[u32]) err[*Error] {
+    val err_room: err[*Error] = grow(st, copies, st.body.values.len, 0);
+    if (sel err_room.err) { ret err_room; }
+    var leaves: vector.Vector[u32] = vector.init[u32](st.s.a);
+    fin { vector.dnit[u32](?leaves); }
+
+    var k: usize = 1;
+    for (k < st.body.blocks.len) {
+        val b: *BlockData = ?st.body.blocks.data[k];
+        var i: usize      = 0;
+        for (i < b.parameters.len) {
+            val v: id.Value   = b.parameters.data[i];
+            val d: *ValueData = value(st, v);
+            var j: usize      = 0;
+            for (j < d.uses.len) {
+                if (d.uses.data[j].edge != OPERAND) { copies.data[v] = copies.data[v] + 1; }
+                j = j + 1;
+            }
+            if (copies.data[v] == 0) {
+                val err_leaf: err[*Error] = push_u32(st, ?leaves, v);
+                if (sel err_leaf.err) { ret err_leaf; }
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+
+    var i: usize = 0;
+    for (i < leaves.len) {
+        val d: *ValueData = value(st, leaves.data[i]);
+        i = i + 1;
+        if (!(sel d.def.parameter)) { cnt; }
+        val b: *BlockData = ?st.body.blocks.data[d.def.parameter.block];
+        var j: usize      = 0;
+        for (j < b.predecessors.len) {
+            val p: Predecessor = b.predecessors.data[j];
+            val e: *Edge       = ?instruction(st, p.instruction).edges.data[p.edge];
+            val v: id.Value    = e.arguments.data[d.def.parameter.index];
+            j = j + 1;
+            if (copies.data[v] == 0) { cnt; }
+            copies.data[v] = copies.data[v] - 1;
+            if (copies.data[v] == 0) {
+                val err_leaf: err[*Error] = push_u32(st, ?leaves, v);
+                if (sel err_leaf.err) { ret err_leaf; }
+            }
+        }
+    }
+    ret err[*Error].ok{};
+}
+
+# join two rings of parameters only when no member of either interferes with
+# any member of the other. each definition stands at its block's entry, so
+# two parameters interfere exactly where they stand together or one is live
+# into the other's block. the first test also catches an already shared ring
+# ---
+# st:   the selection
+# l:    the ir liveness
+# next: each parameter's next member, itself when alone, NONE where ineligible
+# a:    the argument
+# b:    the parameter
+fun join(st: *State, l: *live.Liveness, next: *vector.Vector[u32], a: id.Value, b: id.Value) {
+    if (a == b || next.data[a] == NONE || next.data[b] == NONE) { ret; }
+    val arg:   *ValueData = value(st, a);
+    val param: *ValueData = value(st, b);
+    if (arg.type != param.type || arg.secret != param.secret) { ret; }
+
+    var x: id.Value = a;
+    for (true) {
+        val from: id.Block = home(st.body, x);
+        var y:    id.Value = b;
+        for (true) {
+            val to: id.Block = home(st.body, y);
+            if (from == to || through(l, from, y) || through(l, to, x)) { ret; }
+            y = next.data[y];
+            if (y == b) { brk; }
+        }
+        x = next.data[x];
+        if (x == a) { brk; }
+    }
+
+    val after: u32 = next.data[a];
+    next.data[a] = next.data[b];
+    next.data[b] = after;
+}
+
+# look for a parameter passed between distinct nonentry blocks before
+# allocating any scratch space
+# ---
+# st:  the selection
+# ret: whether any such copy exists
+fun candidates(st: *State) bool {
+    var k: usize = 1;
+    for (k < st.body.blocks.len) {
+        val b: *BlockData = ?st.body.blocks.data[k];
+        var i: usize      = 0;
+        for (i < b.predecessors.len && b.parameters.len != 0) {
+            val p: Predecessor = b.predecessors.data[i];
+            val e: *Edge       = ?instruction(st, p.instruction).edges.data[p.edge];
+            var j: usize       = 0;
+            for (j < e.arguments.len) {
+                val d: *ValueData = value(st, e.arguments.data[j]);
+                if (sel d.def.parameter) {
+                    if (d.def.parameter.block != 0 && d.def.parameter.block != k::u32) { ret true; }
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# give each ring one virtual register before ordering any edge's copies
+# ---
+# st:  the selection, whose register map takes the assignments
+# ret: ok, or why an analysis or a register was refused
+pub fun coalesce(st: *State) err[*Error] {
+    if (!candidates(st)) { ret err[*Error].ok{}; }
+    var next: vector.Vector[u32] = vector.init[u32](st.s.a);
+    fin { vector.dnit[u32](?next); }
+    val err_counted: err[*Error] = carried(st, ?next);
+    if (sel err_counted.err) { ret err_counted; }
+
+    # start each candidate in its own ring, reusing the counts
+    var any: bool  = false;
+    var i:   usize = 0;
+    for (i < next.len) {
+        if (next.data[i] != 0 && eligible(st, value(st, i::u32))) {
+            next.data[i] = i::u32;
+            any          = true;
+        }
+        or { next.data[i] = NONE; }
+        i = i + 1;
+    }
+    if (!any) { ret err[*Error].ok{}; }
+
+    val res_graph: res[graph.Graph, module.Error] = view.of(st.m, st.f);
+    if (sel res_graph.err) { ret err[*Error].err{stop(st, Error.module{res_graph.err})}; }
+    var g: graph.Graph = res_graph.ok;
+    fin { graph.dnit(?g); }
+
+    val res_dom: res[dominance.Dominance, allocator.Error] = dominance.dominance(st.s.a, ?g);
+    if (sel res_dom.err) { ret alloc_err(st, res_dom.err); }
+    var d: dominance.Dominance = res_dom.ok;
+    fin { dominance.dnit(?d); }
+
+    val res_live: res[live.Liveness, allocator.Error] = live.compute(st.s.a, st.body, ?g);
+    if (sel res_live.err) { ret alloc_err(st, res_live.err); }
+    var l: live.Liveness = res_live.ok;
+    fin { live.dnit(?l); }
+
+    # take incoming copies in reverse postorder of their targets, so the
+    # header's assignments settle before any competing copies in the loop
+    val order: Slice[u32] = dominance.order(?d);
+    var k:     usize      = 1;
+    for (k < order.size) {
+        val dst: *BlockData = ?st.body.blocks.data[order.data[k]];
+        var p:   usize      = 0;
+        for (p < dst.predecessors.len) {
+            val pred: Predecessor = dst.predecessors.data[p];
+            val edge: *Edge       = ?instruction(st, pred.instruction).edges.data[pred.edge];
+            var j:    usize       = 0;
+            for (j < edge.arguments.len) {
+                join(st, ?l, ?next, edge.arguments.data[j], dst.parameters.data[j]);
+                j = j + 1;
+            }
+            p = p + 1;
+        }
+        k = k + 1;
+    }
+
+    i = 0;
+    for (i < next.len) {
+        val a: id.Value = i::u32;
+        i = i + 1;
+        if (next.data[a] == NONE || next.data[a] == a || st.registers.data[a] != NONE) { cnt; }
+        val res_reg: res[u32, *Error] = register(st, a);
+        if (sel res_reg.err) { ret err[*Error].err{res_reg.err}; }
+        var x: id.Value = next.data[a];
+        for (x != a) {
+            st.registers.data[x] = res_reg.ok;
+            x                    = next.data[x];
+        }
+    }
+    ret err[*Error].ok{};
+}
