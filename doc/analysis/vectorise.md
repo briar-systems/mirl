@@ -80,6 +80,12 @@ stride is one and `rest` a constant. the first index is the sum at the index's w
 cancel the start. from that index the whole run must fit without wrapping, in elements and in bytes
 (`levels.load_bytes`).
 
+Where the trip count is not fixed, `levels.load_extent` asks for the range of the limit on the one edge entering
+the loop (`range.range_on`). from a constant nonnegative start it covers up to the greatest possible limit,
+including that element only for a closed test. the exclusive end must stay below the sign bit. for `iv != limit`
+even the least limit must be at least the start, or the index could wrap through zero. this interval proves
+readability only. the entry test, full vectors and scalar tail still use the actual limit.
+
 A variable the loop binds has no one value while a vector of trips runs, and its records stand in the scalar loop.
 so the code that enters the vectors, the copy or the fill binds each such variable `unavailable`, the scalar loop's
 own records bind it again where that loop runs, and code that passes the scalar loop by binds what the header's

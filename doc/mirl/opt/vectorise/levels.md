@@ -66,15 +66,16 @@ that a vector of the count would cross (`mirl.opt.vectorise.pairs.crossed`)
 ### loads_faultless
 
 ```mach
-pub fun loads_faultless(x: *Run, acc: *Accesses) res[bool, mirl.pass.refusal.Error]
+pub fun loads_faultless(x: *Run, s: *Shape, acc: *Accesses) res[bool, mirl.pass.refusal.Error]
 ```
 
 whether every load stays in readable bytes even in lanes past an early exit. check each unit stride stream's
-entire byte interval against its global or parameter promise (`mirl.pass.analysis.memory.spans`)
+base, address chain and entire byte interval against its global or parameter promise (`mirl.pass.analysis.memory.spans`)
 
 | Parameter | |
 | :--- | :--- |
 | `x` | pass state |
+| `s` | loop shape |
 | `acc` | ordered accesses |
 | **returns** | whether the loads cannot fault, or why the query was refused |
 
