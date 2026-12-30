@@ -13,6 +13,7 @@ Uses types from [`mirl.fold.record`](../fold/record.md), [`mirl.pass.refusal`](.
 | [`read`](#read) | a constant value as the folder reads it, none when it is not a number or a vector of numbers, or when its consumer sets it |
 | [`same_value`](#same_value) | whether two folder values are the same type with the same bits in every lane |
 | [`place`](#place) | the value of a folded constant in the function |
+| [`held`](#held) | whether a constant of a type is one the build holds: any but a float, or a vector of floats, of a format the build holds no row of |
 | [`rules`](#rules) | the nan the build's float operations return in each format, at the format's index, as the folder reads it, owned by the caller until `rules_free` |
 | [`rules_free`](#rules_free) | give back the rules `rules` made |
 | [`unfolded`](#unfolded) | the refusal a folder error stands for |
@@ -52,6 +53,21 @@ pub fun place(m: *Module, f: Function, scratch: *std.allocator.Allocator, v: mir
 ```
 
 the value of a folded constant in the function
+
+### held
+
+```mach
+pub fun held(c: *Context, ty: Type) res[bool, mirl.pass.refusal.Error]
+```
+
+whether a constant of a type is one the build holds: any but a float, or a vector of floats, of a format the build
+holds no row of
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the run |
+| `ty` | the constant's type |
+| **returns** | whether it is held, or why a condition could not be read |
 
 ### rules
 
