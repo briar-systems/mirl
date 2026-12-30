@@ -62,7 +62,7 @@ every byte but those of a private slot, and a call lent one names the slot among
 meets every access of the slot. an access whose base no rule follows may still be formed from one, and stays a place
 that may alias any other.
 
-A place inside a slot, at a constant offset within the slot's bytes, cannot fault wherever it is read (`framed`),
+The bytes at a constant offset inside a slot are readable throughout the call (`framed`),
 since the frame holds every slot's storage from entry to return. a place inside a private slot is writable wherever
 its storage is the slot's own (`live_from`): at every point a block reaches where no marker ends the slot, and no
 marker begins it or one that does dominates the block, so a write there changes no byte any access reads but the
@@ -93,7 +93,20 @@ does not undo that cancellation. `effect_of` finds places at the instruction,
 both accesses, since the earlier one must prove both the bytes and their
 alignment. `contained_at` gives the alignment the addresses prove there if
 all the bytes lie inside readable globals or promised ranges. `contained`
-asks only of constant offsets found without any block's ranges.
+asks only of steps found without any block's ranges.
+
+Even with the right ranges, the final offset answers only about the bytes.
+`alias`, `contains`, `framed` and `owned` do not justify a new access through
+an arbitrary pointer to those bytes. For example, adding `-x` to `p` and then
+adding `x` reaches `p` but may go outside the address space on the way
+(doc/ir.md). `Place.address` retains the actual pointer. For speculation
+`spans` and `moved` record the steps of `reach` before cancellation, then
+bound each displacement and each prefix from the root, including a symbol's
+own addend. `contained` and `contained_at` require those pointers as well as
+the bytes to be in range. `covers` and `covered` may instead use a prior
+access: a shared pointer needs no new proof, and addresses between it and
+the earlier bytes are in the address space. Only bytes actually covered by
+the prior access may be read on that proof.
 
 What an instruction does to memory is read from its opcode row alone: the row
 says whether it reads or writes, its operands' roles say which addresses it
