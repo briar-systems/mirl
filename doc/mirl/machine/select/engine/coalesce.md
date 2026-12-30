@@ -23,7 +23,7 @@ Source: [`src/machine/select/engine/coalesce.mach`](../../../../../src/machine/s
 ### coalesce
 
 ```mach
-pub fun coalesce(st: *State) err[*Error]
+pub fun coalesce(st: *State, stale: *std.collections.vector.Vector[bool]) err[*Error]
 ```
 
 give each ring one virtual register before ordering any edge's copies
@@ -31,5 +31,6 @@ give each ring one virtual register before ordering any edge's copies
 | Parameter | |
 | :--- | :--- |
 | `st` | the selection, whose register map takes the assignments |
+| `stale` | receives flags for ir records that may read a different value, empty where none can |
 | **returns** | ok, or why an analysis or a register was refused |
 
