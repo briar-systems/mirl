@@ -48,10 +48,10 @@ apart from the parameter, a slot, a fresh object or a symbol on its second, each
 What the call holds of a place's bytes (`owned`) is the one question a pass asks before it tests a place apart from
 a loop's other accesses or writes it where the loop may not have: whether the call holds it apart from every other
 access, and whether it holds it readable and writable throughout. field load versioning skips the test of a place
-held apart (doc/analysis/fields.md), and carrying stores a place held writable on every exit rather than only where
-its value changed (doc/analysis/carry.md). a place at a constant offset inside the bytes a `mut` or `ref` parameter's
-promise lets the whole call reach is held apart, as both promise `apart` of the parameter, and inside a `mut`'s it is
-held writable too. nothing else is held.
+held apart (doc/analysis/fields.md), and carrying can move stores to the exits only for a place held writable
+or in a live private slot (doc/analysis/carry.md). a place at a constant offset inside the bytes a `mut` or `ref`
+parameter's promise lets the whole call reach is held apart, as both promise `apart` of the parameter, and inside a
+`mut`'s it is held writable too. nothing else is held.
 
 A slot is private (`Place.private`) where its address never escapes (`mirl.pass.analysis.slots`), or escapes only as
 an argument of calls that each keep it within the call (`kept_by_calls`): a call of a function the unit follows whose

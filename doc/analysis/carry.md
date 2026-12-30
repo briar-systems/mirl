@@ -77,19 +77,16 @@ a carried place that does not move may also leave its stores to the loop's exits
 alone. that needs a load of it on entry to the header, as above, and no instruction of the loop but its own accesses
 may read or write a byte of it, which a call, a fence or an access a proof does not hold apart all may. the place's
 value at the source of each exit edge is then what memory would hold there, and the edge enters a block of its own
-that stores it and goes on to the edge's target. where the call holds the place writable throughout
-(`memory.owned`), or it lies in a private slot whose storage is its own wherever the header reaches
-(`memory.live_from`), that store is made on every exit. otherwise a loop that never stored the place must not write it,
-which a conditional store the loop skipped on every trip would not have, so the store is made only where its bits
-differ from those the entry load read, a float compared as the integer of its width, and the place must be a public
-integer or float. a place that ends a trip holding its entry bits holds what memory held, whether or not the loop
-stored it, so skipping that store changes nothing a later read sees. the stores in the loop then go, and each call
-the place is lent to is preceded by a store of what the place holds there, so the callee reads what the program
-stored. that store and the call's own writes leave memory holding bits the entry load never read, so the test of
-those bits cannot tell a place the loop left alone, and a place lent to a call leaves its stores only where it is
-held writable. whether a
-place's stores may leave is settled before any is carried: the header rule above passes a store that leaves, as it
-no longer stands in the loop, and a place that loses its way out puts the others' rule back to the stores standing,
+that stores it and goes on to the edge's target. each call the place is lent to is preceded by a store of what the
+place holds there, so the callee reads what the program stored.
+
+The call must hold the place writable throughout (`memory.owned`), or it must lie in a private slot whose storage
+is its own wherever the header reaches (`memory.live_from`). Otherwise the stores stay in the loop, even when the
+loads are carried. A load can succeed where a store faults. A loop that restores the entry bits may have written
+on every trip, and a loop that never exits may fault on its first store. An exit test cannot preserve those faults.
+
+The pass decides which stores may leave before carrying any place. The header rule above can pass a store that
+will leave the loop. If a store must stay after all, the pass repeats the entry proofs with that store in place
 until none changes.
 
 loops are taken innermost first, so a place an inner loop carries is carried by the loop around it too, its inner
@@ -98,7 +95,7 @@ preheader and is left alone.
 
 it costs, per loop, one memory query per access and one comparison of each writer with each place, then per place
 carried one walk of the loop's blocks per round of the fixed point, and per place whose stores leave one memory query
-per instruction of the loop and a block or two per exit. a moving place adds a comparison with each other
+per instruction of the loop and one block per exit. a moving place adds a comparison with each other
 place for its chain, and for its entry a walk back over each block that enters the loop and a copy of what forms its
 address. it reads the loops, their inductions and the memory analysis. it
 removes loads, which changes when a function's memory traffic happens, so it breaks constant time and every

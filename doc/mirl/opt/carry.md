@@ -10,5 +10,5 @@ Source: [`src/opt/carry.mach`](../../../src/opt/carry.mach)
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `CARRY` | `Pass` | `Pass{...}` | the pass: it adds loads, and the arithmetic of a moving place's first address, to preheaders, parameters to blocks and arguments to edges, removes loads, and adds a block only where a loop has no preheader |
+| `CARRY` | `Pass` | `Pass{...}` | the pass: it adds loads, and the arithmetic of a moving place's first address, to preheaders, parameters to blocks and arguments to edges, removes loads, makes missing preheaders and splits exits for stores that leave a loop |
 
