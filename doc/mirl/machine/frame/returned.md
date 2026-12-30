@@ -13,8 +13,8 @@ reading any part of it. rows answer by their footprints and implicit
 operands (`mirl.machine.dead`). copies still stand here, so their sources
 count as reads before any destination is written, and a destination ends
 only the storage it names. a narrower load must fill the rest as well.
-frame addresses leave the footprint no value, so count their registers
-here as reads. a value binding record in the range the reload
+the footprint reads assigned address registers even before frame placement.
+an unresolved name stops the search. a value binding record in the range the reload
 reached, up to and including the record before such a write, loses the
 register and any view sharing its storage.
 
