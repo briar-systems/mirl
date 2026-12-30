@@ -11,6 +11,11 @@
 # the function's with every bypassed block's name replaced by the block it
 # lands at.
 #
+# before fitting the loops, a short single latch can stand just before its
+# header. the latch falls into the header, the test falls into the exit and
+# a matching entry can fall into the latch. charge a lost entry fallthrough
+# against the latch jumps saved at the loop's estimated frequency.
+#
 # where the target states a line, each hot innermost loop is kept within as few
 # lines as its length allows: a loop with no loop inside it, whose header is
 # not cold, and whose blocks that are not cold lie in one run of the order. the
@@ -46,16 +51,25 @@ use mirl.ir.cfg.graph.Graph;
 use mirl.ir.cfg.graph.NONE;
 use mirl.ir.cfg.loops;
 use mirl.ir.cfg.loops.Loops;
+use mirl.ir.metadata;
 use mirl.ir.module.Module;
 use cold_code: mirl.machine.cold;
+use mirl.machine.frame.record.Framed;
 use mirl.machine.function;
 use mirl.machine.function.Function;
+use mirl.machine.instruction;
 use mirl.machine.instruction.InstructionData;
+use mirl.machine.instruction.Undecided;
+use mirl.machine.isa.Isa;
+use mirl.machine.layout.branch;
 use mirl.machine.layout.exit;
+use mirl.machine.layout.tail;
 use mirl.machine.layout.thread;
 use mirl.machine.layout.thread.Threads;
+use mirl.machine.operand;
 use mirl.machine.operand.Instruction;
 use mirl.machine.operand.Operand;
+use mirl.machine.shape;
 use mirl.pass.record.Kind;
 use mirl.pass.record.Pass;
 use mirl.pass.record.Scope;
@@ -225,6 +239,199 @@ fun place_all(p: *Placement) err[allocator.Error] {
     ret err[allocator.Error].ok{};
 }
 
+# an entry ending in the very moves the latch makes before jumping to the header
+# ---
+# entry: the block entering the loop
+# latch: the latch it can enter through instead
+# at:    the target operand of the entry's jump
+rec Join {
+    entry: u32;
+    latch: u32;
+    at:    u32;
+}
+
+# whether an instruction has nothing besides its row and operands to preserve
+fun bare(d: *InstructionData) bool {
+    ret sel d.opcode.row && !d.declassifies && d.label == instruction.NO_LABEL && d.implicit.size == 0 && d.places.size == 0 && sel d.state.none && metadata.same(d.metadata, metadata.Metadata{});
+}
+
+# whether two instructions are the very same register move, down to the physical operands
+fun same_move(target: *Isa, a: *InstructionData, b: *InstructionData) bool {
+    val left:  instruction.Opcode = a.opcode;
+    val right: instruction.Opcode = b.opcode;
+    if (!(sel left.row))                                                                     { ret false; }
+    if (!(sel right.row))                                                                    { ret false; }
+    if (!bare(a) || !bare(b) || left.row != right.row || a.operands.size != b.operands.size) { ret false; }
+    var k: usize = 0;
+    for (k < a.operands.size) {
+        val o: Operand = a.operands.data[k];
+        if (!(sel o.physical) || !operand.same(o, b.operands.data[k])) { ret false; }
+        k = k + 1;
+    }
+    var i: u32 = 0;
+    for (i < target.moves.moves.len) {
+        if (target.moves.moves.at[i].row == left.row) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# the copy suffix of an unconditional entry that can fall into the latch instead. leave every binding and
+# frame fact in place. both jumps already go to the same header after threading
+fun join(x: *Framed, target: *Isa, entry: u32, latch: u32) opt[Join] {
+    val f:     *Function          = ?x.function;
+    val left:  Slice[Instruction] = function.instructions(f, entry);
+    val right: Slice[Instruction] = function.instructions(f, latch);
+    if (left.size < right.size || f.points.len != 0 || target.moves == nil) { ret opt[Join].none{}; }
+    val start: usize = left.size - right.size;
+    var k:     usize = 0;
+    for (k + 1 < right.size) {
+        if (!same_move(target, function.data(f, left.data[start + k]), function.data(f, right.data[k]))) { ret opt[Join].none{}; }
+        k = k + 1;
+    }
+    val last: Instruction = left.data[left.size - 1];
+    if (!bare(function.data(f, last)) || tail.ruled(x, left) || tail.ruled(x, right)) { ret opt[Join].none{}; }
+    val jump: res[opt[exit.Exit], Undecided] = exit.exit_of(f, last);
+    if (sel jump.err) { ret opt[Join].none{}; }
+    val e: opt[exit.Exit] = jump.ok;
+    if (sel e.none) { ret opt[Join].none{}; }
+    ret opt[Join].some{Join{entry: entry, latch: latch, at: e.some.at}};
+}
+
+# keep the jump explicit for ranges and frame reachability. branch layout drops it as a fallthrough
+fun share(f: *Function, j: Join) {
+    val left:  Slice[Instruction] = function.instructions(f, j.entry);
+    val right: Slice[Instruction] = function.instructions(f, j.latch);
+    val last:  Instruction        = left.data[left.size - 1];
+    function.data(f, last).operands.data[j.at] = Operand.block{j.latch};
+    var k: usize = left.size - 1;
+    for (k > left.size - right.size) {
+        k = k - 1;
+        function.detach(f, j.entry, k, last);
+    }
+}
+
+# whether the block's only successor is the header by a direct jump
+fun jumps(p: *Placement, b: u32, h: u32) bool {
+    if (graph.successors(p.g, b).size != 1) { ret false; }
+    val got: res[opt[u32], Undecided] = tail.jumps_to(p.f, b);
+    if (sel got.err) { ret false; }
+    val to: opt[u32] = got.ok;
+    ret sel to.some && thread.resolve(p.t, to.some) == h;
+}
+
+# a jump the new order will drop must not carry a label or a frame rule
+fun free_jump(x: *Framed, b: u32) bool {
+    val list: Slice[Instruction] = function.instructions(?x.function, b);
+    if (list.size == 0) { ret false; }
+    val last: *Instruction     = ?list.data[list.size - 1];
+    val d:    *InstructionData = function.data(?x.function, last[0]);
+    ret d.label == instruction.NO_LABEL && !d.declassifies && !tail.ruled(x, Slice[Instruction]{data: last, size: 1});
+}
+
+# the estimated share along a contiguous hot path under shape's static weights. start with one loop level
+# per entry and split evenly at each hot fork. count no contribution from other paths to the latch
+fun credit(p: *Placement, i: u32, first: usize, last: usize) u64 {
+    var weight: u64   = shape.weight(1);
+    var k:      usize = first;
+    for (k < last) {
+        val b: u32 = p.order.data[k];
+        if (cold(p, b) || !loops.contains(p.l, i, b)) { ret 0; }
+        val next: Slice[u32] = graph.successors(p.g, b);
+        if (next.size > 2) { ret 0; }
+        var found: bool  = false;
+        var hot:   u64   = 0;
+        var e:     usize = 0;
+        for (e < next.size) {
+            if (next.data[e] == p.order.data[k + 1]) { found = true; }
+            if (!cold(p, next.data[e]))              { hot = hot + 1; }
+            e = e + 1;
+        }
+        if (!found || hot == 0) { ret 0; }
+        weight = weight / hot;
+        k      = k + 1;
+    }
+    ret weight;
+}
+
+# a run of hot terminal blocks has no fallthrough to lose. after unrolling, the entry's and the tests'
+# separate returns can be here in any order
+fun terminal(p: *Placement, k: usize) bool {
+    if (k >= p.order.len) { ret false; }
+    val b: u32 = p.order.data[k];
+    ret !cold(p, b) && graph.successors(p.g, b).size == 0;
+}
+
+# turn H ... T L X into L H ... T X. L loses its jump into H and T must fall into X. an entry that
+# used to fall into H pays one jump unless its copies can be shared. a conditional entry must still fall
+# through, to its own terminal exit. finish each run before considering the next header
+fun turn(p: *Placement, x: *Framed, target: *Isa, joins: *vector.Vector[Join]) err[allocator.Error] {
+    var k: usize = 1;
+    for (k < p.order.len) {
+        val first: usize = k;
+        val h:     u32   = p.order.data[first];
+        k = k + 1;
+        val inner: opt[u32] = loops.innermost(p.l, h);
+        if (sel inner.none) { cnt; }
+        val i: u32 = inner.some;
+        if (loops.loop(p.l, i).header != h || loops.children(p.l, i).size != 0) { cnt; }
+        val latches: Slice[u32] = loops.latches(p.l, i);
+        if (latches.size != 1 || latches.data[0] == h) { cnt; }
+        val l:    u32   = latches.data[0];
+        val last: usize = first + loops.body(p.l, i).size - 1;
+        if (last + 1 >= p.order.len || p.order.data[last] != l || cold(p, l) || !jumps(p, l, h)) { cnt; }
+        val size: usize = function.instructions(p.f, l).size;
+        if (size < 2 || size - 1 > target.tail::usize || !free_jump(x, l)) { cnt; }
+        val saved: u64 = credit(p, i, first, last);
+        if (saved == 0) { cnt; }
+        val test_block: u32 = p.order.data[last - 1];
+        if (!free_jump(x, test_block)) { cnt; }
+        val out: res[u32, allocator.Error] = branch.alternate(p.f, p.t, test_block, l);
+        if (sel out.err)                       { ret err[allocator.Error].err{out.err}; }
+        if (out.ok == NONE || cold(p, out.ok)) { cnt; }
+
+        val entry: u32   = p.order.data[first - 1];
+        var stop:  u32   = NONE;
+        var next:  usize = last + 1;
+        if (cold(p, entry)) { cnt; }
+        if (jumps(p, entry, h)) {
+            val matched: opt[Join] = join(x, target, entry, l);
+            if (sel matched.none && saved <= 1) { cnt; }
+            if (p.order.data[next] != out.ok)   { cnt; }
+            if (sel matched.some) {
+                val added: res[usize, allocator.Error] = vector.push[Join](joins, matched.some);
+                if (sel added.err) { ret err[allocator.Error].err{added.err}; }
+            }
+        }
+        or {
+            if (graph.successors(p.g, entry).size != 2 || !free_jump(x, entry)) { cnt; }
+            val other: res[u32, allocator.Error] = branch.alternate(p.f, p.t, entry, h);
+            if (sel other.err)                                                  { ret err[allocator.Error].err{other.err}; }
+            if (other.ok != p.order.data[next] || !terminal(p, next))           { cnt; }
+            if (function.instructions(p.f, other.ok).size > target.tail::usize) { cnt; }
+            stop = other.ok;
+            next = next + 1;
+            var at: usize = next;
+            for (terminal(p, at) && p.order.data[at] != out.ok) { at = at + 1; }
+            if (!terminal(p, at)) { cnt; }
+            p.order.data[at]   = p.order.data[next];
+            p.order.data[next] = out.ok;
+        }
+
+        var pos:  usize = next - 1;
+        var from: usize = last;
+        for (from > first) {
+            from              = from - 1;
+            p.order.data[pos] = p.order.data[from];
+            pos               = pos - 1;
+        }
+        p.order.data[pos] = l;
+        if (stop != NONE) { p.order.data[first] = stop; }
+        k = next;
+    }
+    ret err[allocator.Error].ok{};
+}
+
 # a bounds check can separate the dispatch from the loop header
 fun dispatches(g: *Graph, l: *Loops, i: u32, h: u32) bool {
     val next: Slice[u32] = graph.successors(g, h);
@@ -298,15 +505,16 @@ fun hot_run(p: *Placement, at: *vector.Vector[u32], body: Slice[u32]) opt[Run] {
 # ---
 # a:          the allocator the result takes
 # m:          the module, whose declarations state which functions are cold
-# f:          the function, unchanged
+# x:          the framed function, whose matching entry and latch copies may be shared on success
 # t:          where its bypassed blocks land
-# dispatch:   alignment for hot headers with several back edges
+# target:     the layout rules to optimise under, nil when not optimising
 # line:       the line a hot innermost loop is kept within as few of as its length allows, 0 for none
 # boundaries: alignment by block, empty if no block needs padding
 # spans:      by block, the block that ends the span its alignment keeps within its least lines, NONE for none, empty
 #             if no block states a span
 # ret:        every block that stays, the entry first, or why it was refused
-pub fun order(a: *allocator.Allocator, m: *Module, f: *Function, t: *Threads, dispatch: u32, line: u32, boundaries: *vector.Vector[u32], spans: *vector.Vector[u32]) res[vector.Vector[u32], exit.Error] {
+pub fun order(a: *allocator.Allocator, m: *Module, x: *Framed, t: *Threads, target: *Isa, line: u32, boundaries: *vector.Vector[u32], spans: *vector.Vector[u32]) res[vector.Vector[u32], exit.Error] {
+    val f:          *Function                                 = ?x.function;
     val res_listed: res[vector.Vector[Edge], allocator.Error] = edges(a, f, t);
     if (sel res_listed.err) { ret res[vector.Vector[u32], exit.Error].err{exit.Error.alloc{res_listed.err}}; }
     var list: vector.Vector[Edge] = res_listed.ok;
@@ -361,7 +569,16 @@ pub fun order(a: *allocator.Allocator, m: *Module, f: *Function, t: *Threads, di
         vector.dnit[u32](?p.order);
         ret res[vector.Vector[u32], exit.Error].err{exit.Error.alloc{err_placed.err}};
     }
-    if (dispatch != 0) {
+    var joins: vector.Vector[Join] = vector.init[Join](a);
+    fin { vector.dnit[Join](?joins); }
+    if (target != nil) {
+        val turned: err[allocator.Error] = turn(?p, x, target, ?joins);
+        if (sel turned.err) {
+            vector.dnit[u32](?p.order);
+            ret res[vector.Vector[u32], exit.Error].err{exit.Error.alloc{turned.err}};
+        }
+    }
+    if (target != nil && target.dispatch != 0) {
         var i: u32 = 0;
         for (i < loops.count(?l)) {
             val h: u32 = loops.loop(?l, i).header;
@@ -373,7 +590,7 @@ pub fun order(a: *allocator.Allocator, m: *Module, f: *Function, t: *Threads, di
                         ret res[vector.Vector[u32], exit.Error].err{exit.Error.alloc{filled.err}};
                     }
                 }
-                boundaries.data[h] = dispatch;
+                boundaries.data[h] = target.dispatch;
             }
             i = i + 1;
         }
@@ -384,6 +601,11 @@ pub fun order(a: *allocator.Allocator, m: *Module, f: *Function, t: *Threads, di
             vector.dnit[u32](?p.order);
             ret res[vector.Vector[u32], exit.Error].err{exit.Error.alloc{err_fitted.err}};
         }
+    }
+    var j: usize = 0;
+    for (j < joins.len) {
+        share(f, joins.data[j]);
+        j = j + 1;
     }
     ret res[vector.Vector[u32], exit.Error].ok{p.order};
 }
