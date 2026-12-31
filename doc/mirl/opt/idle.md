@@ -10,8 +10,8 @@ a loop is idle where three things hold:
 - it ends. it is counted (`mirl.pass.analysis.induction`), its stepping parameter reaches a value its test leaves at
   (`ends`), and no path of one trip goes round inside it, so each trip comes to the test.
 - each instruction of it is one dead code removal takes where nothing reads it (`mirl.opt.dce.removable`): it writes
-  nothing, may trap on no path, is not volatile and calls nothing that may write, trap or not return. its branches
-  are plain ones.
+  nothing, may trap on no path but for the fault of a plain load, is not volatile and calls nothing that may write,
+  trap or not return. its branches are plain ones.
 - nothing outside it reads a value it defines, and every edge out of it enters one block with the same arguments, so
   what runs after it is the same whichever trip left it and by whichever edge.
 

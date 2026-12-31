@@ -54,7 +54,7 @@ byte in common. the stores of the group write bytes apart and one vector store w
 at lane 0's address, states the flags every lane stated alike, and the alignment that address is known to hold
 (`memory.place_align`) or the first lane stated, at most the vector's size. one below the vector's size is made only
 where the target carries out a misaligned access, as the vectoriser requires. the instructions the group took are
-erased once nothing reads them, since dead code removal keeps a load.
+erased once nothing reads them, so the block's next group meets none of them.
 
 A long root's value may be read between it and the last one. what reads it there goes past the last root, in order, with
 what reads that and what must stay behind either, the accesses that touch one byte and those neither of which is
