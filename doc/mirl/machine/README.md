@@ -18,6 +18,7 @@
 | [`dead`](dead.md) | whether locations an instruction would leave changed are dead after it, once registers are allocated |
 | [`effects`](effects.md) | what each instruction of a machine function reads and writes beyond its virtual operands, asked of masc once per function |
 | [`encode`](encode.md) | the writing of each instruction in the encoding the build admits once registers are allocated |
+| [`footprints`](footprints.md) | what masc's footprint says each instruction of a machine function touches, kept while the instruction stands |
 | [`formed`](formed.md) | the instructions that form a value from constants alone |
 | [`frame`](frame.md) | the stack frame of a register machine function, see doc/machine/frame.md |
 | [`function`](function.md) | machine functions: blocks, instructions, virtual registers and frame slots |
