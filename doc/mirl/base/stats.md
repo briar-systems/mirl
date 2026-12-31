@@ -21,7 +21,6 @@ Source: [`src/base/stats.mach`](../../../src/base/stats.mach)
 | :--- | :--- | :--- |
 | [`Stage`](#stage) | `tag` | a stage of a compilation, as the header lists them |
 | [`Progress`](#progress) | `rec` | the hooks a compilation calls as it runs, each on the thread the compilation runs on and in the order its events happen |
-| [`Timings`](#timings) | `rec` | optional per-pass and per-machine-stage timing hooks, each called on the compilation's thread with the step's name and the nanoseconds it took |
 | [`Stats`](#stats) | `rec` | the stats of one compilation |
 
 | Functions | |
@@ -29,13 +28,8 @@ Source: [`src/base/stats.mach`](../../../src/base/stats.mach)
 | [`index`](#index) | a stage's place in the header's order, from 0, as a reader indexes a row per stage |
 | [`make`](#make) | stats with nothing timed or counted yet |
 | [`start`](#start) | the start of a timed stage |
-| [`start_detail`](#start_detail) | the start of a detailed sub-step timing, reading no clock unless `timings` is attached |
 | [`stop`](#stop) | the end of a timed stage, which adds the time since its start to the stage |
-| [`stop_pass`](#stop_pass) | the end of a timed pass or lowering, adding its duration to stage `k` and reporting it to `timings.pass` when attached, in one clock read |
-| [`stop_share`](#stop_share) | the end of frame slot sharing inside `alloc`, adding its duration to `share` and reporting `"share"` to `timings.machine` when attached, in one clock read |
-| [`stop_machine`](#stop_machine) | the end of a detailed machine sub-step, reporting it to `timings.machine` when attached without adding to any stage total |
-| [`lap_took`](#lap_took) | the end of a timed stage that starts the next, as one clock read: adds the time since its start to the stage and to `took`, as an item counts its own part of a stage, and gives the instant the next stage starts at |
-| [`lap_step`](#lap_step) | the end of a timed machine step that starts the next, as one clock read: matches `lap_took` and also reports `name` to `timings.machine` when attached |
+| [`lap_took`](#lap_took) | the end of a timed stage that starts the next, as one clock read: adds the time since its start to the stage and to `took`, as an item counts its own part of a stage, and gives the instant the next starts at |
 | [`opened`](#opened) | a stage opens, with how many items it is known to finish one by one, 0 for a stage that works whole |
 | [`grew`](#grew) | an open stage learns of `more` items it will finish |
 | [`begun`](#begun) | an item starts its part of an open stage |
@@ -94,26 +88,6 @@ closed, and stages that close together close in the header's order
 | `finished` | `fun(ptr, Stage, View, u64)` | that item's part is done, with the nanoseconds it took in the stage |
 | `closed` | `fun(ptr, Stage)` | a stage closed, its time and counts in the stats final |
 
-### Timings
-
-```mach
-pub rec Timings {
-    ctx:     ptr;
-    pass:    fun(ptr, str, u64);
-    machine: fun(ptr, str, u64);
-}
-```
-
-optional per-pass and per-machine-stage timing hooks, each called on the
-compilation's thread with the step's name and the nanoseconds it took. none
-costs nothing beyond a tag check
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `ctx` | `ptr` | what each hook is handed back |
-| `pass` | `fun(ptr, str, u64)` | a pass or lowering of the schedule ran |
-| `machine` | `fun(ptr, str, u64)` | a step of the register machine's stages ran, or a sub-step inside one such as `allocate` or `share` |
-
 ### Stats
 
 ```mach
@@ -123,7 +97,6 @@ pub rec Stats {
     passes:       u64;
     select:       u64;
     alloc:        u64;
-    share:        u64;
     frame:        u64;
     emit:         u64;
     verified:     u64;
@@ -136,7 +109,6 @@ pub rec Stats {
     clock:        opt[std.io.error.Error];
     analysis:     *std.io.writer.Writer;
     progress:     opt[*Progress];
-    timings:      opt[*Timings];
 }
 ```
 
@@ -149,7 +121,6 @@ the stats of one compilation
 | `passes` | `u64` | nanoseconds in the neutral rows of the schedule |
 | `select` | `u64` | nanoseconds in selection |
 | `alloc` | `u64` | nanoseconds in register allocation |
-| `share` | `u64` | nanoseconds in frame slot sharing, a part of `alloc` |
 | `frame` | `u64` | nanoseconds in the frame and the steps that finish framed code |
 | `emit` | `u64` | nanoseconds in layout and emission |
 | `verified` | `u64` | how many times the ir verifier ran |
@@ -162,7 +133,6 @@ the stats of one compilation
 | `clock` | `opt[std.io.error.Error]` | the first refusal of the clock, none when every read was given |
 | `analysis` | `*std.io.writer.Writer` | optional destination for per-function analysis counts |
 | `progress` | `opt[*Progress]` | the hooks the compilation calls as it runs, none for none |
-| `timings` | `opt[*Timings]` | optional per-pass and per-machine-stage timing hooks, none for none |
 
 ## Functions
 
@@ -195,20 +165,6 @@ the start of a timed stage
 | `s` | the sink, none for none |
 | **returns** | the instant it starts, none when there is no sink or the clock refused |
 
-### start_detail
-
-```mach
-pub fun start_detail(s: opt[*Stats]) opt[Instant]
-```
-
-the start of a detailed sub-step timing, reading no clock unless `timings`
-is attached
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the sink, none for none |
-| **returns** | the instant it starts, none when there is no sink, no timings hook, or the clock refused |
-
 ### stop
 
 ```mach
@@ -223,51 +179,6 @@ the end of a timed stage, which adds the time since its start to the stage
 | `k` | the stage |
 | `from` | what `start` gave |
 
-### stop_pass
-
-```mach
-pub fun stop_pass(s: opt[*Stats], k: Stage, name: str, from: opt[Instant])
-```
-
-the end of a timed pass or lowering, adding its duration to stage `k` and
-reporting it to `timings.pass` when attached, in one clock read
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the sink, none for none |
-| `k` | the stage |
-| `name` | the pass or lowering name |
-| `from` | what `start` gave |
-
-### stop_share
-
-```mach
-pub fun stop_share(s: opt[*Stats], from: opt[Instant])
-```
-
-the end of frame slot sharing inside `alloc`, adding its duration to `share`
-and reporting `"share"` to `timings.machine` when attached, in one clock read
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the sink, none for none |
-| `from` | what `start` gave |
-
-### stop_machine
-
-```mach
-pub fun stop_machine(s: opt[*Stats], name: str, from: opt[Instant])
-```
-
-the end of a detailed machine sub-step, reporting it to `timings.machine`
-when attached without adding to any stage total
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the sink, none for none |
-| `name` | the sub-step name |
-| `from` | what `start_detail` gave |
-
 ### lap_took
 
 ```mach
@@ -276,30 +187,12 @@ pub fun lap_took(s: opt[*Stats], k: Stage, from: opt[Instant], took: *u64) opt[I
 
 the end of a timed stage that starts the next, as one clock read: adds the
 time since its start to the stage and to `took`, as an item counts its own
-part of a stage, and gives the instant the next stage starts at
+part of a stage, and gives the instant the next starts at
 
 | Parameter | |
 | :--- | :--- |
 | `s` | the sink, none for none |
 | `k` | the stage |
-| `from` | what `start` or the last lap gave |
-| `took` | where the time added to the stage is summed too |
-| **returns** | the instant the next stage starts, none when there is no sink or the clock refused |
-
-### lap_step
-
-```mach
-pub fun lap_step(s: opt[*Stats], k: Stage, name: str, from: opt[Instant], took: *u64) opt[Instant]
-```
-
-the end of a timed machine step that starts the next, as one clock read:
-matches `lap_took` and also reports `name` to `timings.machine` when attached
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the sink, none for none |
-| `k` | the stage |
-| `name` | the machine step name |
 | `from` | what `start` or the last lap gave |
 | `took` | where the time added to the stage is summed too |
 | **returns** | the instant the next stage starts, none when there is no sink or the clock refused |
