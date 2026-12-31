@@ -163,7 +163,7 @@ build the family opened for its target
 | `m` | the module, verified against the open rules before anything runs when the run is checked |
 | `t` | the target the module is built for, the one the build was opened for |
 | `b` | the build |
-| `legal` | the family's rows, checked with the prefix before anything runs |
+| `legal` | the family's rows, checked with the prefix when the run is checked |
 | `options` | how it runs |
 | **returns** | ok, or why the run failed |
 
