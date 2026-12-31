@@ -34,9 +34,10 @@ Uses types from [`mirl.pass.cache`](cache.md).
 
 ```mach
 pub rec Row {
-    pass:  *Pass;
-    after: Slice[Row];
-    clean: *Slice[Row];
+    pass:      *Pass;
+    after:     Slice[Row];
+    clean:     *Slice[Row];
+    optimised: bool;
 }
 ```
 
@@ -47,6 +48,7 @@ one row of the neutral schedule, which every target runs
 | `pass` | `*Pass` | the pass, which reads the target and the selection alone |
 | `after` | `Slice[Row]` | the rows run, in order, when it changed something, a function pass among them visiting only the functions it changed |
 | `clean` | `*Slice[Row]` | the rows a module run may run over a scratch function of its own through its context (`mirl.pass.record.Clean`), each a function pass, with their follow-ups, as the inliner reads a callee as the code it becomes. nil for every other row |
+| `optimised` | `bool` | when true, run a legalisation row only if optimisation is enabled or an individual optimisation pass is explicitly turned on |
 
 ### LoweringRow
 
