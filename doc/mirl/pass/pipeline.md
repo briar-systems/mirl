@@ -16,7 +16,7 @@ Source: [`src/pass/pipeline.mach`](../../../src/pass/pipeline.mach)
 
 | Functions | |
 | :--- | :--- |
-| [`selected`](#selected) | whether a neutral row runs for a build on this ground under its setting: a legalisation always (unless marked `optimised`, which runs only when optimisation or an explicit optimisation pass is enabled) and an optimisation as the setting says, each only where it applies |
+| [`selected`](#selected) | whether a neutral row runs for a build on this ground under its setting: a legalisation always and an optimisation as the setting says, each only where it applies |
 | [`stepped`](#stepped) | whether a family's row runs for a build on this ground under its setting |
 | [`legalises`](#legalises) | whether a row a run takes legalises |
 | [`choose`](#choose) | the rows a build on this ground runs under its setting, in order: the neutral rows, then the family's rows after them |
@@ -44,11 +44,9 @@ one row a run takes, of either table
 pub fun selected(row: *Row, g: *Ground, o: *Optimise) bool
 ```
 
-whether a neutral row runs for a build on this ground under its setting: a legalisation always
-(unless marked `optimised`, which runs only when optimisation or an explicit optimisation pass
-is enabled) and an optimisation as the setting says, each only where it applies. an optimisation
-the list of them does not hold never runs, which the schedule's check refuses before any row is
-chosen
+whether a neutral row runs for a build on this ground under its setting: a legalisation always and an
+optimisation as the setting says, each only where it applies. an optimisation the list of them does not hold
+never runs, which the schedule's check refuses before any row is chosen
 
 ### stepped
 
