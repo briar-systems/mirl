@@ -51,6 +51,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`contains`](#contains) | whether a place lies at a constant offset inside a readable global or promised range |
 | [`framed`](#framed) | whether every byte of a place, at a constant offset from its base, lies inside a slot of the function, whose storage the frame holds from entry to return |
 | [`live_from`](#live_from) | whether a place lies inside a private slot (`framed`, `Place.private`) whose storage is the slot's own at every point block `at` reaches: no marker ends it, and none begins it or one that begins it dominates `at` |
+| [`writable`](#writable) | whether every byte of place `p`, as bounded at block `at` by `Place.starts`, is proved writable there: inside a mutable parameter's promised bytes (`owned`), inside a live private frame slot (`live_from`), or inside a non-constant, non-literal, non-thread-local global with no stated section and no overridable declaration |
 | [`spans`](#spans) | whether a global or parameter promise covers the address, every intermediate pointer and the bytes from `from` up to, not including, `to` past it, so a pass may access them where no access of the program reached them |
 | [`fixed_span`](#fixed_span) | whether a fixed global covers the entire address chain and a nonempty run of bytes past it |
 | [`moved`](#moved) | resolve an access anew where it will run, following the steps its copy will take |
@@ -686,6 +687,23 @@ pub fun live_from(mem: *Memory, p: Place, at: Block) res[bool, mirl.pass.refusal
 whether a place lies inside a private slot (`framed`, `Place.private`) whose storage is the slot's own at every
 point block `at` reaches: no marker ends it, and none begins it or one that begins it dominates `at`. a write of the
 place there changes no byte another access reads but the slot's own
+
+### writable
+
+```mach
+pub fun writable(mem: *Memory, p: Place, at: Block) res[bool, mirl.pass.refusal.Error]
+```
+
+whether every byte of place `p`, as bounded at block `at` by `Place.starts`, is proved writable there: inside a
+mutable parameter's promised bytes (`owned`), inside a live private frame slot (`live_from`), or inside a non-constant,
+non-literal, non-thread-local global with no stated section and no overridable declaration
+
+| Parameter | |
+| :--- | :--- |
+| `mem` | the analysis |
+| `p` | the place |
+| `at` | the block where it is written |
+| **returns** | whether every byte is proved writable, or why the query was refused |
 
 ### spans
 
