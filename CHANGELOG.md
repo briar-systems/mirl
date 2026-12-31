@@ -9,6 +9,19 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.17] - 2026-12-31
+
+### Changed
+
+- Loop fusion now handles private array loops with invariant integer operands (#1632), chains of private arrays feeding one reduction (#1633), and private record arrays written and reduced field by field (#1634).
+- Dead store elimination drops redundant stores to bytes already proved writable (#1630) and dead private copy stores while preserving source reads (#1636).
+- Vector lowering reduces packed integer products by splats near powers of two to shifts and additions or subtractions (#1635) and hoists invariant vector splats once per vector level (#1638).
+- Inlining can now inline promised helpers covered by caller promises (#1640) and resolve fixed callbacks forwarded through unit functions (#1641).
+
+### Fixed
+
+- Uniform-lane analysis now requires fixed public same-type loads so non-uniform loads are not misclassified as uniform (#1646).
+
 ## [0.35.16] - 2026-12-30
 
 ### Changed
