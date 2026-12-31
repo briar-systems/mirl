@@ -52,6 +52,16 @@ and a call in or of a constant-time function keep their form. one address may fe
 use elsewhere, so only calls naming their callee themselves before the walk count against its references for
 `sole` and `spread` (`calls.counted`).
 
+before building the graph, `fixed_callbacks` also asks of entry parameters called in a unit function whose
+references are all known. every outside reference must be a call naming the function and passing the same
+`func.addr` target for the parameter, with at least one such call. every reference in its own body must be a
+call forwarding the parameter unchanged. the count includes those own references (`named.body_names`) beside
+the outside ones (`named.of`), so taking its own address, even just once, keeps the function out. a target must
+be one the unit follows. only the uses as callees are named, under the same checks as a formed address. the
+parameter and the other uses stay. the walk collects the inputs once, not through chains of other parameters.
+where it names any call, the reference counts are taken anew. the graph and recursive groups then see the new
+edges, including any that close a recursion.
+
 a function's selection is the build's widened by the extensions its function names (`mirl.target.widening`, whose
 table is made from those names alone), so a callee whose names are all among the caller's stands on a selection the
 caller's holds, and its copy is legalised and selected under one that admits everything it was written for.
