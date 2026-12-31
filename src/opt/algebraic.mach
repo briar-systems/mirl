@@ -83,6 +83,11 @@
 # `vredor`), made where the function's vector units pack that reduction at the vector's lanes as it stands
 # (`mirl.transform.packs.served_whole`), so the vector legalisation never splits it back into the lanes it read.
 #
+# a packed integer product by a splat of 2^k + 1 or 2^k - 1 on either side becomes `(x << k) + x` or `(x << k) - x`
+# only where the target prices the two operations together below the product at those lanes. doubling may use `x + x`.
+# both steps wrap at the original lane width, so even a shift into the sign bit gives the same low bits. the same rule
+# runs on explicit vectors and on the pieces left by vector legalisation, including those of a vectorised loop.
+#
 # a build whose every lane is a `vextract` of one or two vectors of one type is their `vshuffle`, or the one vector
 # where the lanes are its own in order, where the shuffle takes fewer shuffles, extracts and inserts than the build and
 # the extracts nothing else reads, as the vector legalisation will take it (`mirl.target.shuffled.steps`). this runs
@@ -148,6 +153,8 @@ use mirl.ir.body;
 use mirl.ir.body.Records;
 use mirl.ir.constant.Bits;
 use mirl.ir.constant.ConstantData;
+use mirl.ir.form.Form;
+use mirl.ir.form.SHL_KNOWN;
 use mirl.ir.form.WHOLE;
 use mirl.ir.function.Body;
 use mirl.ir.id.Block;
@@ -205,6 +212,7 @@ use mirl.target.shuffled;
 use mirl.target.steps.signed;
 use mirl.target.steps.wrap;
 use mirl.target.vector.Asked;
+use mirl.target.vector.Price;
 use mirl.target.vector.Run;
 use mirl.transform.emit;
 use mirl.transform.emit.Lane;
@@ -952,6 +960,80 @@ fun power(w: *Work, v: Value, bits: u32) opt[u64] {
     val k: u64 = ctz(x);
     if (k >= bits::u64) { ret opt[u64].none{}; }
     ret opt[u64].some{k};
+}
+
+# the price of one packed operation whose inputs and result have the same shape
+# ---
+# w:     the visit
+# lane:  the integer type and number of lanes
+# code:  the operation
+# named: the form its operands allow
+# ret:   its price, none where it would not stay packed, or why the target could not be read
+fun packed_price(w: *Work, lane: Lane, code: Opcode, named: Form) res[opt[Price], refusal.Error] {
+    var ty: Type = lane.lane;
+    ret packs.price_formed(w.c, w.f, code, named, ty, ty, Slice[Type]{data: ?ty, size: 1}, lane.lanes);
+}
+
+# a product by one more or less than a power of two in every lane. try the sum first so a shift by one can double
+# by addition. the power must fit the lane, excluding both a count of the width and a wrapped power of zero
+# ---
+# w:    the visit
+# lane: the integer type and number of lanes
+# x:    the left operand
+# y:    the right operand
+# ret:  the cheaper pair of operations, nothing where the product stays, or why the decision failed
+fun packed_product(w: *Work, lane: Lane, x: Value, y: Value) res[Found, refusal.Error] {
+    if (lane.bits > 64 || (constant(w, x) && constant(w, y))) { ret nothing_found(); }
+    val right: opt[u64] = uniform.bits(w.m, w.b, y);
+    var n:     u64;
+    if (sel right.some) { n = right.some; }
+    or {
+        val left: opt[u64] = uniform.bits(w.m, w.b, x);
+        if (sel left.none) { ret nothing_found(); }
+        n = left.some;
+        x = y;
+    }
+
+    if (n < 3) { ret nothing_found(); }
+    var join: Opcode = table.ADD;
+    var p:    u64    = n - 1;
+    if ((p & (p - 1)) != 0) {
+        join = table.SUB;
+        p    = n + 1;
+        if (p == 0 || (p & (p - 1)) != 0) { ret nothing_found(); }
+    }
+    val k: u64 = ctz(p);
+    if (k >= lane.bits::u64) { ret nothing_found(); }
+
+    val res_mul: res[opt[Price], refusal.Error] = packed_price(w, lane, table.MUL, WHOLE);
+    if (sel res_mul.err)     { ret res[Found, refusal.Error].err{res_mul.err}; }
+    if (sel res_mul.ok.none) { ret nothing_found(); }
+    val res_join: res[opt[Price], refusal.Error] = packed_price(w, lane, join, WHOLE);
+    if (sel res_join.err)     { ret res[Found, refusal.Error].err{res_join.err}; }
+    if (sel res_join.ok.none) { ret nothing_found(); }
+    val cost: u32 = res_join.ok.some.packed;
+    if (cost >= res_mul.ok.some.packed) { ret nothing_found(); }
+    val res_shift: res[opt[Price], refusal.Error] = packed_price(w, lane, table.SHL, SHL_KNOWN);
+    if (sel res_shift.err) { ret res[Found, refusal.Error].err{res_shift.err}; }
+    val double: bool = k == 1 && !(sel res_shift.ok.some && res_shift.ok.some.packed < cost);
+    var first:  u32  = cost;
+    if (!double) {
+        if (sel res_shift.ok.none) { ret nothing_found(); }
+        first = res_shift.ok.some.packed;
+    }
+    if (first::u64 + cost::u64 >= res_mul.ok.some.packed::u64) { ret nothing_found(); }
+
+    var f:       Formed;
+    val a:       Ref = Ref.value{x};
+    var shifted: Ref;
+    if (double) { shifted = push(?f, table.ADD, a, a, a, 2); }
+    or {
+        val res_count: res[Value, refusal.Error] = emit.constant(w.site, w.b.values.data[x].type, word.small(k));
+        if (sel res_count.err) { ret res[Found, refusal.Error].err{res_count.err}; }
+        shifted = push(?f, table.SHL, a, Ref.value{res_count.ok}, a, 2);
+    }
+    push(?f, join, shifted, a, a, 2);
+    ret res[Found, refusal.Error].ok{Found.formed{f}};
 }
 
 # the value an extension of a truncation gives back, where the range of the value truncated, of the extension's own
@@ -1829,7 +1911,8 @@ fun tested(w: *Work, d: *InstructionData) res[Found, refusal.Error] {
 }
 
 # the canonical form of an instruction no identity removes, as the header states: an equality with its constant
-# first, a difference of a constant, a product by a power of two, a float quotient by a power of two, and a signed division, signed remainder or unsigned conversion to float whose
+# first, a difference of a constant, a scalar product by a power of two, a packed product by one more or less,
+# a float quotient by a power of two, and a signed division, signed remainder or unsigned conversion to float whose
 # operands' ranges give the other form
 fun canonical(w: *Work, d: *InstructionData) res[Found, refusal.Error] {
     if (d.operands.len == 2 && d.immediates.len == 0 && d.results.len == 1) {
@@ -1872,10 +1955,12 @@ fun canonical(w: *Work, d: *InstructionData) res[Found, refusal.Error] {
             ret res[Found, refusal.Error].ok{Found.nothing{}};
         }
         if (d.opcode == table.MUL) {
-            val res_lane: res[opt[Lane], refusal.Error] = scalar(w, x);
+            val res_lane: res[opt[Lane], refusal.Error] = emit.lane_of(w.m, w.b.values.data[x].type);
             if (sel res_lane.err)     { ret res[Found, refusal.Error].err{res_lane.err}; }
-            if (sel res_lane.ok.none) { ret res[Found, refusal.Error].ok{Found.nothing{}}; }
-            val bits:      u32      = res_lane.ok.some.bits;
+            if (sel res_lane.ok.none) { ret nothing_found(); }
+            val lane: Lane = res_lane.ok.some;
+            if (lane.lanes != 0) { ret packed_product(w, lane, x, y); }
+            val bits:      u32      = lane.bits;
             val opt_right: opt[u64] = power(w, y, bits);
             if (sel opt_right.some) {
                 if (!constant(w, x)) { ret res[Found, refusal.Error].ok{Found.shift{Shift{operand: x, count: opt_right.some}}}; }
