@@ -26,6 +26,13 @@ tag returned whole is read case and payload, so its slot is never read. a wider 
 through extracts it would be taken apart into its leaves, and a result returned by reference would no longer be
 built in place where it is stored.
 
+a plain, unobservable, non-coherent store of a value whose type fills every bit of its bytes (`scalars.fills`) is
+dropped when the list already proves those exact bytes hold the identical bits (same SSA value, exact constant bit
+words via `classify.same_constant`, or all-zero constant inside a zero-filled run), never via a comparison-inferred
+value, and every byte of the store is proved writable at that point (either already written along every path without
+an intervening write or ordered effect, or proved by `memory.writable` as a live private slot, a mutable parameter's
+promised bytes, or a writable module global). any original load is kept untouched.
+
 a fill of the byte zero (`mem.fill`) at a constant offset, of a stated size, joins the list as a run of zero bytes,
 and a load inside a run is the zero of its type (`member_of`). a write that may reach some of a run's bytes leaves the
 run those before the least offset it may start at and past the greatest it may end at, where the ranges bound it

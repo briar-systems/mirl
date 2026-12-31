@@ -22,6 +22,13 @@
 # through extracts it would be taken apart into its leaves, and a result returned by reference would no longer be
 # built in place where it is stored.
 #
+# a plain, unobservable, non-coherent store of a value whose type fills every bit of its bytes (`scalars.fills`) is
+# dropped when the list already proves those exact bytes hold the identical bits (same SSA value, exact constant bit
+# words via `classify.same_constant`, or all-zero constant inside a zero-filled run), never via a comparison-inferred
+# value, and every byte of the store is proved writable at that point (either already written along every path without
+# an intervening write or ordered effect, or proved by `memory.writable` as a live private slot, a mutable parameter's
+# promised bytes, or a writable module global). any original load is kept untouched.
+#
 # a fill of the byte zero (`mem.fill`) at a constant offset, of a stated size, joins the list as a run of zero bytes,
 # and a load inside a run is the zero of its type (`member_of`). a write that may reach some of a run's bytes leaves the
 # run those before the least offset it may start at and past the greatest it may end at, where the ranges bound it
@@ -104,6 +111,7 @@ use mirl.ir.cfg.graph;
 use mirl.ir.cfg.graph.Graph;
 use mirl.ir.cfg.membership;
 use mirl.ir.constant.ConstantData;
+use mirl.ir.constant.classify;
 use mirl.ir.function.Body;
 use mirl.ir.id.Block;
 use mirl.ir.id.Constant;
@@ -157,14 +165,19 @@ pub val FORWARD: Pass = Pass{name: "forward", kind: Kind.optimise{}, scope: Scop
 
 # what an access whose bytes still hold what it stored or loaded holds there, listed at its place
 # ---
-# value: what it stored or loaded, where `join` is none
-# join:  the join that gives what the edges into a block carry, by its position in `Walk.joins`, none
-#        for the value stored or loaded
-# zero:  a fill left every byte of the place zero, and no value is in hand, NO_VALUE in its place
+# value:    what it stored or loaded, where `join` is none
+# join:     the join that gives what the edges into a block carry, by its position in `Walk.joins`, none
+#           for the value stored or loaded
+# zero:     a fill left every byte of the place zero, and no value is in hand, NO_VALUE in its place
+# written:  every path to here wrote these exact bytes without an intervening write or ordered effect that could change
+#           their permissions, proving them writable here
+# inferred: an equality test against a constant supplied or narrowed the value on some incoming edge
 rec Kept {
-    value: Value;
-    join:  u32;
-    zero:  bool;
+    value:    Value;
+    join:     u32;
+    zero:     bool;
+    written:  bool;
+    inferred: bool;
 }
 
 # no join
@@ -255,7 +268,7 @@ fun zeroed(list: *held.Set[Kept], of: Place, lo: i128, hi: i128) err[allocator.E
     run.offset.constant = lo::i64;
     run.size            = (hi - lo)::u64;
     run.starts          = opt[Span].some{Span{lo: lo, hi: lo}};
-    val res_added: res[u32, allocator.Error] = held.add[Kept](list, run, Kept{value: NO_VALUE, join: NO_JOIN, zero: true});
+    val res_added: res[u32, allocator.Error] = held.add[Kept](list, run, Kept{value: NO_VALUE, join: NO_JOIN, zero: true, written: true, inferred: false});
     if (sel res_added.err) { ret err[allocator.Error].err{res_added.err}; }
     ret err[allocator.Error].ok{};
 }
@@ -673,7 +686,9 @@ fun through(w: *Walk, e: *Effect, into: *vector.Vector[Moved]) err[allocator.Err
                     spot.offset.constant = (to.offset.constant::i128 + lo)::i64;
                     spot.size            = at.size;
                     spot.starts          = opt[Span].none{};
-                    val res_pushed: res[usize, allocator.Error] = vector.push[Moved](into, Moved{place: spot, kept: h});
+                    var moved_kept: Kept = h;
+                    moved_kept.written = true;
+                    val res_pushed: res[usize, allocator.Error] = vector.push[Moved](into, Moved{place: spot, kept: moved_kept});
                     if (sel res_pushed.err) { ret err[allocator.Error].err{res_pushed.err}; }
                 }
             }
@@ -736,8 +751,99 @@ fun zeroing(w: *Walk, d: *InstructionData) bool {
     ret opt_byte.some == 0;
 }
 
-# forward the stores `w.held` lists and those of block `at`, whose first instruction is `first`, to its loads,
-# answering whether a load or a copy went
+# whether two values of the same type hold bit-identical values without relying on comparison equality: the same SSA
+# value, or two module constants whose bit words match exactly (keeping signed zeros and NaN payloads apart)
+fun same_bits(w: *Walk, a: Value, b: Value) res[bool, refusal.Error] {
+    if (a == b) { ret res[bool, refusal.Error].ok{true}; }
+    val def_a: Def = w.b.values.data[a].def;
+    val def_b: Def = w.b.values.data[b].def;
+    if (!(sel def_a.constant)) { ret res[bool, refusal.Error].ok{false}; }
+    if (!(sel def_b.constant)) { ret res[bool, refusal.Error].ok{false}; }
+    val res_same: res[bool, Error] = classify.same_constant(w.c.m, def_a.constant, def_b.constant);
+    if (sel res_same.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_same.err}}; }
+    ret res[bool, refusal.Error].ok{res_same.ok};
+}
+
+# whether a non-zero held entry `h` carries the exact bits of `stored` (type `ty`, secrecy `secret`): either a concrete
+# value matching `same_bits`, or an unmaterialised join whose incoming values match the edges of block parameter `stored`
+fun same_held(w: *Walk, h: *Kept, stored: Value, ty: Type, secret: bool) res[bool, refusal.Error] {
+    val opt_val: opt[Value] = concrete(w, h);
+    if (sel opt_val.some) {
+        val held_val: Value = opt_val.some;
+        if (!same(w.b.values.data[held_val].type, ty) || w.b.values.data[held_val].secret != secret) {
+            ret res[bool, refusal.Error].ok{false};
+        }
+        ret same_bits(w, held_val, stored);
+    }
+    val j: *Join = ?w.joins.data[h.join];
+    if (j.missing || !same(j.type, ty) || j.secret != secret) { ret res[bool, refusal.Error].ok{false}; }
+    val def: Def = w.b.values.data[stored].def;
+    if (!(sel def.parameter))           { ret res[bool, refusal.Error].ok{false}; }
+    if (def.parameter.block != j.block) { ret res[bool, refusal.Error].ok{false}; }
+    val count: usize = w.b.blocks.data[j.block].predecessors.len;
+    val idx:   usize = def.parameter.index::usize;
+    var e:     usize = 0;
+    for (e < count) {
+        val pred: Predecessor = w.b.blocks.data[j.block].predecessors.data[e];
+        val arg:  Value       = w.b.instructions.data[pred.instruction].edges.data[pred.edge].arguments.data[idx];
+        val inc:  Value       = w.incoming.data[j.first + e];
+        if (w.b.values.data[inc].secret != w.b.values.data[arg].secret) { ret res[bool, refusal.Error].ok{false}; }
+        val res_bits: res[bool, refusal.Error] = same_bits(w, inc, arg);
+        if (sel res_bits.err) { ret res_bits; }
+        if (!res_bits.ok)     { ret res[bool, refusal.Error].ok{false}; }
+        e = e + 1;
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# whether a plain, unobservable store of value `stored` to `place` at block `at` writes the exact bits the bytes already
+# hold and every byte of `place` is proved writable there
+fun redundant(w: *Walk, place: Place, stored: Value, at: Block) res[bool, refusal.Error] {
+    if (body.unspecified(w.c.m, w.b, stored)) { ret res[bool, refusal.Error].ok{false}; }
+    val ty:     Type = w.b.values.data[stored].type;
+    val secret: bool = w.b.values.data[stored].secret;
+    if (!scalars.fills(?w.c.m.types, ?w.mem.layout, ty, place.space, place.size)) { ret res[bool, refusal.Error].ok{false}; }
+    val err_same: err[allocator.Error] = held.same[Kept](?w.held, place, ?w.ids);
+    if (sel err_same.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_same.err}}; }
+    var checked_writable: bool  = false;
+    var is_writable:      bool  = false;
+    var k:                usize = 0;
+    for (k < w.ids.len) {
+        val own: *held.Entry[Kept] = held.entry[Kept](?w.held, w.ids.data[k]);
+        val h:   Kept              = own.item;
+        val p:   Place             = own.place;
+        k = k + 1;
+        var matched: bool = false;
+        if (h.zero) {
+            val opt_in: opt[u64] = memory.lies_in(p, place);
+            val def:    Def      = w.b.values.data[stored].def;
+            if (sel opt_in.some && !secret) {
+                if (sel def.constant && classify.all_zero(w.c.m, def.constant)) { matched = true; }
+            }
+        }
+        or (!h.inferred) {
+            val al: Alias = memory.alias(p, place);
+            if (sel al.must) {
+                val res_held: res[bool, refusal.Error] = same_held(w, ?h, stored, ty, secret);
+                if (sel res_held.err) { ret res_held; }
+                matched = res_held.ok;
+            }
+        }
+        if (!matched)  { cnt; }
+        if (h.written) { ret res[bool, refusal.Error].ok{true}; }
+        if (!checked_writable) {
+            val res_w: res[bool, refusal.Error] = memory.writable(w.mem, place, at);
+            if (sel res_w.err) { ret res_w; }
+            is_writable      = res_w.ok;
+            checked_writable = true;
+        }
+        if (is_writable) { ret res[bool, refusal.Error].ok{true}; }
+    }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# forward the stores `w.held` lists and those of block `at`, whose first instruction is `first`, to its loads and drop
+# plain stores proved to write the exact bits already held in writable bytes, answering whether anything changed
 fun block(w: *Walk, at: Block, first: Instruction) res[bool, refusal.Error] {
     val b:       *Body       = w.b;
     var changed: bool        = false;
@@ -764,6 +870,16 @@ fun block(w: *Walk, at: Block, first: Instruction) res[bool, refusal.Error] {
                 changed = true;
             }
         }
+        or (d.opcode == table.STORE && d.operands.len == 2 && e.places.len == 1 && e.places.data[0].sized && plain(d, ?e) && !e.kept && !d.metadata.flags.coherent) {
+            val res_red: res[bool, refusal.Error] = redundant(w, e.places.data[0], d.operands.data[1], at);
+            if (sel res_red.err) { ret res[bool, refusal.Error].err{res_red.err}; }
+            if (res_red.ok) {
+                val err_erased: err[refusal.Error] = edit(body.erase(w.c.m, w.f, i));
+                if (sel err_erased.err) { ret res[bool, refusal.Error].err{err_erased.err}; }
+                taken   = true;
+                changed = true;
+            }
+        }
         if (!taken) {
             var copies:    vector.Vector[Moved] = vector.init[Moved](w.c.m.a);
             var opt_whole: opt[Value]           = opt[Value].none{};
@@ -784,13 +900,20 @@ fun block(w: *Walk, at: Block, first: Instruction) res[bool, refusal.Error] {
                 c = c + 1;
             }
             # a plain access of one sized place leaves its bytes holding the value stored or loaded
-            var opt_held: opt[Value] = opt[Value].none{};
-            val one:      bool       = e.places.len == 1 && e.places.data[0].sized && plain(d, ?e);
-            if (one && d.opcode == table.STORE && d.operands.len == 2 && !body.unspecified(w.c.m, b, d.operands.data[1]))  { opt_held = opt[Value].some{d.operands.data[1]}; }
+            var opt_held:  opt[Value] = opt[Value].none{};
+            var did_write: bool       = false;
+            val one:       bool       = e.places.len == 1 && e.places.data[0].sized && plain(d, ?e);
+            if (one && d.opcode == table.STORE && d.operands.len == 2 && !body.unspecified(w.c.m, b, d.operands.data[1])) {
+                opt_held  = opt[Value].some{d.operands.data[1]};
+                did_write = true;
+            }
             or (one && d.opcode == table.LOAD && d.results.len == 1 && scalar(w.c, b.values.data[d.results.data[0]].type)) { opt_held = opt[Value].some{d.results.data[0]}; }
-            or (sel opt_whole.some)                                                                                        { opt_held = opt_whole; }
+            or (sel opt_whole.some) {
+                opt_held  = opt_whole;
+                did_write = true;
+            }
             if (sel opt_held.some) {
-                val res_pushed: res[u32, allocator.Error] = held.add[Kept](?w.held, e.places.data[0], Kept{value: opt_held.some, join: NO_JOIN, zero: false});
+                val res_pushed: res[u32, allocator.Error] = held.add[Kept](?w.held, e.places.data[0], Kept{value: opt_held.some, join: NO_JOIN, zero: false, written: did_write, inferred: false});
                 if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
             }
             if (one && d.opcode == table.MEM_FILL && memory.at_offset(e.places.data[0]) && zeroing(w, d)) {
@@ -896,7 +1019,8 @@ fun straight(b: *Body, from: Instruction) bool {
 # `edge`: a value the branch tests equal to a constant crosses the edge taken when it is equal as that constant, and
 # any other value crosses as itself, which a block entered from two or more takes only where every edge carries it
 # or each carries a constant (`joined`)
-fun arriving(w: *Walk, h: *Kept, from: Instruction, edge: usize) opt[Value] {
+fun arriving(w: *Walk, h: *Kept, from: Instruction, edge: usize, inferred: *bool) opt[Value] {
+    @inferred = h.inferred;
     val opt_in: opt[Value] = concrete(w, h);
     if (sel opt_in.none) { ret opt_in; }
     val v:   Value = opt_in.some;
@@ -904,7 +1028,10 @@ fun arriving(w: *Walk, h: *Kept, from: Instruction, edge: usize) opt[Value] {
     if (h.join == NO_JOIN && sel def.constant) { ret opt_in; }
     if (straight(w.b, from))                   { ret opt_in; }
     val opt_equal: opt[Value] = equal_on(w.b, from, edge, v);
-    if (sel opt_equal.some) { ret opt_equal; }
+    if (sel opt_equal.some) {
+        @inferred = true;
+        ret opt_equal;
+    }
     ret opt_in;
 }
 
@@ -934,9 +1061,10 @@ fun matching(w: *Walk, list: *held.Set[Kept], place: Place, ty: Type, secret: bo
     if (sel err_same.err) { ret res[opt[u32], allocator.Error].err{err_same.err}; }
     var k: usize = 0;
     for (k < w.ids.len) {
-        val own:     *held.Entry[Kept] = held.entry[Kept](list, w.ids.data[k]);
-        val al:      Alias             = memory.alias(own.place, place);
-        val opt_out: opt[Value]        = arriving(w, ?own.item, from, edge);
+        val own:        *held.Entry[Kept] = held.entry[Kept](list, w.ids.data[k]);
+        val al:         Alias             = memory.alias(own.place, place);
+        var unused_inf: bool              = false;
+        val opt_out:    opt[Value]        = arriving(w, ?own.item, from, edge, ?unused_inf);
         if (sel al.must && sel opt_out.some) {
             var t: Type = ty;
             var s: bool = false;
@@ -997,14 +1125,15 @@ fun start(w: *Walk, n: u32) err[refusal.Error] {
         var h: usize = 0;
         for (h < carried.len) {
             val own:     *held.Entry[Kept] = held.entry[Kept](first, carried.data[h]);
-            val opt_own: opt[Value]        = arriving(w, ?own.item, lead, out);
+            var own_inf: bool              = false;
+            val opt_own: opt[Value]        = arriving(w, ?own.item, lead, out, ?own_inf);
             if (sel opt_own.some) {
                 val res_tried: res[bool, allocator.Error] = among(w, ?tried, own.place);
                 if (sel res_tried.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_tried.err}}; }
                 if (!res_tried.ok) {
                     val res_noted: res[u32, allocator.Error] = held.add[u8](?tried, own.place, 0);
                     if (sel res_noted.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_noted.err}}; }
-                    val err_joined: err[refusal.Error] = joined(w, n, s, own.place, ?own.item, opt_own);
+                    val err_joined: err[refusal.Error] = joined(w, n, s, own.place, ?own.item, opt_own, own_inf);
                     if (sel err_joined.err) { ret err_joined; }
                 }
             }
@@ -1096,17 +1225,19 @@ fun shared_runs(w: *Walk, list: *held.Set[Kept], run: Place, into: *vector.Vecto
 
 # start block `n` with held access `h` of the list of the source of its entry `s`, which carries `opt_own` into it,
 # where the edges agree. no earlier entry carried its place
-fun joined(w: *Walk, n: u32, s: usize, place: Place, h: *Kept, opt_own: opt[Value]) err[refusal.Error] {
+fun joined(w: *Walk, n: u32, s: usize, place: Place, h: *Kept, opt_own: opt[Value], own_inf: bool) err[refusal.Error] {
     if (sel opt_own.none) { ret err[refusal.Error].ok{}; }
     val entries: *vector.Vector[Predecessor] = ?w.b.blocks.data[n].predecessors;
     var ty:      Type;
     var secret:  bool                        = false;
     typed(w, h, ?ty, ?secret);
-    val at:      usize     = w.incoming.len;
-    var missing: bool      = false;
-    var same:    bool      = true;
-    var starts:  opt[Span] = place.starts;
-    var e:       usize     = 0;
+    val at:           usize     = w.incoming.len;
+    var missing:      bool      = false;
+    var same:         bool      = true;
+    var written_all:  bool      = true;
+    var any_inferred: bool      = false;
+    var starts:       opt[Span] = place.starts;
+    var e:            usize     = 0;
     for (e < entries.len) {
         val from: Instruction      = entries.data[e].instruction;
         val spot: *InstructionData = ?w.b.instructions.data[from];
@@ -1120,17 +1251,25 @@ fun joined(w: *Walk, n: u32, s: usize, place: Place, h: *Kept, opt_own: opt[Valu
             opt_at = res_at.ok;
         }
         var value: Value = NO_VALUE;
-        if (e == s) { value = opt_own.some; }
+        if (e == s) {
+            value        = opt_own.some;
+            written_all  = written_all && h.written;
+            any_inferred = any_inferred || own_inf;
+        }
         or (sel opt_at.some) {
             val found:     *held.Entry[Kept] = held.entry[Kept](list, opt_at.some);
-            val opt_value: opt[Value]        = arriving(w, ?found.item, from, edge);
+            var pred_inf:  bool              = false;
+            val opt_value: opt[Value]        = arriving(w, ?found.item, from, edge, ?pred_inf);
             if (sel opt_value.none) { ret err[refusal.Error].err{refusal.Error.defect{"a held access that crosses an edge gave no value"}}; }
-            value  = opt_value.some;
-            starts = hull(starts, found.place.starts);
+            value        = opt_value.some;
+            written_all  = written_all && found.item.written;
+            any_inferred = any_inferred || pred_inf;
+            starts       = hull(starts, found.place.starts);
         }
         or (spot.opcode == table.BR && spot.edges.len == 1) {
-            missing = true;
-            starts  = opt[Span].none{};
+            missing     = true;
+            written_all = false;
+            starts      = opt[Span].none{};
         }
         or {
             vector.truncate[Value](?w.incoming, at);
@@ -1154,7 +1293,7 @@ fun joined(w: *Walk, n: u32, s: usize, place: Place, h: *Kept, opt_own: opt[Valu
     }
     var spot: Place = place;
     spot.starts = starts;
-    var kept: Kept = Kept{value: opt_own.some, join: NO_JOIN, zero: false};
+    var kept: Kept = Kept{value: opt_own.some, join: NO_JOIN, zero: false, written: written_all && !missing, inferred: any_inferred};
     if (same && !missing) { vector.truncate[Value](?w.incoming, at); }
     or {
         kept.join = w.joins.len::u32;
