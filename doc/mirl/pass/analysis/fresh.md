@@ -19,6 +19,7 @@ Uses types from [`mirl.ir.module`](../../ir/module.md).
 | [`copy_of`](#copy_of) | the fresh object a value is the pointer to exactly, none where it is no copy of one, a copy of a promise's root, which names no object, or unknown |
 | [`apart_of`](#apart_of) | the origins whose objects a value never points into, as a mask by bit, none for an unknown value |
 | [`held`](#held) | whether origin `k` is a held result, whose object only the values it is held apart from (`apart_of`) are apart from, another origin's pointer included: the callee it came from may have made the object by a call that is an origin itself |
+| [`uncaptured`](#uncaptured) | whether no use in the function lets origin `k`'s pointer out |
 | [`origin`](#origin) | the call result origin `k` is |
 | [`dnit`](#dnit) | give back what the facts hold |
 | [`compute`](#compute) | the fresh objects of function `f` and the values apart from them |
@@ -38,13 +39,14 @@ Uses types from [`mirl.ir.module`](../../ir/module.md).
 
 ```mach
 pub rec Fresh {
-    origins: std.collections.vector.Vector[Value];
-    proofs:  std.collections.vector.Vector[u32];
-    copies:  std.collections.vector.Vector[u32];
-    derived: std.collections.vector.Vector[u64];
-    apart:   std.collections.vector.Vector[u64];
-    scoped:  u64;
-    stamp:   Stamp;
+    origins:  std.collections.vector.Vector[Value];
+    proofs:   std.collections.vector.Vector[u32];
+    copies:   std.collections.vector.Vector[u32];
+    derived:  std.collections.vector.Vector[u64];
+    apart:    std.collections.vector.Vector[u64];
+    scoped:   u64;
+    captured: u64;
+    stamp:    Stamp;
 }
 ```
 
@@ -58,6 +60,7 @@ the fresh objects of one function
 | `derived` | `std.collections.vector.Vector[u64]` | for each value, the origins whose pointer it is or is formed from |
 | `apart` | `std.collections.vector.Vector[u64]` | for each value, the origins whose objects it never points into |
 | `scoped` | `u64` | the origins that are held results, whose objects the values a callee expanded in place made may address too |
+| `captured` | `u64` | the origins whose pointer some use lets out |
 | `stamp` | `Stamp` | the revision it answers for, where the cache checks its reads |
 
 ## Functions
@@ -103,6 +106,14 @@ pub fun held(fr: *Fresh, k: u32) bool
 
 whether origin `k` is a held result, whose object only the values it is held apart from (`apart_of`) are apart from,
 another origin's pointer included: the callee it came from may have made the object by a call that is an origin itself
+
+### uncaptured
+
+```mach
+pub fun uncaptured(fr: *Fresh, k: u32) bool
+```
+
+whether no use in the function lets origin `k`'s pointer out
 
 ### origin
 
