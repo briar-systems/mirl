@@ -141,17 +141,20 @@ accesses, is declared reading and writing, which holds every access in place.
 `mirl.pass.analysis.overwrite.producer` asks about one loop of the body,
 using its memory and induction analyses at the same revision. A result
 proves that from the end of `entry`, the unconditional preheader, to any
-normal exit, `store` writes each byte of `slot` once and nothing else in
+normal exit, `fields` writes each byte of `slot` once and nothing else in
 the loop accesses it. It does not say what may read the slot before that
 edge or whether the loop's other effects or traps can be reordered.
 
 The header tests `index` against a positive constant before each trip. The
 counter starts at zero and advances by one up to the bound, which fits in
 both signed and unsigned order. The continuing edge runs straight back to
-the test through a single plain scalar store. Its affine byte offset at the
-store must be `index * width`, where `width` is the full scalar size in
-bytes. The product of the trip count and width, computed wide, must equal
-the allocation size and fit a signed address displacement. A range of
+the test along single-predecessor unconditional jumps through one or more
+plain scalar stores, recorded in execution order. Each store's affine byte
+offset must be `index * stride + offset`, with a common positive `stride`,
+a nonnegative `offset`, and a full scalar size matching the stored type.
+Sorted by `offset`, the fields must partition `[0, stride)` with no overlap
+and no gap. The product of the trip count and `stride`, computed wide, must
+equal the allocation size and fit a signed address displacement. A range of
 possible addresses alone would not prove that every byte was written.
 
 The allocation is outside the loop, never escapes and has no kept,
