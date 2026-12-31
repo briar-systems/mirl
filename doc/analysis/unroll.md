@@ -21,7 +21,7 @@ The parts sit under `mirl.opt.unroll`, one module per form and one per kind of k
 | `mirl.opt.unroll.spread` | the plan of a loop run as copies at known trips (`Spread`), which the full and lane forms make, and its run (`run_spread`) |
 | `mirl.opt.lanes` | the lane pass, the lane form's plan (`lanes_of`) and the judging of a function's plans together |
 | `mirl.opt.unroll.counted` | what every form reads of a counted loop: the relation it stays under, whether its test leaves at a number and its bound as it stands |
-| `mirl.opt.unroll.bits` | what a copy knows of an integer's low bits |
+| `mirl.opt.unroll.bits` | what a copy knows of an integer's low bits, and of an integer it reads from a fixed table |
 | `mirl.opt.unroll.copies` | the edits every form makes on its copies |
 
 Each form is a plan read off the loop as it stands, `none` where the form does not take it, and a run that edits the
@@ -124,7 +124,11 @@ run after the pass over the functions it changed). what
 a copy knows of an integer is its low bits, read through sums, differences, products, left shifts by a constant,
 masks, unsigned remainders by a power of two and widenings from what it knows of the stepping parameter, so
 `h[i & 7]`, `h[i % 8]` of a parameter the ranges show is not negative, and `h[(i + 1) & 7]` are each a constant in a
-copy that knows the low three bits of `i`. the loop steps by one toward a bound it stays below, above or unequal to,
+copy that knows the low three bits of `i`. an integer loaded from a fixed global is known too where the copy knows
+every index of its address and `mirl.opt.fixed.probe` reads a number there, so `m[PERM[i]]`, as a permutation, a
+swizzle or a zigzag order is written, is at a constant offset in each copy that knows `i`. whether a table's element is known
+turns on the number the copy knows and not only on how many bits, since an index may lie outside the table, so an offset
+settles only where every copy that makes the access knows it. the loop steps by one toward a bound it stays below, above or unequal to,
 its header tests ahead of the trip and is not its one latch, and every edge into it passes a public start.
 
 where every start is one constant, the bound a constant and the trips at most MOST, the trips are copied as a chain
