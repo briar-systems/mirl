@@ -11,9 +11,11 @@ use std.collections.slice.Slice;
 
 use constants: mirl.ct.global;
 use mirl.fold.word;
+use mirl.ir.block.BlockData;
 use mirl.ir.body;
 use mirl.ir.cfg.graph;
 use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
 use mirl.ir.cfg.membership;
 use mirl.ir.function.Body;
 use mirl.ir.id.Block;
@@ -35,47 +37,75 @@ use mirl.pass.analysis.read;
 use mirl.pass.analysis.slots;
 use mirl.pass.refusal;
 
-# a loop that writes each byte of one private slot exactly once before leaving, without reading it
+# most scalar field stores tracked per trip of one private slot overwrite
+pub val MAX_FIELDS: usize = 8;
+
+# one scalar store within a trip, writing `size` bytes at byte offset `index * stride + offset`
 # ---
-# entry: the block outside the loop whose only edge enters its header
-# slot:  the alloca
-# store: the one store of each trip
-# index: the header parameter that counts the trips from zero by one
-# trips: the number of trips on the way to the exit
-# width: the bytes written on trip `index`, at byte offset `index * width`
-pub rec Producer {
-    entry: Block;
-    slot:  Instruction;
-    store: Instruction;
-    index: Value;
-    trips: u64;
-    width: u64;
+# store:  the plain store instruction
+# offset: byte offset within the trip's element
+# size:   bytes written by the store
+pub rec Field {
+    store:  Instruction;
+    offset: u64;
+    size:   u64;
 }
 
-# the only store on a straight path from the header's continuing edge back to the test. the header itself runs
-# once more than the trip, so no store there counts
+# a loop that writes each byte of one private slot exactly once before leaving, without reading it
+# ---
+# entry:  the block outside the loop whose only edge enters its header
+# slot:   the alloca
+# index:  the header parameter that counts the trips from zero by one
+# trips:  the number of trips on the way to the exit
+# stride: the bytes covered by each trip, equal to the slot size divided by `trips`
+# count:  number of disjoint scalar field stores in `fields`, in execution order
+# fields: the field stores of each trip, covering `[0, stride)` with no overlap or gap
+pub rec Producer {
+    entry:  Block;
+    slot:   Instruction;
+    index:  Value;
+    trips:  u64;
+    stride: u64;
+    count:  u32;
+    fields: [MAX_FIELDS]Field;
+}
+
+# every store on a straight path from the header's continuing edge back to the test, in execution order.
+# the header itself runs once more than the trip, so no store there counts
 # ---
 # b:      the body
+# l:      its loops
+# lp:     the loop id
 # blocks: the counted loop, header first
-# ret:    the store, NO_INSTRUCTION where there is no such path or store
-fun trip_store(b: *Body, blocks: Slice[Block]) Instruction {
-    var store: Instruction = NO_INSTRUCTION;
-    var k:     usize       = 1;
+# out:    receives the stores in execution order
+# ret:    the number of stores found, zero where there is no such path or too many stores
+fun trip_stores(b: *Body, l: *Loops, lp: u32, blocks: Slice[Block], out: *[MAX_FIELDS]Instruction) u32 {
+    if (blocks.size < 2) { ret 0; }
+    val head: Block            = blocks.data[0];
+    val test: *InstructionData = ?b.instructions.data[b.blocks.data[head].last];
+    if (test.opcode != table.CBR || test.edges.len != 2) { ret 0; }
+    var cur:   Block = test.edges.data[0].block;
+    var count: u32   = 0;
+    var k:     usize = 1;
     for (k < blocks.size) {
-        val block: Block = blocks.data[k];
-        if (b.instructions.data[b.blocks.data[block].last].opcode != table.BR) { ret NO_INSTRUCTION; }
-        var i: Instruction = b.blocks.data[block].first;
+        if (cur == head || !loops.contains(l, lp, cur)) { ret 0; }
+        val at: *BlockData = ?b.blocks.data[cur];
+        if (at.predecessors.len != 1 || b.instructions.data[at.last].opcode != table.BR) { ret 0; }
+        var i: Instruction = at.first;
         for (i != NO_INSTRUCTION) {
             val d: *InstructionData = ?b.instructions.data[i];
             if (d.opcode == table.STORE) {
-                if (store != NO_INSTRUCTION) { ret NO_INSTRUCTION; }
-                store = i;
+                if (count::usize == MAX_FIELDS) { ret 0; }
+                out[0][count] = i;
+                count         = count + 1;
             }
             i = d.next;
         }
-        k = k + 1;
+        cur = b.instructions.data[at.last].edges.data[0].block;
+        k   = k + 1;
     }
-    ret store;
+    if (cur != head) { ret 0; }
+    ret count;
 }
 
 # whether a scalar fills the store without padding and is not an unspecified constant
@@ -97,23 +127,68 @@ fun scalar(mem: *Memory, b: *Body, v: Value, size: u64) bool {
     ret false;
 }
 
+# whether `fields[0..count]` partition `[0, stride)` with no overlap and no gap
+# ---
+# fields: the field stores collected in execution order
+# count:  number of entries in `fields`
+# stride: the byte width of one trip
+# ret:    whether every byte in `[0, stride)` is written by exactly one field
+fun covered(fields: *[MAX_FIELDS]Field, count: u32, stride: u64) bool {
+    if (count == 0 || stride == 0) { ret false; }
+    var sorted: [MAX_FIELDS]Field;
+    var f:      u32 = 0;
+    for (f < count) {
+        val item: Field = fields[0][f];
+        var j:    u32   = f;
+        for (j > 0 && sorted[j - 1].offset > item.offset) {
+            sorted[j] = sorted[j - 1];
+            j         = j - 1;
+        }
+        sorted[j] = item;
+        f         = f + 1;
+    }
+    if (sorted[0].offset != 0) { ret false; }
+    f = 1;
+    for (f < count) {
+        if (sorted[f].offset != sorted[f - 1].offset + sorted[f - 1].size) { ret false; }
+        f = f + 1;
+    }
+    ret sorted[count - 1].offset + sorted[count - 1].size == stride;
+}
+
+# whether `i` is one of the matched field stores
+# ---
+# i:      the instruction to test
+# fields: the matched field stores
+# count:  number of entries in `fields`
+# ret:    whether `i` is among them
+fun is_field_store(i: Instruction, fields: *[MAX_FIELDS]Field, count: u32) bool {
+    var f: u32 = 0;
+    for (f < count) {
+        if (fields[0][f].store == i) { ret true; }
+        f = f + 1;
+    }
+    ret false;
+}
+
 # the header, including its last test, and the trip have no other way to reach the slot. a place with no known
 # base might still be formed from the slot. a root pointer cannot be, since the slot never escapes
 # ---
 # mem:    the function's memory analysis
 # b:      its body
 # blocks: the whole loop
-# store:  the one plain store
-# slot:   the alloca it writes
-# ret:    whether the store alone reaches the slot, or why a query was refused
-fun alone(mem: *Memory, b: *Body, blocks: Slice[Block], store: Instruction, slot: Instruction) res[bool, refusal.Error] {
+# fields: the matched plain stores
+# count:  number of entries in `fields`
+# slot:   the alloca they write
+# ret:    whether the stores alone reach the slot, or why a query was refused
+fun alone(mem: *Memory, b: *Body, blocks: Slice[Block], fields: *[MAX_FIELDS]Field, count: u32, slot: Instruction) res[bool, refusal.Error] {
     var k: usize = 0;
     for (k < blocks.size) {
         var i: Instruction = b.blocks.data[blocks.data[k]].first;
         for (i != NO_INSTRUCTION) {
             val d: *InstructionData = ?b.instructions.data[i];
             if (table.marks(d.opcode)) { ret res[bool, refusal.Error].ok{false}; }
-            if (i != store) {
+            if (!is_field_store(i, fields, count)) {
                 val res_effect: res[Effect, refusal.Error] = memory.effect_of(mem, i);
                 if (sel res_effect.err) { ret res[bool, refusal.Error].err{res_effect.err}; }
                 var e: Effect = res_effect.ok;
@@ -170,28 +245,50 @@ pub fun producer(mem: *Memory, b: *Body, ind: *Inductions, lp: u32) res[opt[Prod
     if (loops.contains(mem.r.l, lp, entry))                                { entry = preds.data[1]; }
     if (b.instructions.data[b.blocks.data[entry].last].opcode != table.BR) { ret none; }
 
-    val store: Instruction = trip_store(b, blocks);
-    if (store == NO_INSTRUCTION) { ret none; }
-    val res_effect: res[Effect, refusal.Error] = memory.effect_of(mem, store);
-    if (sel res_effect.err) { ret res[opt[Producer], refusal.Error].err{res_effect.err}; }
-    var e: Effect = res_effect.ok;
-    fin { memory.dnit(?e); }
-    if (!memory.plain_store(mem, store, e) || e.places.len != 1) { ret none; }
-    val p: Place = e.places.data[0];
-    if (!(sel p.base.slot))      { ret none; }
-    if (!p.sized || p.size == 0) { ret none; }
-    val slot: Instruction = p.base.slot;
-    if (slots.escaped(mem.addresses, slot) || slots.touched(mem.addresses, slot) || slots.moved(mem.addresses, slot))   { ret none; }
-    if (membership.holds(b, mem.r.l, lp, slot) || !scalar(mem, b, b.instructions.data[store].operands.data[1], p.size)) { ret none; }
+    var raw:   [MAX_FIELDS]Instruction;
+    val count: u32 = trip_stores(b, mem.r.l, lp, blocks, ?raw);
+    if (count == 0) { ret none; }
 
-    # use the affine offset at the store, not the envelope of the addresses it might reach
-    if (!p.offset.has || p.offset.value != step.value || p.offset.constant != 0 || p.offset.scale::i128 != p.size::i128) { ret none; }
-    val opt_size: opt[u64] = slots.slot_size(?mem.layout, b, slot);
-    if (sel opt_size.none)                                                                            { ret none; }
-    if (trips::u128 * p.size::u128 != opt_size.some)                                                  { ret none; }
-    if (p.offset.bits == 0 || p.offset.bits > 64 || opt_size.some >= (1::u64 << (p.offset.bits - 1))) { ret none; }
-    val res_alone: res[bool, refusal.Error] = alone(mem, b, blocks, store, slot);
+    var fields:    [MAX_FIELDS]Field;
+    var slot:      Instruction = NO_INSTRUCTION;
+    var slot_size: u64         = 0;
+    var stride:    u64         = 0;
+    var f:         u32         = 0;
+    for (f < count) {
+        val store:      Instruction                = raw[f];
+        val res_effect: res[Effect, refusal.Error] = memory.effect_of(mem, store);
+        if (sel res_effect.err) { ret res[opt[Producer], refusal.Error].err{res_effect.err}; }
+        var e: Effect = res_effect.ok;
+        fin { memory.dnit(?e); }
+        if (!memory.plain_store(mem, store, e) || e.places.len != 1) { ret none; }
+        val p: Place = e.places.data[0];
+        if (!(sel p.base.slot))      { ret none; }
+        if (!p.sized || p.size == 0) { ret none; }
+
+        # use the affine offset at each store, not the envelope of the addresses it might reach
+        if (!p.offset.has || p.offset.value != step.value || p.offset.scale <= 0 || p.offset.constant < 0) { ret none; }
+        if (p.offset.bits == 0 || p.offset.bits > 64)                                                      { ret none; }
+        if (!scalar(mem, b, b.instructions.data[store].operands.data[1], p.size))                          { ret none; }
+        if (f == 0) {
+            slot = p.base.slot;
+            if (slots.escaped(mem.addresses, slot) || slots.touched(mem.addresses, slot) || slots.moved(mem.addresses, slot)) { ret none; }
+            if (membership.holds(b, mem.r.l, lp, slot))                                                                       { ret none; }
+            val opt_size: opt[u64] = slots.slot_size(?mem.layout, b, slot);
+            if (sel opt_size.none) { ret none; }
+            slot_size = opt_size.some;
+            stride    = p.offset.scale::u64;
+            if (trips::u128 * stride::u128 != slot_size::u128) { ret none; }
+        }
+        or (p.base.slot != slot || p.offset.scale::i128 != stride::i128) { ret none; }
+        if (slot_size >= (1::u64 << (p.offset.bits - 1)))                { ret none; }
+        val off: u64 = p.offset.constant::u64;
+        if (off > stride || p.size > stride - off) { ret none; }
+        fields[f] = Field{store: store, offset: off, size: p.size};
+        f         = f + 1;
+    }
+    if (!covered(?fields, count, stride)) { ret none; }
+    val res_alone: res[bool, refusal.Error] = alone(mem, b, blocks, ?fields, count, slot);
     if (sel res_alone.err) { ret res[opt[Producer], refusal.Error].err{res_alone.err}; }
     if (!res_alone.ok)     { ret none; }
-    ret res[opt[Producer], refusal.Error].ok{opt[Producer].some{Producer{entry: entry, slot: slot, store: store, index: step.value, trips: trips, width: p.size}}};
+    ret res[opt[Producer], refusal.Error].ok{opt[Producer].some{Producer{entry: entry, slot: slot, index: step.value, trips: trips, stride: stride, count: count, fields: fields}}};
 }

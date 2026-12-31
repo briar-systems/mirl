@@ -10,6 +10,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 
 | Type | | |
 | :--- | :--- | :--- |
+| [`Field`](#field) | `rec` | one scalar store within a trip, writing `size` bytes at byte offset `index * stride + offset` |
 | [`Producer`](#producer) | `rec` | a loop that writes each byte of one private slot exactly once before leaving, without reading it |
 
 | Functions | |
@@ -18,18 +19,43 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 
 ---
 
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `MAX_FIELDS` | `usize` | `8` | most scalar field stores tracked per trip of one private slot overwrite |
+
 ## Types
+
+### Field
+
+```mach
+pub rec Field {
+    store:  Instruction;
+    offset: u64;
+    size:   u64;
+}
+```
+
+one scalar store within a trip, writing `size` bytes at byte offset `index * stride + offset`
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `store` | `Instruction` | the plain store instruction |
+| `offset` | `u64` | byte offset within the trip's element |
+| `size` | `u64` | bytes written by the store |
 
 ### Producer
 
 ```mach
 pub rec Producer {
-    entry: Block;
-    slot:  Instruction;
-    store: Instruction;
-    index: Value;
-    trips: u64;
-    width: u64;
+    entry:  Block;
+    slot:   Instruction;
+    index:  Value;
+    trips:  u64;
+    stride: u64;
+    count:  u32;
+    fields: [MAX_FIELDS]Field;
 }
 ```
 
@@ -39,10 +65,11 @@ a loop that writes each byte of one private slot exactly once before leaving, wi
 | :--- | :--- | :--- |
 | `entry` | `Block` | the block outside the loop whose only edge enters its header |
 | `slot` | `Instruction` | the alloca |
-| `store` | `Instruction` | the one store of each trip |
 | `index` | `Value` | the header parameter that counts the trips from zero by one |
 | `trips` | `u64` | the number of trips on the way to the exit |
-| `width` | `u64` | the bytes written on trip `index`, at byte offset `index * width` |
+| `stride` | `u64` | the bytes covered by each trip, equal to the slot size divided by `trips` |
+| `count` | `u32` | number of disjoint scalar field stores in `fields`, in execution order |
+| `fields` | `[MAX_FIELDS]Field` | the field stores of each trip, covering `[0, stride)` with no overlap or gap |
 
 ## Functions
 

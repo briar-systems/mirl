@@ -1,8 +1,8 @@
 # forward a private array between two consecutive counted loops (doc/analysis/fusion.md)
 #
-# the first writes each element once and the second folds those same elements in order. only the fold moves:
-# it has no observable effect, cannot trap and reads nothing else. the producer still runs in order, and the
-# accumulator still sees exactly the stored bits.
+# the first writes each element or record field once and the second folds those same values in order. only the
+# fold moves: it has no observable effect, cannot trap and reads nothing else. the producer still runs in order,
+# and the accumulator still sees exactly the stored bits.
 
 use std.collections.slice.Slice;
 use std.types.bool.bool;
@@ -20,6 +20,7 @@ use mirl.ir.cfg.loops;
 use mirl.ir.cfg.loops.Loops;
 use mirl.ir.cfg.membership;
 use mirl.ir.form;
+use mirl.ir.form.Form;
 use mirl.ir.function.Body;
 use mirl.ir.id.Block;
 use mirl.ir.id.Instruction;
@@ -43,9 +44,13 @@ use mirl.pass.analysis;
 use mirl.pass.analysis.induction;
 use mirl.pass.analysis.induction.Counted;
 use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Effect;
 use mirl.pass.analysis.memory.Memory;
+use mirl.pass.analysis.memory.Place;
 use mirl.pass.analysis.overwrite;
 use mirl.pass.analysis.overwrite.Producer;
+use mirl.pass.analysis.slots;
 use mirl.pass.record.Kind;
 use mirl.pass.record.Pass;
 use mirl.pass.record.Scope;
@@ -64,25 +69,54 @@ use mirl.transform.trip;
 # joining the loops removes a branch and memory traffic, so functions requiring constant time keep both loops
 pub val FUSION: Pass = Pass{name: "fusion", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_LOOPS | analysis.OF_INDUCTIONS | analysis.OF_MEMORY, time: Time.breaks{}, counts: "loops fused"};
 
-# the second loop and the chain to move, from just past the load through the update
+val MAX_FOLD_BLOCKS: usize = 16;
+val MAX_FOLD_LOADS:  usize = overwrite.MAX_FIELDS;
+val MAX_FOLD_OPS:    usize = 16;
+val MAX_ADDRS:       usize = 24;
+val MAX_LANE_VALS:   usize = 24;
+val MAX_DEPTH:       u32   = 8;
+
+# one consumer load paired with the exact producer field store whose bits it reads
 # ---
-# loop:  the loop to remove
-# entry: its one incoming edge from outside
-# exit:  where its test leaves, taking no argument
-# index: the address the load reads
-# load:  the read to forward
-# sum:   the parameter carrying the reduction
-# seed:  its constant initial value
-# next:  the value the latch passes it
+# inst:  the consumer load instruction
+# field: index into `Producer.fields`
+rec FieldLoad {
+    inst:  Instruction;
+    field: u32;
+}
+
+# the second loop and the operations to move, from the matched field loads through the reduction update
+# ---
+# loop:       the loop to remove
+# entry:      its one incoming edge from outside
+# exit:       where its test leaves, taking no argument
+# sum:        the parameter carrying the reduction
+# seed:       its constant initial value
+# next:       the value the latch passes it
+# load_count: number of matched field loads in `loads`
+# loads:      the reads to forward from producer field stores
+# op_count:   number of lane operations in `ops`, in execution order
+# ops:        the operations to move before the last producer store
 rec Fold {
-    loop:  u32;
-    entry: Source;
-    exit:  Block;
-    index: Instruction;
-    load:  Instruction;
-    sum:   Value;
-    seed:  Value;
-    next:  Value;
+    loop:       u32;
+    entry:      Source;
+    exit:       Block;
+    sum:        Value;
+    seed:       Value;
+    next:       Value;
+    load_count: u32;
+    loads:      [MAX_FOLD_LOADS]FieldLoad;
+    op_count:   u32;
+    ops:        [MAX_FOLD_OPS]Instruction;
+}
+
+# producer-side address instructions derived from the private slot, in post-order for erasure
+# ---
+# count: number of instructions recorded
+# insts: address instructions, children before parents
+rec Addrs {
+    count: u32;
+    insts: [MAX_ADDRS]Instruction;
 }
 
 # whether the instruction carries no obligation to keep it or what it describes in place
@@ -100,6 +134,119 @@ fun plain(d: *InstructionData) bool {
 # ret: whether the pass may replace it
 fun unbound(b: *Body, v: Value) bool {
     ret !b.values.data[v].secret && b.values.data[v].bound.len == 0;
+}
+
+# whether `code` is a total, non-trapping same-width integer operation
+# ---
+# code: the opcode
+# ret:  whether it is safe to stream and move across the fold
+fun lane_op(code: Opcode) bool {
+    val opt_op: opt[Opcode] = reduction.reduction_of(relaxation.EXACT, code);
+    if (sel opt_op.some) { ret true; }
+    ret code == table.SUB || code == table.SHL || code == table.SHR_U || code == table.SHR_S || code == table.NOT || code == table.NEG;
+}
+
+# whether `code` is an integer shift
+# ---
+# code: the opcode
+# ret:  whether it is a shift
+fun is_shift(code: Opcode) bool {
+    ret code == table.SHL || code == table.SHR_U || code == table.SHR_S;
+}
+
+# whether `code` derives an address from a base pointer at operand 0
+# ---
+# code: the opcode
+# ret:  whether it is an address derivation
+fun is_addr_op(code: Opcode) bool {
+    ret code == table.PTR_INDEX || code == table.PTR_MEMBER || code == table.PTR_ADD;
+}
+
+# whether `v` is an invariant public scalar outside loop `n` or a signed integer constant
+# ---
+# m:   the module
+# b:   the body
+# l:   its loops
+# n:   the loop
+# v:   the operand value
+# ret: whether it is safe as a broadcast or scalar shift count
+fun invariant_operand(m: *Module, b: *Body, l: *Loops, n: u32, v: Value) bool {
+    if (!(sel b.values.data[v].def.constant)) { ret unbound(b, v) && induction.outside(b, l, n, v); }
+    val opt_const: opt[i64] = emit.signed_in(m, b, v);
+    ret sel opt_const.some;
+}
+
+# whether `v` appears in `list[0..count]`
+# ---
+# v:     the value
+# list:  the array to scan
+# count: number of active entries
+# ret:   whether found
+fun in_values(v: Value, list: *[MAX_LANE_VALS]Value, count: u32) bool {
+    var k: u32 = 0;
+    for (k < count) {
+        if (list[0][k] == v) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# whether `i` appears in `list[0..count]`
+# ---
+# i:     the instruction
+# list:  pointer to the first entry
+# count: number of active entries
+# ret:   whether found
+fun in_insts(i: Instruction, list: *Instruction, count: u32) bool {
+    var k: u32 = 0;
+    for (k < count) {
+        if (list[k] == i) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# the index of `i` in `p.fields[0..p.count]`
+# ---
+# i:   the instruction
+# p:   the overwrite
+# ret: the matching field index, or none
+fun field_store_index(i: Instruction, p: *Producer) opt[u32] {
+    var f: u32 = 0;
+    for (f < p.count) {
+        if (p.fields[f].store == i) { ret opt[u32].some{f}; }
+        f = f + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# the index of `i` in `fold.loads[0..fold.load_count]`
+# ---
+# i:    the instruction
+# fold: the consumer
+# ret:  the matching load index, or none
+fun fold_load_index(i: Instruction, fold: *Fold) opt[u32] {
+    var k: u32 = 0;
+    for (k < fold.load_count) {
+        if (fold.loads[k].inst == i) { ret opt[u32].some{k}; }
+        k = k + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# the unique field in `p.fields[0..p.count]` covering `[offset, offset + size)` exactly
+# ---
+# p:      the overwrite
+# offset: byte offset within the trip's element
+# size:   byte width of the load
+# ret:    the matching field index, or none
+fun find_field(p: *Producer, offset: u64, size: u64) opt[u32] {
+    var f: u32 = 0;
+    for (f < p.count) {
+        if (p.fields[f].offset == offset && p.fields[f].size == size) { ret opt[u32].some{f}; }
+        f = f + 1;
+    }
+    ret opt[u32].none{};
 }
 
 # every intermediate dies in the loop. only its accumulator can be read beyond the exit
@@ -138,58 +285,6 @@ fun other(d: *InstructionData, v: Value) opt[Value] {
     ret opt[Value].none{};
 }
 
-# whether an integer operation maps a lane and an invariant operand without trapping
-# ---
-# m:   the module
-# b:   the body
-# l:   its loops
-# n:   the loop holding the operation
-# d:   the operation
-# v:   its input other than the lane
-# ret: whether it is safe to stream
-fun pointwise(m: *Module, b: *Body, l: *Loops, n: u32, d: *InstructionData, v: Value) bool {
-    val opt_op: opt[Opcode] = reduction.reduction_of(relaxation.EXACT, d.opcode);
-    if (sel opt_op.none && d.opcode != table.SUB) { ret false; }
-    if (!(sel b.values.data[v].def.constant))     { ret unbound(b, v) && induction.outside(b, l, n, v); }
-    val opt_const: opt[i64] = emit.signed_in(m, b, v);
-    ret sel opt_const.some;
-}
-
-# a short chain of total integer operations ending in a regroupable update. an operand from outside the fold
-# must precede the producer: no producer value can be used outside it and the intervening jump defines nothing
-# ---
-# m:    the module
-# b:    the body
-# l:    its loops
-# fold: the candidate reduction
-# step: the new index passed back to the header
-# ret:  whether the load through the back edge is precisely the fold and increment
-fun chain(m: *Module, b: *Body, l: *Loops, fold: *Fold, step: Value) bool {
-    val read: *InstructionData = ?b.instructions.data[fold.load];
-    if (read.opcode != table.LOAD || read.operands.data[0] != b.instructions.data[fold.index].results.data[0]) { ret false; }
-    var v: Value = read.results.data[0];
-    if (b.values.data[v].type != b.values.data[fold.sum].type) { ret false; }
-    var i:     Instruction = read.next;
-    var count: u32         = 0;
-    for (v != fold.next) {
-        if (i == NO_INSTRUCTION || count == 4) { ret false; }
-        val d:         *InstructionData = ?b.instructions.data[i];
-        val opt_input: opt[Value]       = other(d, v);
-        if (sel opt_input.none) { ret false; }
-        v = d.results.data[0];
-        if (v == fold.next) {
-            val opt_op: opt[Opcode] = reduction.reduction_of(relaxation.EXACT, d.opcode);
-            if (sel opt_op.none || opt_input.some != fold.sum) { ret false; }
-        }
-        or (!pointwise(m, b, l, fold.loop, d, opt_input.some)) { ret false; }
-        i     = d.next;
-        count = count + 1;
-    }
-    if (count == 0 || i == NO_INSTRUCTION) { ret false; }
-    val inc: *InstructionData = ?b.instructions.data[i];
-    ret inc.results.len == 1 && inc.results.data[0] == step && inc.next != NO_INSTRUCTION && b.instructions.data[inc.next].opcode == table.BR;
-}
-
 # follow the normal exit, directly or through an empty jump that no other path enters
 # ---
 # b:   the body
@@ -203,26 +298,27 @@ fun entering(b: *Body, way: Source) opt[Source] {
     ret opt[Source].some{Source{branch: k.last, edge: 0}};
 }
 
-# the loop entered after the producer, if it reads the same array once per trip from zero up to the same bound
+# the loop entered after the producer, if it reads matched fields of the same private slot from zero up to the
+# same bound and folds them through total integer operations into one regroupable reduction
 # ---
+# mem:   the function's memory analysis
 # m:     the module
 # b:     the body
 # l:     its loops
 # ind:   their inductions
 # entry: the edge into the candidate
-# root:  the private slot
-# array: the type the producer indexes
-# count: its number of trips
-# ret:   the fold, none where not proved
-fun consumer(m: *Module, b: *Body, l: *Loops, ind: *Inductions, entry: Source, root: Value, array: Type, count: u64) opt[Fold] {
-    val none: opt[Fold]  = opt[Fold].none{};
-    val into: *Edge      = ?b.instructions.data[entry.branch].edges.data[entry.edge];
-    val head: *BlockData = ?b.blocks.data[into.block];
+# p:     the producer overwrite
+# ret:   the fold, none where not proved, or why a query failed
+fun consumer(mem: *Memory, m: *Module, b: *Body, l: *Loops, ind: *Inductions, entry: Source, p: *Producer) res[opt[Fold], refusal.Error] {
+    val none: res[opt[Fold], refusal.Error] = res[opt[Fold], refusal.Error].ok{opt[Fold].none{}};
+    val into: *Edge                         = ?b.instructions.data[entry.branch].edges.data[entry.edge];
+    val head: *BlockData                    = ?b.blocks.data[into.block];
     if (head.parameters.len != 2 || head.predecessors.len != 2) { ret none; }
     val opt_loop: opt[u32] = loops.innermost(l, into.block);
     if (sel opt_loop.none) { ret none; }
-    val n: u32 = opt_loop.some;
-    if (loops.loop(l, n).header != into.block || loops.body(l, n).size != 2 || membership.holds(b, l, n, entry.branch)) { ret none; }
+    val n:           u32          = opt_loop.some;
+    val body_blocks: Slice[Block] = loops.body(l, n);
+    if (loops.loop(l, n).header != into.block || body_blocks.size < 2 || body_blocks.size > MAX_FOLD_BLOCKS || membership.holds(b, l, n, entry.branch)) { ret none; }
     val opt_count: opt[Counted] = induction.counted(ind, n);
     if (sel opt_count.none) { ret none; }
     val ct: Counted = opt_count.some;
@@ -231,54 +327,199 @@ fun consumer(m: *Module, b: *Body, l: *Loops, ind: *Inductions, entry: Source, r
     val opt_span: opt[trip.Span] = trip.fixed(m, b, ct.start.some, ct.bound);
     if (sel opt_span.none) { ret none; }
     val st: induction.Step = ind.steps.data[ct.step];
-    if (st.step != 1 || opt_span.some.low != 0 || opt_span.some.high != count) { ret none; }
-    if (!unbound(b, st.value) || !membership.used_inside(b, l, n, st.value))   { ret none; }
+    if (st.step != 1 || opt_span.some.low != 0 || opt_span.some.high != p.trips) { ret none; }
+    if (!unbound(b, st.value) || !membership.used_inside(b, l, n, st.value))     { ret none; }
 
     val test: *InstructionData = ?b.instructions.data[head.last];
     if (test.opcode != table.CBR || b.instructions.data[head.first].next != head.last || test.edges.data[1].arguments.len != 0) { ret none; }
-    val latch: Block      = test.edges.data[0].block;
-    val k:     *BlockData = ?b.blocks.data[latch];
-    if (!loops.contains(l, n, latch) || k.predecessors.len != 1 || k.parameters.len != 0) { ret none; }
-    val back: *InstructionData = ?b.instructions.data[k.last];
+    val latch: Block            = loops.latches(l, n).data[0];
+    val back:  *InstructionData = ?b.instructions.data[b.blocks.data[latch].last];
     if (back.opcode != table.BR || back.edges.data[0].block != into.block) { ret none; }
     val pos:      u32      = 1 - st.index;
     val sum:      Value    = head.parameters.data[pos];
     val seed:     Value    = into.arguments.data[pos];
     val opt_seed: opt[i64] = emit.signed_in(m, b, seed);
-    if (sel opt_seed.none || !unbound(b, sum) || integer_bits(?m.types, b.values.data[sum].type) == 0) { ret none; }
-    val index: *InstructionData = ?b.instructions.data[k.first];
-    if (index.opcode != table.PTR_INDEX || index.operands.data[0] != root || index.operands.data[1] != st.value) { ret none; }
-    if (!(sel index.immediates.data[0].ty && index.immediates.data[0].ty == array))                              { ret none; }
-    if (!local(b, l, n, into.block) || !local(b, l, n, latch))                                                   { ret none; }
-    var fold: Fold = Fold{loop: n, entry: entry, exit: test.edges.data[1].block, index: k.first, load: index.next, sum: sum, seed: seed, next: back.edges.data[0].arguments.data[pos]};
-    if (!chain(m, b, l, ?fold, st.next)) { ret none; }
-    ret opt[Fold].some{fold};
+    val ty:       Type     = b.values.data[sum].type;
+    if (sel opt_seed.none || !unbound(b, sum) || integer_bits(?m.types, ty) == 0) { ret none; }
+    if (!local(b, l, n, into.block))                                              { ret none; }
+    val opt_size: opt[u64] = slots.slot_size(?mem.layout, b, p.slot);
+    if (sel opt_size.none) { ret none; }
+    val slot_size: u64   = opt_size.some;
+    val root:      Value = b.instructions.data[p.slot].results.data[0];
+
+    var fold: Fold = Fold{loop: n, entry: entry, exit: test.edges.data[1].block, sum: sum, seed: seed, next: back.edges.data[0].arguments.data[pos]};
+
+    var cons_addrs:      [MAX_LANE_VALS]Value;
+    var cons_addr_count: u32  = 0;
+    var cons_vals:       [MAX_LANE_VALS]Value;
+    var cons_val_count:  u32  = 0;
+    var seen_next:       bool = false;
+    var seen_step:       bool = false;
+
+    var cur: Block = test.edges.data[0].block;
+    var blk: usize = 1;
+    for (blk < body_blocks.size) {
+        if (cur == into.block || !loops.contains(l, n, cur)) { ret none; }
+        val k: *BlockData = ?b.blocks.data[cur];
+        if (k.predecessors.len != 1 || k.parameters.len != 0 || !local(b, l, n, cur)) { ret none; }
+        val term: *InstructionData = ?b.instructions.data[k.last];
+        if (term.opcode != table.BR)                                             { ret none; }
+        if (blk + 1 < body_blocks.size && term.edges.data[0].arguments.len != 0) { ret none; }
+
+        var i: Instruction = k.first;
+        for (i != k.last) {
+            val d:    *InstructionData = ?b.instructions.data[i];
+            val here: Instruction      = i;
+            i = d.next;
+            if (!plain(d))                                            { ret none; }
+            if (d.results.len != 1 || !unbound(b, d.results.data[0])) { ret none; }
+            val r: Value = d.results.data[0];
+            if (r == st.next) {
+                if (seen_step) { ret none; }
+                seen_step = true;
+                cnt;
+            }
+            if (is_addr_op(d.opcode)) {
+                val base: Value = d.operands.data[0];
+                if (base != root && !in_values(base, ?cons_addrs, cons_addr_count)) { ret none; }
+                if (cons_addr_count::usize == MAX_LANE_VALS)                        { ret none; }
+                cons_addrs[cons_addr_count] = r;
+                cons_addr_count             = cons_addr_count + 1;
+                cnt;
+            }
+            if (d.opcode == table.LOAD) {
+                val res_effect: res[Effect, refusal.Error] = memory.effect_of(mem, here);
+                if (sel res_effect.err) { ret res[opt[Fold], refusal.Error].err{res_effect.err}; }
+                var e: Effect = res_effect.ok;
+                fin { memory.dnit(?e); }
+                if (e.ordered || e.writes || e.anywhere || e.places.len != 1) { ret none; }
+                val pl: Place = e.places.data[0];
+                if (!(sel pl.base.slot))                                                                      { ret none; }
+                if (pl.base.slot != p.slot || !pl.sized || pl.size == 0)                                      { ret none; }
+                if (!pl.offset.has || pl.offset.value != st.value || pl.offset.scale::i128 != p.stride::i128) { ret none; }
+                if (pl.offset.constant < 0 || pl.offset.bits == 0 || pl.offset.bits > 64)                     { ret none; }
+                if (slot_size >= (1::u64 << (pl.offset.bits - 1)))                                            { ret none; }
+                val opt_f: opt[u32] = find_field(p, pl.offset.constant::u64, pl.size);
+                if (sel opt_f.none) { ret none; }
+                val stored: Value = b.instructions.data[p.fields[opt_f.some].store].operands.data[1];
+                if (b.values.data[r].type != ty || b.values.data[stored].type != ty || b.values.data[stored].secret) { ret none; }
+                if (fold.load_count::usize == MAX_FOLD_LOADS || cons_val_count::usize == MAX_LANE_VALS)              { ret none; }
+                fold.loads[fold.load_count] = FieldLoad{inst: here, field: opt_f.some};
+                fold.load_count             = fold.load_count + 1;
+                cons_vals[cons_val_count]   = r;
+                cons_val_count              = cons_val_count + 1;
+                cnt;
+            }
+            if (lane_op(d.opcode)) {
+                if (b.values.data[r].type != ty)          { ret none; }
+                if (fold.op_count::usize == MAX_FOLD_OPS) { ret none; }
+                if (r == fold.next) {
+                    if (seen_next || d.operands.len != 2) { ret none; }
+                    val opt_red: opt[Opcode] = reduction.reduction_of(relaxation.EXACT, d.opcode);
+                    if (sel opt_red.none) { ret none; }
+                    val opt_input: opt[Value] = other(d, sum);
+                    if (sel opt_input.none)                                     { ret none; }
+                    if (!in_values(opt_input.some, ?cons_vals, cons_val_count)) { ret none; }
+                    seen_next = true;
+                }
+                or {
+                    if (d.operands.len != 1 && d.operands.len != 2) { ret none; }
+                    var uses_lane: bool  = false;
+                    var o:         usize = 0;
+                    for (o < d.operands.len) {
+                        val op: Value = d.operands.data[o];
+                        if (op == sum)                                 { ret none; }
+                        if (in_values(op, ?cons_vals, cons_val_count)) { uses_lane = true; }
+                        or (!invariant_operand(m, b, l, n, op))        { ret none; }
+                        o = o + 1;
+                    }
+                    if (!uses_lane || cons_val_count::usize == MAX_LANE_VALS) { ret none; }
+                    cons_vals[cons_val_count] = r;
+                    cons_val_count            = cons_val_count + 1;
+                }
+                fold.ops[fold.op_count] = here;
+                fold.op_count           = fold.op_count + 1;
+                cnt;
+            }
+            ret none;
+        }
+        cur = term.edges.data[0].block;
+        blk = blk + 1;
+    }
+    if (cur != into.block || fold.load_count == 0 || !seen_next || !seen_step) { ret none; }
+    ret res[opt[Fold], refusal.Error].ok{opt[Fold].some{fold}};
 }
 
-# the only addresses derived from the slot must be the two matching indices, each read by its one access.
-# this also excludes later reads, even reads of just one element, and a fill not eliminated by dead stores
+# walk every address derived from the private slot. every leaf must be a matched producer store, a matched
+# consumer load, or a direct lifetime marker on the slot. producer-side address instructions are recorded
+# in post-order so join can erase them cleanly once the stores are gone
 # ---
-# b:     the body
-# p:     the overwrite
-# index: the instruction forming the store address
-# fold:  the consumer
-# ret:   whether no other operation observes the array
-fun private(b: *Body, p: Producer, index: Instruction, fold: *Fold) bool {
+# b:          the body
+# l:          its loops
+# prod_loop:  the producer loop
+# p:          the overwrite
+# fold:       the consumer
+# v:          the slot or derived address value to inspect
+# depth:      nesting depth from the slot
+# side:       0 at root, 1 inside producer, 2 inside consumer
+# prod_addrs: receives producer-side address instructions in post-order
+# ret:        whether every use stays strictly within the matched accesses
+fun private_walk(b: *Body, l: *Loops, prod_loop: u32, p: *Producer, fold: *Fold, v: Value, depth: u32, side: u32, prod_addrs: *Addrs) bool {
+    if (depth > MAX_DEPTH) { ret false; }
+    var j: usize = 0;
+    for (j < b.values.data[v].uses.len) {
+        val at: Use = b.values.data[v].uses.data[j];
+        j = j + 1;
+        val d: *InstructionData = ?b.instructions.data[at.instruction];
+        if (at.edge != OPERAND || at.index != 0 || !plain(d)) { ret false; }
+        if (depth == 0 && table.marks(d.opcode))              { cnt; }
+        if (d.opcode == table.STORE) {
+            val opt_sf: opt[u32] = field_store_index(at.instruction, p);
+            if (side == 2 || sel opt_sf.none) { ret false; }
+            cnt;
+        }
+        if (d.opcode == table.LOAD) {
+            val opt_lf: opt[u32] = fold_load_index(at.instruction, fold);
+            if (side == 1 || sel opt_lf.none) { ret false; }
+            cnt;
+        }
+        if (is_addr_op(d.opcode)) {
+            if (d.results.len != 1 || !unbound(b, d.results.data[0])) { ret false; }
+            val in_prod: bool = membership.holds(b, l, prod_loop, at.instruction);
+            val in_cons: bool = membership.holds(b, l, fold.loop, at.instruction);
+            if (in_prod && !in_cons && side != 2) {
+                if (!private_walk(b, l, prod_loop, p, fold, d.results.data[0], depth + 1, 1, prod_addrs)) { ret false; }
+                if (prod_addrs.count::usize == MAX_ADDRS)                                                 { ret false; }
+                prod_addrs.insts[prod_addrs.count] = at.instruction;
+                prod_addrs.count                   = prod_addrs.count + 1;
+                cnt;
+            }
+            if (in_cons && !in_prod && side != 1) {
+                if (!private_walk(b, l, prod_loop, p, fold, d.results.data[0], depth + 1, 2, prod_addrs)) { ret false; }
+                cnt;
+            }
+            ret false;
+        }
+        ret false;
+    }
+    ret true;
+}
+
+# the only accesses derived from the slot must be the matched producer stores and consumer loads.
+# this excludes later reads, escaped addresses, and any fill not eliminated by dead stores
+# ---
+# b:          the body
+# l:          its loops
+# prod_loop:  the producer loop
+# p:          the overwrite
+# fold:       the consumer
+# prod_addrs: receives producer-side address instructions in post-order
+# ret:        whether no other operation observes the slot
+fun private(b: *Body, l: *Loops, prod_loop: u32, p: *Producer, fold: *Fold, prod_addrs: *Addrs) bool {
     val slot: *InstructionData = ?b.instructions.data[p.slot];
     val root: Value            = slot.results.data[0];
     if (!plain(slot) || !unbound(b, root)) { ret false; }
-    var j: usize = 0;
-    for (j < b.values.data[root].uses.len) {
-        val at: Use = b.values.data[root].uses.data[j];
-        j = j + 1;
-        val d: *InstructionData = ?b.instructions.data[at.instruction];
-        if (at.edge != OPERAND || at.index != 0 || !plain(d))        { ret false; }
-        if (table.marks(d.opcode))                                   { cnt; }
-        if (at.instruction != index && at.instruction != fold.index) { ret false; }
-        val v: Value = d.results.data[0];
-        if (!unbound(b, v) || b.values.data[v].uses.len != 1) { ret false; }
-    }
-    ret true;
+    ret private_walk(b, l, prod_loop, p, fold, root, 0, 0, prod_addrs);
 }
 
 # costs in instructions for one packed group and the same number of scalar trips
@@ -293,14 +534,22 @@ rec Cost {
 # charge a same-width integer operation as the vectoriser does. a missing packed operation declines the pair
 # ---
 # u:     the function being optimised
+# b:     its body
+# l:     its loops
+# n:     the loop holding the operation
 # ty:    the lane type
 # lanes: the width to price
-# op:    the operation
+# inst:  the operation
 # cost:  the running costs
 # ret:   whether a packed price was found, or why the query failed
-fun charge(u: *Unit, ty: Type, lanes: u32, op: Opcode, cost: *Cost) res[bool, refusal.Error] {
+fun charge(u: *Unit, b: *Body, l: *Loops, n: u32, ty: Type, lanes: u32, inst: Instruction, cost: *Cost) res[bool, refusal.Error] {
+    val d:     *InstructionData = ?b.instructions.data[inst];
+    var named: Form             = form.WHOLE;
+    if (is_shift(d.opcode) && d.operands.len == 2 && invariant_operand(u.context.m, b, l, n, d.operands.data[1])) {
+        named = packs.shift_form(u.context, b, d.opcode, ty, d.operands.data[1]);
+    }
     var args:      [2]Type                              = [2]Type{ty, ty};
-    val res_price: res[opt[units.Price], refusal.Error] = packs.price_formed(u.context, u.f, op, form.WHOLE, ty, ty, Slice[Type]{data: ?args[0], size: 2}, lanes);
+    val res_price: res[opt[units.Price], refusal.Error] = packs.price_formed(u.context, u.f, d.opcode, named, ty, ty, Slice[Type]{data: ?args[0], size: d.operands.len}, lanes);
     if (sel res_price.err)     { ret res[bool, refusal.Error].err{res_price.err}; }
     if (sel res_price.ok.none) { ret res[bool, refusal.Error].ok{false}; }
     cost.packed = cost.packed + res_price.ok.some.packed::u64;
@@ -308,28 +557,32 @@ fun charge(u: *Unit, ty: Type, lanes: u32, op: Opcode, cost: *Cost) res[bool, re
     ret res[bool, refusal.Error].ok{true};
 }
 
-# compare the two independent trips at a common native width. keep one input stream, one lane type, no other
-# carried state and a short arithmetic body. decline unless both trips still pay to pack without the store and
-# reload. the fused trip then saves two memory operations at that width, with the same reduction and no tail
+# price the joined computation at a common native lane width. require one lane type, no other carried state,
+# packed support for every producer and consumer operation, and a net win over scalar execution once the
+# private stores and reloads are gone
 # ---
-# u:    the function being optimised
-# l:    its loops
-# n:    the producer loop
-# p:    its overwrite
-# fold: the consumer
-# ret:  whether to fuse, or why a target query failed
-fun profitable(u: *Unit, l: *Loops, n: u32, p: Producer, fold: *Fold) res[bool, refusal.Error] {
-    val no:        res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
-    val b:         *Body                    = ?u.context.m.functions.data[u.f].body;
-    val ty:        Type                     = b.values.data[fold.sum].type;
-    val res_bytes: res[u64, units.Error]    = units.widest(basis.context_of(u.context.basis), ?u.context.t.caps);
+# u:          the function being optimised
+# l:          its loops
+# n:          the producer loop
+# p:          its overwrite
+# prod_addrs: private-slot address instructions inside the producer loop
+# fold:       the consumer
+# ret:        whether to fuse, or why a target query failed
+fun profitable(u: *Unit, l: *Loops, n: u32, p: *Producer, prod_addrs: *Addrs, fold: *Fold) res[bool, refusal.Error] {
+    val no:   res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    val b:    *Body                    = ?u.context.m.functions.data[u.f].body;
+    val ty:   Type                     = b.values.data[fold.sum].type;
+    val bits: u32                      = integer_bits(?u.context.m.types, ty);
+    if (bits == 0 || bits % 8 != 0) { ret no; }
+    val lane_bytes: u64                   = (bits / 8)::u64;
+    val res_bytes:  res[u64, units.Error] = units.widest(basis.context_of(u.context.basis), ?u.context.t.caps);
     if (sel res_bytes.err) { ret no; }
-    val width: u64 = res_bytes.ok / p.width;
+    val width: u64 = res_bytes.ok / lane_bytes;
     if (width < 2 || width > p.trips || width > 0xffffffff || p.trips % width != 0) { ret no; }
     val lanes:     u32                     = width::u32;
     val res_piece: res[u32, refusal.Error] = packs.piece_of(u.context, u.f, ty, lanes);
     if (sel res_piece.err)                                                              { ret res[bool, refusal.Error].err{res_piece.err}; }
-    if (res_piece.ok != lanes || !membership.kept_inside(b, l, n, opt[usize].some{16})) { ret no; }
+    if (res_piece.ok != lanes || !membership.kept_inside(b, l, n, opt[usize].some{24})) { ret no; }
     val res_splat: res[bool, refusal.Error] = packs.served_whole(u.context, u.f, table.VBUILD, form.SPLAT, ty, lanes);
     if (sel res_splat.err) { ret res_splat; }
     if (!res_splat.ok)     { ret res_splat; }
@@ -340,13 +593,17 @@ fun profitable(u: *Unit, l: *Loops, n: u32, p: Producer, fold: *Fold) res[bool, 
     if (head.parameters.len != 1 || b.instructions.data[head.first].next != head.last)                         { ret no; }
     if (!plain(?b.instructions.data[b.blocks.data[p.entry].last]) || !plain(?b.instructions.data[head.first])) { ret no; }
     if (!unbound(b, p.index) || head.ending.first != 0)                                                        { ret no; }
-    val latch:  Block = loops.latches(l, n).data[0];
-    val step:   Value = b.instructions.data[b.blocks.data[latch].last].edges.data[0].arguments.data[0];
-    var first:  Cost  = Cost{packed: 1, scalar: width};
-    var lane:   Value = 0;
-    var loaded: bool  = false;
-    var block:  Block = b.instructions.data[head.last].edges.data[0].block;
-    var k:      usize = 1;
+    val latch: Block = loops.latches(l, n).data[0];
+    val step:  Value = b.instructions.data[b.blocks.data[latch].last].edges.data[0].arguments.data[0];
+
+    var first:            Cost;
+    var prod_vals:        [MAX_LANE_VALS]Value;
+    var prod_val_count:   u32   = 0;
+    var input_addrs:      [MAX_ADDRS]Instruction;
+    var input_addr_count: u32   = 0;
+    var loads:            u32   = 0;
+    var block:            Block = b.instructions.data[head.last].edges.data[0].block;
+    var k:                usize = 1;
     for (k < blocks.size) {
         val at: *BlockData = ?b.blocks.data[block];
         if (at.ending.first != 0 || !plain(?b.instructions.data[at.last])) { ret no; }
@@ -357,12 +614,17 @@ fun profitable(u: *Unit, l: *Loops, n: u32, p: Producer, fold: *Fold) res[bool, 
             val here: Instruction      = i;
             i = d.next;
             if (!plain(d)) { ret no; }
-            if (here == p.store) {
-                if (!loaded || d.operands.data[1] != lane) { ret no; }
+            val opt_fs: opt[u32] = field_store_index(here, p);
+            if (sel opt_fs.some) {
+                val sv: Value = d.operands.data[1];
+                if (b.values.data[sv].type != ty || b.values.data[sv].secret)                                   { ret no; }
+                if (!in_values(sv, ?prod_vals, prod_val_count) && !invariant_operand(u.context.m, b, l, n, sv)) { ret no; }
                 cnt;
             }
             if (d.results.len != 1 || !unbound(b, d.results.data[0])) { ret no; }
-            if (d.results.data[0] == step)                            { cnt; }
+            val r: Value = d.results.data[0];
+            if (r == step)                                              { cnt; }
+            if (in_insts(here, ?prod_addrs.insts[0], prod_addrs.count)) { cnt; }
             if (d.opcode == table.PTR_INDEX) {
                 if (d.operands.data[1] != p.index || membership.defines(b, l, n, d.operands.data[0])) { ret no; }
                 if (!(sel d.immediates.data[0].ty))                                                   { ret no; }
@@ -370,59 +632,81 @@ fun profitable(u: *Unit, l: *Loops, n: u32, p: Producer, fold: *Fold) res[bool, 
                 if (sel res_shape.err)                                                      { ret no; }
                 if (!(sel res_shape.ok.array))                                              { ret no; }
                 if (res_shape.ok.array.element != ty || sel res_shape.ok.array.stride.some) { ret no; }
+                if (input_addr_count::usize == MAX_ADDRS)                                   { ret no; }
+                input_addrs[input_addr_count] = here;
+                input_addr_count              = input_addr_count + 1;
                 cnt;
             }
-            if (b.values.data[d.results.data[0]].type != ty) { ret no; }
+            if (b.values.data[r].type != ty) { ret no; }
             if (d.opcode == table.LOAD) {
                 val addr: Value = d.operands.data[0];
                 if (!(sel b.values.data[addr].def.result)) { ret no; }
                 val ix: Instruction = b.values.data[addr].def.result.instruction;
-                if (b.instructions.data[ix].opcode != table.PTR_INDEX || !membership.holds(b, l, n, ix)) { ret no; }
-                if (loaded)                                                                              { ret no; }
-                loaded = true;
-                lane   = d.results.data[0];
+                if (!in_insts(ix, ?input_addrs[0], input_addr_count))     { ret no; }
+                if (loads == 4 || prod_val_count::usize == MAX_LANE_VALS) { ret no; }
+                loads                     = loads + 1;
+                first.packed              = first.packed + 1;
+                first.scalar              = first.scalar + width;
+                prod_vals[prod_val_count] = r;
+                prod_val_count            = prod_val_count + 1;
                 cnt;
             }
-            if (!loaded) { ret no; }
-            val opt_input: opt[Value] = other(d, lane);
-            if (sel opt_input.none)                                  { ret no; }
-            if (!pointwise(u.context.m, b, l, n, d, opt_input.some)) { ret no; }
-            lane = d.results.data[0];
-            val res_charged: res[bool, refusal.Error] = charge(u, ty, lanes, d.opcode, ?first);
-            if (sel res_charged.err) { ret res_charged; }
-            if (!res_charged.ok)     { ret no; }
+            if (lane_op(d.opcode)) {
+                if (d.operands.len != 1 && d.operands.len != 2) { ret no; }
+                var uses_lane: bool  = false;
+                var o:         usize = 0;
+                for (o < d.operands.len) {
+                    val op: Value = d.operands.data[o];
+                    if (in_values(op, ?prod_vals, prod_val_count))    { uses_lane = true; }
+                    or (!invariant_operand(u.context.m, b, l, n, op)) { ret no; }
+                    o = o + 1;
+                }
+                if (!uses_lane || prod_val_count::usize == MAX_LANE_VALS) { ret no; }
+                prod_vals[prod_val_count] = r;
+                prod_val_count            = prod_val_count + 1;
+                val res_charged: res[bool, refusal.Error] = charge(u, b, l, n, ty, lanes, here, ?first);
+                if (sel res_charged.err) { ret res_charged; }
+                if (!res_charged.ok)     { ret no; }
+                cnt;
+            }
+            ret no;
         }
         block = b.instructions.data[at.last].edges.data[0].block;
         k     = k + 1;
     }
-    if (first.packed >= first.scalar) { ret no; }
+    if (loads == 0) { ret no; }
 
     # price the moved chain and require a packed horizontal reduction as well as the lane update
-    var second: Cost;
-    var i:      Instruction = fold.load;
-    for (b.instructions.data[i].results.data[0] != fold.next) {
-        i = b.instructions.data[i].next;
-        val res_charged: res[bool, refusal.Error] = charge(u, ty, lanes, b.instructions.data[i].opcode, ?second);
+    var second:    Cost;
+    var reduce_op: Opcode = 0;
+    var m:         u32    = 0;
+    for (m < fold.op_count) {
+        val op_inst:     Instruction              = fold.ops[m];
+        val res_charged: res[bool, refusal.Error] = charge(u, b, l, fold.loop, ty, lanes, op_inst, ?second);
         if (sel res_charged.err) { ret res_charged; }
         if (!res_charged.ok)     { ret no; }
+        if (b.instructions.data[op_inst].results.data[0] == fold.next) {
+            reduce_op = b.instructions.data[op_inst].opcode;
+        }
+        m = m + 1;
     }
-    if (second.packed >= second.scalar) { ret no; }
-    val opt_reduce: opt[Opcode] = reduction.reduction_of(relaxation.EXACT, b.instructions.data[i].opcode);
+    if (first.packed + second.packed >= first.scalar + second.scalar) { ret no; }
+    val opt_reduce: opt[Opcode] = reduction.reduction_of(relaxation.EXACT, reduce_op);
     if (sel opt_reduce.none) { ret no; }
     ret packs.served_whole(u.context, u.f, opt_reduce.some, form.WHOLE, ty, lanes);
 }
 
 # carry the fold on the producer's back edge. its new parameter dominates every old use of the accumulator,
-# and the stored value dominates the operations moved to the store's position
+# and every stored field value dominates the last producer store where the moved operations land
 # ---
-# u:     the function being optimised
-# head:  the producer header
-# p:     the overwrite
-# index: the instruction forming the store address
-# fold:  the consumer
-# dead:  its blocks
-# ret:   ok or the first failed edit
-fun join(u: *Unit, head: Block, p: Producer, index: Instruction, fold: *Fold, dead: Slice[Block]) err[refusal.Error] {
+# u:          the function being optimised
+# head:       the producer header
+# p:          the overwrite
+# prod_addrs: private-slot address instructions in post-order
+# fold:       the consumer
+# dead:       its blocks
+# ret:        ok or the first failed edit
+fun join(u: *Unit, head: Block, p: *Producer, prod_addrs: *Addrs, fold: *Fold, dead: Slice[Block]) err[refusal.Error] {
     val m:     *Module  = u.context.m;
     val b:     *Body    = ?m.functions.data[u.f].body;
     var args:  [2]Value = [2]Value{fold.next, fold.next};
@@ -434,24 +718,37 @@ fun join(u: *Unit, head: Block, p: Producer, index: Instruction, fold: *Fold, de
     if (sel res_sum.err) { ret err[refusal.Error].err{refusal.Error.ir{res_sum.err}}; }
     val err_sum: err[refusal.Error] = edit(body.replace(m, u.f, fold.sum, res_sum.ok, body.Records.follow{}));
     if (sel err_sum.err) { ret err_sum; }
-    val read:     Value              = b.instructions.data[fold.load].results.data[0];
-    val stored:   Value              = b.instructions.data[p.store].operands.data[1];
-    val err_read: err[refusal.Error] = edit(body.replace(m, u.f, read, stored, body.Records.follow{}));
-    if (sel err_read.err) { ret err_read; }
-    var i: Instruction = b.instructions.data[fold.load].next;
-    for {
-        val after:     Instruction        = b.instructions.data[i].next;
-        val err_moved: err[refusal.Error] = edit(body.relocate(m, u.f, i, p.store));
-        if (sel err_moved.err)                                   { ret err_moved; }
-        if (b.instructions.data[i].results.data[0] == fold.next) { brk; }
-        i = after;
+
+    var r: u32 = 0;
+    for (r < fold.load_count) {
+        val read:     Value              = b.instructions.data[fold.loads[r].inst].results.data[0];
+        val stored:   Value              = b.instructions.data[p.fields[fold.loads[r].field].store].operands.data[1];
+        val err_read: err[refusal.Error] = edit(body.replace(m, u.f, read, stored, body.Records.follow{}));
+        if (sel err_read.err) { ret err_read; }
+        r = r + 1;
     }
 
-    # private proved the plain, unbound index feeds only this store. leave no dead address in the next fold
-    val err_gone: err[refusal.Error] = edit(body.erase(m, u.f, p.store));
-    if (sel err_gone.err) { ret err_gone; }
-    val err_index: err[refusal.Error] = edit(body.erase(m, u.f, index));
-    if (sel err_index.err) { ret err_index; }
+    val anchor: Instruction = p.fields[p.count - 1].store;
+    var o:      u32         = 0;
+    for (o < fold.op_count) {
+        val err_moved: err[refusal.Error] = edit(body.relocate(m, u.f, fold.ops[o], anchor));
+        if (sel err_moved.err) { ret err_moved; }
+        o = o + 1;
+    }
+
+    # private proved the plain, unbound address tree feeds only these stores. leave no dead addresses in the next fold
+    var f: u32 = 0;
+    for (f < p.count) {
+        val err_gone: err[refusal.Error] = edit(body.erase(m, u.f, p.fields[f].store));
+        if (sel err_gone.err) { ret err_gone; }
+        f = f + 1;
+    }
+    var a: u32 = 0;
+    for (a < prod_addrs.count) {
+        val err_addr: err[refusal.Error] = edit(body.erase(m, u.f, prod_addrs.insts[a]));
+        if (sel err_addr.err) { ret err_addr; }
+        a = a + 1;
+    }
 
     val err_exit: err[refusal.Error] = edit(body.retarget(m, u.f, fold.entry.branch, fold.entry.edge, fold.exit, Slice[Value]{}));
     if (sel err_exit.err) { ret err_exit; }
@@ -498,27 +795,25 @@ fun round(u: *Unit) res[bool, refusal.Error] {
         val res_p: res[opt[Producer], refusal.Error] = overwrite.producer(res_mem.ok, b, res_ind.ok, n);
         if (sel res_p.err)     { ret res[bool, refusal.Error].err{res_p.err}; }
         if (sel res_p.ok.none) { cnt; }
-        val p:    Producer = res_p.ok.some;
-        val root: Value    = b.instructions.data[p.slot].results.data[0];
-        val dest: Value    = b.instructions.data[p.store].operands.data[0];
-        if (!(sel b.values.data[dest].def.result)) { cnt; }
-        val index: Instruction      = b.values.data[dest].def.result.instruction;
-        val ix:    *InstructionData = ?b.instructions.data[index];
-        if (ix.opcode != table.PTR_INDEX || ix.operands.data[0] != root || ix.operands.data[1] != p.index) { cnt; }
-        if (!(sel ix.immediates.data[0].ty))                                                               { cnt; }
-        val opt_fold: opt[Fold] = consumer(m, b, l, res_ind.ok, opt_entry.some, root, ix.immediates.data[0].ty, p.trips);
-        if (sel opt_fold.none) { cnt; }
-        var fold: Fold = opt_fold.some;
-        if (loops.loop(l, fold.loop).parent != loops.loop(l, n).parent || !private(b, p, index, ?fold)) { cnt; }
-        val stored: Value = b.instructions.data[p.store].operands.data[1];
-        if (b.values.data[stored].type != b.values.data[fold.sum].type || b.values.data[stored].secret) { cnt; }
-        val res_worth: res[bool, refusal.Error] = profitable(u, l, n, p, ?fold);
+        var p:        Producer                      = res_p.ok.some;
+        val res_fold: res[opt[Fold], refusal.Error] = consumer(res_mem.ok, m, b, l, res_ind.ok, opt_entry.some, ?p);
+        if (sel res_fold.err)     { ret res[bool, refusal.Error].err{res_fold.err}; }
+        if (sel res_fold.ok.none) { cnt; }
+        var fold:       Fold = res_fold.ok.some;
+        var prod_addrs: Addrs;
+        if (loops.loop(l, fold.loop).parent != loops.loop(l, n).parent || !private(b, l, n, ?p, ?fold, ?prod_addrs)) { cnt; }
+        val res_worth: res[bool, refusal.Error] = profitable(u, l, n, ?p, ?prod_addrs, ?fold);
         if (sel res_worth.err) { ret res_worth; }
         if (!res_worth.ok)     { cnt; }
-        # the two blocks outlive the loop analysis only as ids once the first edit changes the body
-        val blocks:     Slice[Block]       = loops.body(l, fold.loop);
-        var dead:       [2]Block           = [2]Block{blocks.data[0], blocks.data[1]};
-        val err_joined: err[refusal.Error] = join(u, head, p, index, ?fold, Slice[Block]{data: ?dead[0], size: $length_of(dead)});
+        # the consumer blocks outlive the loop analysis only as ids once the first edit changes the body
+        val blocks: Slice[Block] = loops.body(l, fold.loop);
+        var dead:   [MAX_FOLD_BLOCKS]Block;
+        var db:     usize        = 0;
+        for (db < blocks.size) {
+            dead[db] = blocks.data[db];
+            db       = db + 1;
+        }
+        val err_joined: err[refusal.Error] = join(u, head, ?p, ?prod_addrs, ?fold, Slice[Block]{data: ?dead[0], size: blocks.size});
         if (sel err_joined.err) { ret res[bool, refusal.Error].err{err_joined.err}; }
         ret res[bool, refusal.Error].ok{true};
     }
