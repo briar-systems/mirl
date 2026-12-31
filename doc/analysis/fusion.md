@@ -1,6 +1,6 @@
 # Forwarding a private array between loops
 
-`mirl.opt.fusion` runs after idle loop removal and before vectorisation. Where one loop fills a private array and the next reduces it, the reduction can take each value directly at the store. Dead code removal then takes the unused addresses, slot markers and allocation. The vectoriser sees a single loop and no dependence through the array.
+`mirl.opt.fusion` runs after idle loop removal and before vectorisation. Where one loop fills a private array and the next reduces it, the reduction can take each value directly at the store. Fusion removes the store and its single-use address together. It splices the plain jumps along the producer's straight path back to the test, including those left by discharged bounds checks. That leaves the joined loop ready to serve as the reduction for an earlier producer. Each pair must pass the same checks. Dead code removal then takes the unused slot markers and allocation. The vectoriser sees a single loop and no dependence through the array.
 
 ## Which values reach the fold
 
