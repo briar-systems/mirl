@@ -10,7 +10,9 @@ The producer exits directly into the consumer or through an empty jump. Both loo
 
 ## Which operations move
 
-The producer still reads its input in order. What moves ahead of later reads is a short chain of nontrapping integer operations with constants and a reduction update. These have no visible effect if a later producer read traps. The accumulator starts with the same constant and updates in the same order. The pass adds it to the producer header, moves the chain to the store, removes the store and bypasses the old consumer. It reads the loop analyses again before considering another pair.
+In either loop a lane can combine with an integer constant or a public scalar defined outside that loop. A scalar from outside the consumer is already available at the producer store. No value defined by the producer can be used outside it, and the optional jump between loops defines nothing. Only the use moves, not the instruction that computed the scalar.
+
+The producer still reads its input in order. What moves ahead of later reads is a short chain of nontrapping integer operations and a reduction update. These have no visible effect if a later producer read traps. The accumulator starts with the same constant and updates in the same order. The pass adds it to the producer header, moves the chain to the store, removes the store and bypasses the old consumer. It reads the loop analyses again before considering another pair.
 
 The pass declines kept or volatile accesses, secret values and debug bindings on the affected values. It skips functions requiring constant time.
 
