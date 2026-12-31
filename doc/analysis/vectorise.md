@@ -213,6 +213,10 @@ store of a trip it does not redo is one an earlier trip made, which the redone o
 destination at or below a source, a vector reads nothing an earlier element wrote that the loop would not have read, and
 with it a vector or more above, every element a vector reads was written, if at all, by an earlier vector.
 
+Only the edge that enters a level reaches its splats (`level`). the trips read the vectors made there at that
+level's count without passing them back on the loop's edge. the loads, the index ramps and the accumulator steps
+stay with the trip. the overlapping tail makes its own splats since it can run even where the narrowest level did not.
+
 What pays is the loop and never one operation of it. a unit's row states the instructions its operation takes packed and
 as a scalar (`mirl.target.capability.Operation`), measured as what a loop gains by it. the scalar trip is the sum of the
 scalar lengths of its loads, stores and operations (`scalar_trip`), an extension of a load nothing else reads costing

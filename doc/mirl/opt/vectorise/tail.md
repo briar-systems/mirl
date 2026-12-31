@@ -10,7 +10,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
-| [`level_body`](#level_body) | the vector form of the latch at the level's count for index `at`, each accumulator's parameter standing as `vectors`, made where the builder is: the splats it reads, then the body |
+| [`level_body`](#level_body) | emit a trip with the level's inputs already in `into` |
 | [`level`](#level) | run level `lv` from `from`, the index the levels before it reached, up to `end`, the start plus the trips its count rounds down to, which it answers, with no test where it is `sure` to run a vector |
 | [`in_loop`](#in_loop) | whether a block is the loop's: its header or a block of its trip |
 | [`leaving`](#leaving) | the edge of the header's branch that leaves the loop, none where no one edge does |
@@ -25,11 +25,25 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 ### level_body
 
 ```mach
-pub fun level_body(x: *Run, n: u32, st: *Site, s: *Shape, acc: *Accesses, lv: *Level, at: Value, phased: bool, vectors: *Value, into: *Made, hit: Hit, cr: *Carrying) err[mirl.pass.refusal.Error]
+pub fun level_body(x: *Run, st: *Site, s: *Shape, acc: *Accesses, lv: *Level, at: Value, phased: bool, vectors: *Value, into: *Made, hit: Hit, cr: *Carrying) err[mirl.pass.refusal.Error]
 ```
 
-the vector form of the latch at the level's count for index `at`, each accumulator's parameter standing as
-`vectors`, made where the builder is: the splats it reads, then the body. `phased` and `cr` as `lanes_body` reads them
+emit a trip with the level's inputs already in `into`
+
+| Parameter | |
+| :--- | :--- |
+| `x` | pass state |
+| `st` | site of the trip |
+| `s` | loop shape |
+| `acc` | accesses of a trip |
+| `lv` | level to emit |
+| `at` | index of the first lane |
+| `phased` | the index is a whole number of vectors from the start |
+| `vectors` | current vector of each accumulator |
+| `into` | the level's splats, extended with the vectors made on this trip |
+| `hit` | where to leave on an early exit |
+| `cr` | streams carried from the preceding trip |
+| **returns** | why a vector could not be made, if any |
 
 ### level
 
