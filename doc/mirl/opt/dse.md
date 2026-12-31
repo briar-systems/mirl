@@ -28,18 +28,20 @@ a plain store, fill or copy into a slot not live just after it goes. an ordinary
 it may leave some bytes untouched. an ordered access may read anything, so it reads every slot. a read through no
 address never reaches such a slot, and a call that is handed its address makes it escape, so neither keeps a write.
 
-a copy that goes reads its source no more, so it counts as a read of it only where the slot it writes is live after
-it. what is live is the least set those rules give: each act on a slot some removable write writes is noted in its
+a copy whose source may fault always reads it. where its destination is dead and wholly inside a private slot, the
+in-place plan of `mirl.legal.bulk` can leave just the reads at the copy, covering every source byte. a copy that
+needs a loop or call stays. where the whole source is proved safe, its read depends on the destination being live.
+what is live is the least set those rules give: each act on a slot some removable write writes is noted in its
 block, and from each read that is no such copy the slot is followed up its block and into the predecessors, to a
 marker, a proved overwrite or where it was found live already. a copy into it met on the way is a read of what it
 copies, which is followed up from there in turn. so a chain of copies nothing reads goes whole, across any blocks,
 and so do slots only copied into each other around a loop.
 
 the rule by which a write is left alone: it is volatile, ordered or kept (a kept write is a fixed fact no pass
-removes), it is a copy whose source may fault, it is overwritten only in part, past `TRACKED` bytes, or by a write
-whose place only may be its own, a read that may reach its bytes comes first, or its block ends in anything but a
-return while the store is listed, since a later block may read it. a write that is no plain store, fill or copy, as
-a call, ends nothing.
+removes), it is a copy whose required reads cannot be left in place, it is overwritten only in part, past `TRACKED`
+bytes, or by a write whose place only may be its own, a read that may reach its bytes comes first, or its block ends
+in anything but a return while the store is listed, since a later block may read it. a write that is no plain store,
+fill or copy, as a call, ends nothing.
 
 it costs, per block, its instructions times the listed stores each may alias (`mirl.opt.held`), and across blocks
 two walks of the body to number the slots and note what is done to them, a walk of the counted loops for overwrites,
