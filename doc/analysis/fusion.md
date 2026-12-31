@@ -14,7 +14,7 @@ In either loop a lane can combine with another lane value, an integer constant o
 
 The producer still reads its inputs in order. What moves ahead of later reads is a short chain of total, nontrapping same-width integer operations (`add`, `sub`, `mul`, `and`, `or`, `xor`, `min`, `max`, `shl`, `shr.u`, `shr.s`, `not`, `neg`) ending in a regroupable reduction update. These have no visible effect if a later producer read traps. The accumulator starts with the same constant and updates in the same order. The pass adds it to the producer header, forwards each consumer load to its matched producer field store, moves the consumer chain before the last producer store, removes the stores and their producer address tree and bypasses the old consumer. It reads the loop analyses again before considering another pair.
 
-The pass declines kept or volatile accesses, secret values and debug bindings on the affected values. It skips functions requiring constant time.
+The pass declines kept or volatile accesses and secret values. Debug records and bindings never decide: the edits move each record with its value, or leave its variable without a location. It skips functions requiring constant time.
 
 ## When to join
 
