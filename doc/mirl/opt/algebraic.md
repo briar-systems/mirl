@@ -87,6 +87,11 @@ any-lane operation each target's rules read as one (x86's `pmovmskb` or `ptest`,
 `vredor`), made where the function's vector units pack that reduction at the vector's lanes as it stands
 (`mirl.transform.packs.served_whole`), so the vector legalisation never splits it back into the lanes it read.
 
+a packed integer product by a splat of 2^k + 1 or 2^k - 1 on either side becomes `(x << k) + x` or `(x << k) - x`
+only where the target prices the two operations together below the product at those lanes. doubling may use `x + x`.
+both steps wrap at the original lane width, so even a shift into the sign bit gives the same low bits. the same rule
+runs on explicit vectors and on the pieces left by vector legalisation, including those of a vectorised loop.
+
 a build whose every lane is a `vextract` of one or two vectors of one type is their `vshuffle`, or the one vector
 where the lanes are its own in order, where the shuffle takes fewer shuffles, extracts and inserts than the build and
 the extracts nothing else reads, as the vector legalisation will take it (`mirl.target.shuffled.steps`). this runs
