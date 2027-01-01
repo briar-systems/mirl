@@ -758,9 +758,11 @@ on, where they may read the result.
 
 a record the instruction reached without passing the new place is read
 salvaged (`salvage`), since the result no longer stands there. every other
-record keeps reading the result. a salvaged record reads an operand of the
-instruction, which must stand above it still, so of several that go down and
-read each other the last goes first.
+record keeps reading the result, and where one way alone leads from the old
+place to the new one, a salvaged record that still gave its variable there is
+stated again behind the instruction, reading the result. a salvaged record
+reads an operand of the instruction, which must stand above it still, so of
+several that go down and read each other the last goes first.
 
 | Parameter | |
 | :--- | :--- |
