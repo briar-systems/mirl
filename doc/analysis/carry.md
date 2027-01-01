@@ -78,7 +78,8 @@ alone. no instruction of the loop but its own accesses may read or write a byte 
 access a proof does not hold apart all may, and every exit must have a value to store: a load reads the place on
 entry to the header, as above, or every exit is behind a store of its own trip. the place's value at the source of
 each exit edge is then what memory would hold there, and the edge enters a block of its own that stores it and goes
-on to the edge's target. each call the place is lent to is preceded by a store of what the place holds there, so the
+on to the edge's target. it is stored by the name it goes by at that source, which is the parameter of a block one edge
+enters where such a block passes it on, as the one that tests a rotated loop does. each call the place is lent to is preceded by a store of what the place holds there, so the
 callee reads what the program stored.
 
 a place only stores reach is carried for this alone. there is no load to take the address of, so the stores must all

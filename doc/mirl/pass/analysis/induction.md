@@ -34,6 +34,7 @@ Source: [`src/pass/analysis/induction.mach`](../../../../src/pass/analysis/induc
 | [`dnit`](#dnit) | give back the storage of a function's inductions |
 | [`stepped`](#stepped) | the constant a value adds to a parameter |
 | [`outside`](#outside) | whether a value stands outside a loop: a constant, or a parameter or result of a block the loop does not hold |
+| [`passed_to`](#passed_to) | the value `v` holds where it is a parameter of a block one edge enters, what that edge passes it, followed through every such block, as rotation leaves the block that tests a loop at its bottom |
 | [`step_through`](#step_through) | a parameter of a loop's header as a stepping one of the body as it stands, read past the blocks of one edge its next value came by, which the analysis leaves to the passes that read a loop tested at its bottom |
 | [`comparing`](#comparing) | whether an opcode is an integer compare a counted loop may end on |
 | [`tested`](#tested-1) | the test block `at` of a loop leaves it by, of the body as it stands, each value read past the blocks of one edge it came by (`step_through`), so the test rotation leaves at the bottom of a loop is found as one in its header is |
@@ -197,6 +198,21 @@ whether a value stands outside a loop: a constant, or a parameter or result of a
 | `lp` | the loop |
 | `v` | the value |
 | **returns** | whether it does |
+
+### passed_to
+
+```mach
+pub fun passed_to(b: *Body, v: Value) Value
+```
+
+the value `v` holds where it is a parameter of a block one edge enters, what that edge passes it, followed through
+every such block, as rotation leaves the block that tests a loop at its bottom. any other value is itself
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the function's body |
+| `v` | the value, of a block the entry reaches |
+| **returns** | what it holds |
 
 ### step_through
 
