@@ -20,7 +20,7 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 ### worth
 
 ```mach
-pub fun worth(x: *mirl.transform.region.Run, ind: *mirl.pass.analysis.induction.Inductions, head: Block, p: *Spread) res[bool, mirl.pass.refusal.Error]
+pub fun worth(x: *mirl.transform.region.Run, l: *Loops, ind: *mirl.pass.analysis.induction.Inductions, head: Block, p: *Spread) res[bool, mirl.pass.refusal.Error]
 ```
 
 whether one direct operation on fixed fields folds on every trip, at the target's precision and nan rule
@@ -28,8 +28,9 @@ whether one direct operation on fixed fields folds on every trip, at the target'
 | Parameter | |
 | :--- | :--- |
 | `x` | the run over the function, the loop marked |
-| `ind` | its inductions |
+| `l` | the function's loops |
+| `ind` | their inductions |
 | `head` | the loop's header |
-| `p` | the full plan without early exits |
+| `p` | the full plan |
 | **returns** | whether to spread it, or why the query failed |
 

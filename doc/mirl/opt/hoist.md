@@ -63,6 +63,7 @@ Uses types from [`mirl.ir.module`](../ir/module.md), [`mirl.pass.refusal`](../pa
 | :--- | :--- |
 | [`bank_of`](#bank_of) | the bank a value of a type is held in |
 | [`registers`](#registers) | the registers of each bank a value may take: of the class of single registers of the bank with the most, those the build's selection admits that hold no fixed role and the convention does not reserve |
+| [`peak`](#peak) | the most values of each bank live at once at any point of a loop's blocks, by a walk back through each block from the values live out of it |
 
 ---
 
@@ -105,4 +106,23 @@ build's selection admits that hold no fixed role and the convention does not res
 | `scratch` | where the count of each class goes |
 | `out` | a count for each bank, `GENERAL` and `OTHER` |
 | **returns** | ok, or the allocator's refusal |
+
+### peak
+
+```mach
+pub fun peak(m: *mirl.ir.module.Module, b: *Body, live: *Liveness, blocks: Slice[u32], scratch: *std.allocator.Allocator, out: *u32) err[mirl.pass.refusal.Error]
+```
+
+the most values of each bank live at once at any point of a loop's blocks, by a walk back through each block from
+the values live out of it
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `b` | the body |
+| `live` | its liveness |
+| `blocks` | the loop's blocks |
+| `scratch` | where the walk's set goes |
+| `out` | a count for each bank, `GENERAL` and `OTHER` |
+| **returns** | ok, or why it could not be walked |
 

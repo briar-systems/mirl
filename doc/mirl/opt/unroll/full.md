@@ -26,8 +26,7 @@ pub fun full_of(x: *mirl.transform.region.Run, l: *Loops, ind: *Inductions, n: u
 a candidate for the full form. every edge into it passes one constant start and its
 bound is a constant, so each trip's value of the stepping parameter and the outcome of each trip's test are known,
 and the trips are at most TRIPS. each block its exits leave to is entered from the loop alone, and its copies, one per
-trip and one more whose test leaves, hold at most BUDGET instructions together. without early exits the loop must also
-pay for its copies in folds (`mirl.opt.unroll.fields`)
+trip and one more whose test leaves, hold at most BUDGET instructions together
 
 | Parameter | |
 | :--- | :--- |
