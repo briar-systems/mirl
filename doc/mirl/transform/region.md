@@ -244,10 +244,13 @@ make the records of a run outside the loop that read an escaping value read its 
 ### mark_copies
 
 ```mach
-pub fun mark_copies(x: *Run, blocks: Slice[u32], r: *Remap) err[std.allocator.Error]
+pub fun mark_copies(x: *Run, blocks: Slice[u32], r: *Remap) err[mirl.pass.refusal.Error]
 ```
 
-mark the copy of each of the loop's blocks inside as well
+mark the copy of each of the loop's blocks inside as well. a path that leaves the loop may then leave a copy of it in
+its place, so a record outside that reads a value of the loop no instruction outside reads is unavailable from then
+on: a value one does read is routed through a parameter (`route`, `close`), and one made for a record alone would be
+code the variable makes
 
 ### copy_of
 
