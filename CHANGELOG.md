@@ -9,6 +9,26 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.18] - 2026-12-31
+
+### Added
+
+- `Linkage.shared`, `#[shared]` in the text form, marks a merged definition the objects built with its own refer to and hold no copy of. Its object keeps it, and it is offered to their inliners (#1674).
+- `Arithmetic.and_not` states where a target has a scalar and-not (#1668).
+
+### Changed
+
+- A plain load whose value nothing reads is dropped, and a load only one way out of a branch reads moves into that way. An optimised program may no longer fault on a load whose value it never uses. Volatile and atomic loads are unchanged (#1671).
+- A loop that indexes a local array through a table of constants can take the array out of memory (#1672).
+- Jump threading moves an edge past a branch on a truth an earlier branch tested (#1670).
+- A bit select takes three operations where the target has no and-not, and a majority takes four (#1668).
+- An exit test of several lane masks reduces them once, and x86 negates a packed float comparison in the comparison itself. Under `float-reassoc`, a float sum may round differently than before (#1673).
+- Value ranges are kept across queries and edits (#1666), and the footprint of a placed instruction is kept by its function (#1667), so optimised builds take less work.
+
+### Fixed
+
+- A debug record of a value whose instruction moves down no longer reads it where it does not stand (#1680).
+
 ## [0.35.17] - 2026-12-31
 
 ### Changed
