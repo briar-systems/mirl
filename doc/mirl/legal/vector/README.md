@@ -41,13 +41,16 @@ and goes lane by lane where none does.
   lane otherwise. a run of lanes compared in a wider format extends its mask
   to integer lanes as wide as that format and truncates them. where both are
   held whole and packed at one width they stay as they are.
-- a reduction combines the reductions of its packed runs, and the lanes of
-  any other, by its scalar operation, a minimum or maximum of integers by a
-  comparison and a select. a sequential one combines lane after lane from the
-  first, its first run reduced packed where it starts the vector, so its
-  order is kept. a sequential float sum or product is its reassociable
-  counterpart where the function permits float reassociation, read off its
-  relaxations (`mirl.ir.function.relaxations`) and not off whether a pass rewrote it.
+- a reduction joins its packed runs of as many lanes by the operation it
+  combines lanes by, where a unit packs that, so their lanes are reduced
+  once. it combines the reductions of what stays apart, and the lanes of a
+  run no unit reduces, by its scalar operation, a minimum or maximum of
+  integers by a comparison and a select. a sequential one combines lane after
+  lane from the first, its first run reduced packed where it starts the
+  vector, so its order is kept. a sequential float sum or product is its
+  reassociable counterpart where the function permits float reassociation,
+  read off its relaxations (`mirl.ir.function.relaxations`) and not off
+  whether a pass rewrote it.
 - a splat, a build, an extract, an insert and a shuffle read and make runs,
   each packed where one unit computes it and holds each vector it reads and
   gives at its own count, and otherwise taken lane by lane, a held vector
