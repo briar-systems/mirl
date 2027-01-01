@@ -23,7 +23,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md), [`mirl.transform.over
 | :--- | :--- |
 | [`reach_of`](#reach_of) | the run an access landing at `p` may touch over every trip of the outer loop, none where nothing known bounds it or the run is not counted in numbers as wide as its address |
 | [`inseparable`](#inseparable) | whether two runs are of one object and one of them is the whole of it, so no test holds them apart |
-| [`past`](#past) | how many bytes past the first byte of `a` the first byte of `b` lies on any one trip of the outer loop, where both step over the same parts of one object alike and neither moves with the inner parameter, none where that is not so |
+| [`past`](#past) | how many bytes past the first byte of `a` the first byte of `b` lies on any one trip of the outer loop, a signed number of the addresses' width, where both step over the same parts of one object alike and neither moves with the inner parameter, none where that is not so |
 | [`run_of`](#run_of) | the run of an access, the parameters running over the box: from the address at the least sum of the offset's parts, or at the greatest where the scale is negative, spanning the strides of the scale between the two sums |
 | [`length`](#length) | the instructions a guard takes to form a run (`run_of`), the byte past its last and the test that it is no longer than a guard may hold (`mirl.transform.overlap`) |
 
@@ -162,11 +162,12 @@ whether two runs are of one object and one of them is the whole of it, so no tes
 ### past
 
 ```mach
-pub fun past(a: *Reach, b: *Reach) opt[i64]
+pub fun past(n: *Nest, a: *Reach, b: *Reach) opt[i64]
 ```
 
-how many bytes past the first byte of `a` the first byte of `b` lies on any one trip of the outer loop, where both
-step over the same parts of one object alike and neither moves with the inner parameter, none where that is not so
+how many bytes past the first byte of `a` the first byte of `b` lies on any one trip of the outer loop, a signed number
+of the addresses' width, where both step over the same parts of one object alike and neither moves with the inner
+parameter, none where that is not so
 
 ### run_of
 
