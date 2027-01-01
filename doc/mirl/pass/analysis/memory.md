@@ -10,7 +10,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Base`](#base) | `tag` | the allocation an address is built from |
+| [`Base`](#base) | `tag` | what an address is built from, which its offset is counted from |
 | [`Origin`](#origin) | `rec` | a fresh object an address is built from |
 | [`Offset`](#offset) | `rec` | an offset in bytes: scale times a value, plus a constant |
 | [`Place`](#place) | `rec` | where an access lands at the block of the query |
@@ -28,7 +28,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | Functions | |
 | :--- | :--- |
 | [`make`](#make) | the memory analysis of a function |
-| [`same_base`](#same_base) | whether two bases are the one allocation |
+| [`same_base`](#same_base) | whether two bases are the one allocation, or the one pointer where no allocation is known |
 | [`group`](#group) | the group a place belongs to, for indexing accesses |
 | [`class_of`](#class_of) | the class of a place's base |
 | [`classes_alias`](#classes_alias) | whether `alias` may answer other than no for places of two different bases of these kinds |
@@ -91,19 +91,19 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 
 ```mach
 pub tag Base: u8 {
-    unknown;
-    slot:   Instruction;
-    symbol: Symbol;
-    value:  Value;
-    fresh:  Origin;
+    unknown: Value;
+    slot:    Instruction;
+    symbol:  Symbol;
+    value:   Value;
+    fresh:   Origin;
 }
 ```
 
-the allocation an address is built from
+what an address is built from, which its offset is counted from
 
 | Case | Payload | |
 | :--- | :--- | :--- |
-| `unknown` |  | no allocation is known |
+| `unknown` | `Value` | no allocation is known, only the pointer the walk back stopped at, whose own step no offset holds beside those past it. that pointer may be formed from any allocation, a private slot among them |
 | `slot` | `Instruction` | the stack slot an `alloca` made |
 | `symbol` | `Symbol` | a function or global |
 | `value` | `Value` | the root value the address is built from, of no allocation known |
@@ -292,7 +292,7 @@ the base of a place, for a table that keeps the accesses of each base together
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `key` | `u64` | tells the base from every other one (`same_base`), one key for every unknown base |
+| `key` | `u64` | tells the base from every other one (`same_base`) |
 | `kind` | `u32` | what the base is |
 
 ### Owned
@@ -421,7 +421,7 @@ the memory analysis of a function
 pub fun same_base(a: Base, b: Base) bool
 ```
 
-whether two bases are the one allocation
+whether two bases are the one allocation, or the one pointer where no allocation is known
 
 ### group
 
