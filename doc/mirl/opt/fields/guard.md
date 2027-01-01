@@ -18,7 +18,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.transform.o
 | [`entering`](#entering) | what a value holds where the guard stands: itself where the loop does not define it, else a copy of the loads and operations that form it (`formable`), each made once |
 | [`run_of`](#run_of) | the run of a moving access over every trip the guard enters the loop for, from the start up to the bound less one |
 | [`guarded`](#guarded) | the run of each record, which the loop does not define |
-| [`plan`](#plan-1) | group the shape's accesses by root into the records the guard tests, and judge the test worth it: two comparisons per pair and one setup per run are charged against the accesses taken out of each trip, and a loop of known trips must run at least the fewest worth that |
+| [`plan`](#plan-1) | judge the test worth it, and group the shape's accesses by root into the records the guard tests: it frees an access of each trip (`gain.freed`), two comparisons per pair and one setup per run are charged against those it frees, and a loop of known trips must run at least the fewest worth that |
 | [`runs_of`](#runs_of) | the runs of a vector as a slice |
 
 ---
@@ -106,9 +106,9 @@ the run of each record, which the loop does not define
 pub fun plan(x: *Run, s: *Shape, p: *Plan) res[bool, mirl.pass.refusal.Error]
 ```
 
-group the shape's accesses by root into the records the guard tests, and judge the test worth it: two comparisons
-per pair and one setup per run are charged against the accesses taken out of each trip, and a loop of known trips
-must run at least the fewest worth that
+judge the test worth it, and group the shape's accesses by root into the records the guard tests: it frees an access
+of each trip (`gain.freed`), two comparisons per pair and one setup per run are charged against those it frees, and a
+loop of known trips must run at least the fewest worth that
 
 | Parameter | |
 | :--- | :--- |
