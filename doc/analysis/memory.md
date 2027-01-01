@@ -61,6 +61,10 @@ or in a live private slot (doc/analysis/carry.md). a place at a constant offset 
 parameter's promise lets the whole call reach is held apart, as both promise `apart` of the parameter, and inside a
 `mut`'s it is held writable too. nothing else is held.
 
+An access all of whose bytes lie within a `ref` parameter's promised count is fixed (`Place.fixed`): nothing writes them
+during the call, so a read of them alone conflicts with no write, through whatever it goes. the offset must be bounded
+inside the count. past it the promise says `apart` and no more, as the parameter itself may write there.
+
 A slot is private (`Place.private`) where its address never escapes (`mirl.pass.analysis.slots`), or escapes only as
 an argument of calls that each keep it within the call (`kept_by_calls`): a call of a function the unit follows whose
 argument summary (`arguments.Footprint`, found by `mirl.opt.effects` for the body as it stands) lets that parameter

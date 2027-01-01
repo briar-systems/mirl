@@ -192,7 +192,7 @@ can cancel only after proving a narrow operation does not wrap. ask again at the
 | `memory` | `opt[u32]` | the memory the address's space reaches, as the target states it, none where the address is no pointer the target holds a space of |
 | `apart` | `u64` | for an allocation of a root value or a fresh object, the fresh objects the pointer it is never points into, by their bits |
 | `proved` | `u64` | the sides of the body's proofs the access stands on whose entry dominates its block, the bits of `Metadata.proved` |
-| `fixed` | `bool` | it stands on the first side of the proof of a parameter the declaration promises ref, at a known offset from it, so no byte of it is written during the call by anyone (`mirl.ir.function.Fact.ref`) |
+| `fixed` | `bool` | it lies within the bytes the declaration promises ref of a parameter, so no byte of it is written during the call by anyone (`mirl.ir.function.Fact.ref`) |
 
 ### Alias
 
