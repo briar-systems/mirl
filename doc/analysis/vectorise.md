@@ -347,10 +347,19 @@ relaxation is needed.
 - Each value differs by outer trip in one of four ways (`nest.way`): the same on every trip, a constant step further on
   each, a value for each lane, or carried from the trip before. a nest that reads a carried one is refused, so a total over
   the outer loop stays scalar. one that is the same or steps stays a scalar, the first lane's. one that is the same
-  becomes a vector where a step reads it as one, and a nest where a step reads a value that steps so is refused.
+  becomes a vector where a step reads it as one, and a nest where a step reads a value that steps so is refused. a level
+  moves one that steps by the step times its lanes: an integer wraps in its own type, and an address moves by a number of
+  its own width, as the outer counter may be too narrow to hold that many.
 - Each part runs as vectors: it only computes and loads, and the suffix stores. every access is plain, and its address is
   the same on every outer trip, for a load, or steps by one element, for a vector load or store. any other is refused, as
   lanes that gather their values one at a time cost more than they save on short inner loops.
+- An operation that may stop the program (`instance.may_stop`) runs in lanes only where it reads the same on every outer
+  trip and no store and no load of an element for each lane comes ahead of it in the trip, the trips of the inner loop
+  counted in turn (`nest.read.halting`). so it stops in the first lane's trip, the first to run, with what the trips
+  before the level stored in memory and nothing more touched than that trip touches. after a store, that trip's own store
+  would be missing from memory, and after such a load a later lane may have faulted on an element no trip reaches. the
+  fault of an access alone may come before or after any other access (doc/ir.md 6.1), so it holds none back, and a call, a
+  volatile or atomic access and a kept write are refused outright.
 - The lanes load ahead of the stores of the trips before them, and store in turn, so each store is held apart from each
   access an outer trip makes ahead of it: by the memory analysis, by a distance that is the same on every trip, or by a
   test ahead of the nest of the bytes each may reach (`mirl.transform.reach`), one claim for each store
@@ -366,7 +375,8 @@ relaxation is needed.
   none is timed. a level saves what its lanes take as scalar trips less what it takes itself. each side takes its loop's
   step, compare and branch once, for the inner loop once in two trips, as the unroller copies either form
   (`choose.cheaper`). what only forms addresses is left out of both, as `mirl.opt.strength` leaves one step of it. ahead
-  of the levels are the counts, the runs and their compares, and the splats and constants. the nest also runs the outer
+  of the levels are the counts, the runs and their compares, and the splats and constants. the counts are weighed at an
+  address's width, or the wider counter's, as a narrow counter holds neither side. the nest also runs the outer
   trips the levels leave.
 
 A nest read and not taken has a remark of why on its outer loop, beside the inner loop's own. an outer loop of another

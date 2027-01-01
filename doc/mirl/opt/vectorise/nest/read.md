@@ -9,6 +9,13 @@ and only computes and loads, but for the stores of the suffix. a level loads for
 lanes ahead of it have stored, and stores for all its lanes at once, so each store lies apart from every access an
 outer trip makes ahead of it, by where the two lie or by a test ahead of the nest
 
+where the program stops in a trip, no later one runs, and what the trips before it stored is in memory (doc/ir.md 6.1).
+the lanes keep that only where the program stops in the first trip or in none, and before the lanes have done more than
+that trip has. so an operation that may stop it reads the same on every trip, and no store and no load of an element
+for each lane comes ahead of it, as the one would be lost and the other may fault on an element no trip reaches
+(`halting`). the fault of an access itself may come before or after any other access, so it holds none back. nothing
+else may be seen of the lanes' order, as a call, a volatile or atomic access and a kept write are refused (`harmless`)
+
 Source: [`src/opt/vectorise/nest/read.mach`](../../../../../src/opt/vectorise/nest/read.mach)
 
 Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md), [`mirl.transform.reach`](../../../transform/reach.md).
