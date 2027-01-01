@@ -28,6 +28,7 @@ Source: [`src/target/steps.mach`](../../../src/target/steps.mach)
 | Type | | |
 | :--- | :--- | :--- |
 | [`Formed`](#formed) | `rec` | an address as the value its steps start from and how far they move it |
+| [`Index`](#index) | `rec` | the byte offset or index a step adds, a word of `width` bits |
 
 | Functions | |
 | :--- | :--- |
@@ -38,6 +39,7 @@ Source: [`src/target/steps.mach`](../../../src/target/steps.mach)
 | [`wrap`](#wrap) | `x` reduced to a word of `bits`, the low `bits` bits kept |
 | [`signed`](#signed) | a word of `bits` read as signed |
 | [`element_offset`](#element_offset) | the byte offset of the element at constant index `known`, read as signed at its type's `width`, of an array of stride `stride`, at a word of `bits` |
+| [`moved_at`](#moved_at) | how far a step moves its address under layout `l` where the byte offset or index it adds is known |
 | [`moved_by`](#moved_by) | how far a step moves its address under layout `l`, wrapped at the width of a pointer of its space and read as signed, none where it is not constant or the layout states none |
 | [`formed`](#formed-1) | an address as the value its steps start from and how far they move it under layout `l`, every distance at the width of the root's pointer, which bounds the address the machine forms as much as a step does |
 | [`add`](#add) | `f` moved `by` bytes further, wrapped at its pointer's width |
@@ -68,6 +70,22 @@ an address as the value its steps start from and how far they move it
 | `offset` | `i64` | the distance, wrapped at `bits` and read as signed, where known |
 | `space` | `u32` | the address space of the root's pointer, which every step keeps, where known |
 | `bits` | `u32` | the width its distances wrap at, the root's pointer's, or 64 where that pointer has no representation in memory, whose distances never wrap, where known |
+
+### Index
+
+```mach
+pub rec Index {
+    word:  u64;
+    width: u32;
+}
+```
+
+the byte offset or index a step adds, a word of `width` bits
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `word` | `u64` | the word, the bits above its width clear |
+| `width` | `u32` | the width of its type |
 
 ## Functions
 
@@ -127,6 +145,25 @@ pub fun element_offset(known: u64, width: u32, stride: u64, bits: u32) u64
 
 the byte offset of the element at constant index `known`, read as signed at its type's `width`, of an array of
 stride `stride`, at a word of `bits`
+
+### moved_at
+
+```mach
+pub fun moved_at(m: *Module, l: *Layout, b: *Body, step: Instruction, index: opt[Index], space: u32, bits: u32) opt[u64]
+```
+
+how far a step moves its address under layout `l` where the byte offset or index it adds is known
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `l` | the layout |
+| `b` | the body |
+| `step` | the step |
+| `index` | what it adds, none where that is not known, which a member step needs none of |
+| `space` | the address space of the address |
+| `bits` | the width its distances wrap at |
+| **returns** | a `ptr.add`'s offset, a member's, or an index times the array's stride, wrapped at `bits`, none where what the step adds is not known or the layout states no distance |
 
 ### moved_by
 

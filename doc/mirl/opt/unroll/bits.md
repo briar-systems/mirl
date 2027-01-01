@@ -3,11 +3,12 @@
 # mirl.opt.unroll.bits
 
 what a copy of a loop knows of an integer's low bits, read from what it knows of the stepping parameter: the pair
-form reads it to fix a trip's parity, the lane form to make an index a constant (doc/analysis/unroll.md)
+form reads it to fix a trip's parity, the lane form to make an index a constant, through a table of constants the
+index is read from too (doc/analysis/unroll.md)
 
 Source: [`src/opt/unroll/bits.mach`](../../../../src/opt/unroll/bits.mach)
 
-Uses types from [`mirl.transform.region`](../../transform/region.md).
+Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.transform.region`](../../transform/region.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -19,7 +20,7 @@ Uses types from [`mirl.transform.region`](../../transform/region.md).
 | [`low`](#low) | what is known of an integer from its low bits |
 | [`least`](#least) | the smaller of two counts of bits |
 | [`whole`](#whole) | whether all of a value is known |
-| [`known`](#known-1) | what is known of a value in a copy that knows the low bits of its stepping parameter, through at most `depth` operations: a constant whole, a sum, difference or product to the bits both operands are known by, a left shift by a known count to that many more, a mask or an unsigned remainder by a power of two whole where the masked bits are known, and a widening or narrowing as its operand |
+| [`known`](#known-1) | what is known of a value in a copy that knows the low bits of its stepping parameter, through at most `depth` operations: a constant whole, a sum, difference or product to the bits both operands are known by, a left shift by a known count to that many more, a mask or an unsigned remainder by a power of two whole where the masked bits are known, a widening or narrowing as its operand, and a load of a fixed global whole where its index is (`tabled`), so it may be known in one copy and not in another whose index lies outside the global |
 
 ---
 
@@ -113,13 +114,14 @@ whether all of a value is known
 ### known
 
 ```mach
-pub fun known(x: *mirl.transform.region.Run, v: Value, p: Value, at: Known, depth: u32) Known
+pub fun known(x: *mirl.transform.region.Run, v: Value, p: Value, at: Known, depth: u32) res[Known, mirl.pass.refusal.Error]
 ```
 
 what is known of a value in a copy that knows the low bits of its stepping parameter, through at most `depth`
 operations: a constant whole, a sum, difference or product to the bits both operands are known by, a left shift by a
 known count to that many more, a mask or an unsigned remainder by a power of two whole where the masked bits are
-known, and a widening or narrowing as its operand
+known, a widening or narrowing as its operand, and a load of a fixed global whole where its index is (`tabled`), so it
+may be known in one copy and not in another whose index lies outside the global
 
 | Parameter | |
 | :--- | :--- |
@@ -128,5 +130,5 @@ known, and a widening or narrowing as its operand
 | `p` | the loop's stepping parameter |
 | `at` | what the copy knows of `p` |
 | `depth` | how many more operations the walk follows |
-| **returns** | what is known of `v` there, no bits of a value that is no integer or the walk cannot follow |
+| **returns** | what is known of `v` there, no bits of a value that is no integer or the walk cannot follow, or why a read of a fixed global failed |
 
