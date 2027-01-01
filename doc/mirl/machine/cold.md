@@ -6,10 +6,8 @@ cold code: the blocks of a machine function that run rarely, read from the fault
 make of functions their declarations state cold (`FunctionData.cold`)
 
 a block is a source when it ends in a fault, which control never comes back from, or holds a call or a tail call of
-a cold function. a block is cold when it is a source, when it has successors and every one is cold, so every path
-from it reaches a source, or when it has predecessors and every one is cold, so only cold code reaches it. the cold
-blocks are the least set those rules close over, so a loop is cold only where a rule makes it so from outside it,
-and a loop no source leaves stays hot. the entry is never colder than its function: where the rules make it cold,
+a cold function. the cold blocks are the sources closed over the rules every graph's are
+(`mirl.ir.cfg.frequency.close`). the entry is never colder than its function: where the rules make it cold,
 every path through the function is cold, so the rules tell no part of it from another, and the cold blocks are
 only those that end in a fault, as every function's are.
 
@@ -30,7 +28,6 @@ Source: [`src/machine/cold.mach`](../../../src/machine/cold.mach)
 | [`faults`](#faults) | whether instruction `i` of `f` ends in a fault, which control never comes back from |
 | [`calls_cold`](#calls_cold) | whether block `b` of `f` holds a call or a tail call of a function `m` declares cold |
 | [`source`](#source) | whether block `b` of `f` is a source of cold: it ends in a fault, or it holds a call of a cold function |
-| [`close`](#close) | close the marks over the rules: mark each block whose successors or predecessors are all marked |
 | [`blocks`](#blocks) | the cold blocks of a function |
 
 ---
@@ -93,20 +90,6 @@ pub fun source(m: *Module, f: *Function, b: Block) res[bool, Undecided]
 ```
 
 whether block `b` of `f` is a source of cold: it ends in a fault, or it holds a call of a cold function
-
-### close
-
-```mach
-pub fun close(a: *std.allocator.Allocator, g: *Graph, marks: *std.collections.vector.Vector[bool]) err[std.allocator.Error]
-```
-
-close the marks over the rules: mark each block whose successors or predecessors are all marked
-
-| Parameter | |
-| :--- | :--- |
-| `a` | the allocator the walk's own storage takes |
-| `g` | the function's graph, its nodes the blocks of `marks` |
-| `marks` | per block, whether it is a source, left whether it is cold |
 
 ### blocks
 

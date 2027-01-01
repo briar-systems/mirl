@@ -25,7 +25,7 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `WAYS` | `u64` | `4` | the copies a pass of a loop carrying a reduction runs, where they fit `SIZE` twice over as a pair does and its stepping parameter counts that far (`counts`): one chain of a reduction per copy, so as many partial results are in flight as an add of a few cycles' latency issued a few times a cycle keeps busy |
+| `WAYS` | `u64` | `4` | the copies a pass of a loop carrying a reduction runs, where they pay (`mirl.opt.unroll.saving`) and its stepping parameter counts that far (`counts`): one chain of a reduction per copy, so as many partial results are in flight as an add of a few cycles' latency issued a few times a cycle keeps busy |
 
 ## Types
 
@@ -59,7 +59,7 @@ a counted loop the pair form runs as passes of trips
 | `bit` | `u64` | the size of its step, a power of two, the lowest bit of the distance from the start to the bound the trips are read from |
 | `bottom` | `bool` | the header is the latch, so the last copy keeps its test |
 | `ways` | `u64` | the copies a pass runs, a power of two: two, or `WAYS` where the loop carries a reduction its body is small enough to copy `WAYS` times for |
-| `chains` | `std.collections.vector.Vector[Chain]` | the reductions it carries (`Chain`), one chain per copy where it runs `WAYS`, and combined as one otherwise |
+| `chains` | `std.collections.vector.Vector[Chain]` | the reductions it carries that take one chain per copy (`Chain`), less those its calls preserve too few registers for (`mirl.opt.unroll.across.join_crowded`) |
 
 ## Functions
 

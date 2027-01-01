@@ -7,10 +7,18 @@ An access lands at a base and an offset from it. a base is a stack slot or a
 global, the allocation an address is built from through `ptr.add`, a member
 address or an element address (`formed`), or else the value the walk back
 through them stops at, a root: a parameter or the result of an operation no
-rule follows, such as a load. two accesses
-through distinct allocations never alias, two through one base or one root
-alias when their byte ranges overlap, and every other pair may alias: an
-unknown base, a root against a base it may reach, since a pointer may point into
+rule follows, such as a load. an offset holds one varying term, so the walk
+back from `p[i][j]` keeps `j` and stops at the pointer `i` formed, `?p[i]`.
+that pointer is the base then (`Base.unknown`), and the accesses past it are
+told apart by their offsets from it. the walk goes on past it for the
+allocation alone (`Place.allocation`), at no known offset, so an access of
+`slot[i][j]` is known to be formed from `slot` and not where in it. the
+allocation is the base wherever the base is one. two accesses
+through distinct allocations never alias, two through one base
+alias when their byte ranges overlap, and every other pair may alias: two of
+one allocation from different bases, an
+unknown allocation against any other, a root against an allocation it may reach,
+since a pointer may point into
 a global or an escaped slot, an offset no rule follows or a size the
 operation does not state. ahead of all of it, two accesses whose addresses
 are in address spaces the target states different memories of
@@ -18,7 +26,7 @@ are in address spaces the target states different memories of
 pointer into a space points into that space's memory. `independent` compares a store and another access across iterations. It uses
 distinct storage or a scoped proof covering every pair of trips. `region` keeps
 whether a slot is private: no separate root value can reach it on any trip,
-but an unknown base may still be an address formed from it. a comparison of
+but an unknown allocation may still be that slot. a comparison of
 offsets on a single trip cannot establish independence.
 
 A pointer offset is a signed byte count, and it is followed at the width of
@@ -53,6 +61,10 @@ or in a live private slot (doc/analysis/carry.md). a place at a constant offset 
 parameter's promise lets the whole call reach is held apart, as both promise `apart` of the parameter, and inside a
 `mut`'s it is held writable too. nothing else is held.
 
+An access all of whose bytes lie within a `ref` parameter's promised count is fixed (`Place.fixed`): nothing writes them
+during the call, so a read of them alone conflicts with no write, through whatever it goes. the offset must be bounded
+inside the count. past it the promise says `apart` and no more, as the parameter itself may write there.
+
 A slot is private (`Place.private`) where its address never escapes (`mirl.pass.analysis.slots`), or escapes only as
 an argument of calls that each keep it within the call (`kept_by_calls`): a call of a function the unit follows whose
 argument summary (`arguments.Footprint`, found by `mirl.opt.effects` for the body as it stands) lets that parameter
@@ -61,8 +73,15 @@ callee (`slots.loans`), so a query costs the callees a slot is lent to, however 
 accesses whose address is formed from a private slot and the calls it is lent to reaches it, and no root value points
 into it, so a root's place never aliases one. an access that touches memory through no address, as a call, touches
 every byte but those of a private slot, and a call lent one names the slot among its places as well (`lend`), so it
-meets every access of the slot. an access whose base no rule follows may still be formed from one, and stays a place
+meets every access of the slot. an access of an unknown allocation may still be formed from one, and stays a place
 that may alias any other.
+
+What is known of the allocation alone is what holds wherever in it the access lands: that another allocation's accesses
+are apart from it on every trip, that it is a private slot, and which sides of the promises' proofs it stands on. the
+rest needs the offset and is asked of the base: whether two accesses are the same bytes, how far apart they lie, whether
+bytes lie inside a slot, a global or a promise (`framed`, `contains`, `writable`, `owned`), the alignment of an address
+(`place_align`) and whether nothing writes the bytes during the call (`Place.fixed`). a base no rule followed to an
+allocation answers no to each of those.
 
 The bytes at a constant offset inside a slot are readable throughout the call (`framed`),
 since the frame holds every slot's storage from entry to return. a place inside a private slot is writable wherever

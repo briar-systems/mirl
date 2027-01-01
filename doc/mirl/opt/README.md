@@ -30,6 +30,7 @@
 | [`instance`](instance.md) | what a pass may ask of an instance and its row before it merges or moves it |
 | [`jam`](jam.md) | unroll an outer loop and fuse the resulting inner loops (doc/analysis/jam.md) |
 | [`lanes`](lanes.md) | the lane form, the pass `LANES`: a counted loop that reaches a slot (`alloca`) at an offset its stepping parameter moves, itself or through a table of constants it indexes, is copied as many times as make each such offset a constant, so the slot can leave memory, which splitting and promotion over the functions it changed then do (`mirl.opt.split`, `mirl.transform.promote`) |
+| [`leave`](leave.md) | whether the stores of a place may leave a loop for its exits, each of which then stores what the last trip would have (doc/analysis/carry.md) |
 | [`licm`](licm.md) | loop invariant code motion: a computation whose operands all stand outside a loop runs once before it instead of once per trip |
 | [`logic`](logic.md) | three-input logic: a tree of and, or, xor and not over at most three distinct values becomes one `logic` whose truth immediate is the tree's truth table, where a vector unit the function's code meets packs `logic` at the tree's type |
 | [`merge`](merge.md) | the merging of narrow stores: adjacent stores of integer constants a block makes one after another become the fewest stores of the widest integers that hold them |
@@ -56,7 +57,7 @@
 | [`tabulate`](tabulate.md) | tables of constants: a multi-way branch or a chain of tests whose every arm only hands one block constants becomes a load of the constants from a read-only table |
 | [`thread`](thread.md) | jump threading: an edge into a block whose branch the edge's arguments or its facts decide goes straight to the target the branch takes for them |
 | [`truth`](truth.md) | truths: the i1 an integer holds as its widening, read one way by every pass that makes or reads a select of them |
-| [`unroll`](unroll.md) | loop unrolling, the pass `UNROLL`: a small innermost loop is copied, so a trip of the copied loop runs its body two or more times |
+| [`unroll`](unroll.md) | loop unrolling, the pass `UNROLL`: an innermost loop that pays for it is copied, so a trip of the copied loop runs its body two or more times |
 | [`unswitch`](unswitch.md) | loop unswitching: a loop that branches on a value defined outside it is copied once per way the branch can go, a branch ahead of the copies chooses the one that runs, and in each copy the branch becomes a jump along its own way |
 | [`vectorise`](vectorise.md) | loop vectorisation, the pass `VECTORISE`: `visit` sweeps a function's loops, and each loop gets one attempt (`attempt`): the loop taken in a vector form (`mirl.opt.vectorise.loop.take`), or else a search extracted from it and taken (`mirl.opt.vectorise.search.extract`), and its outcome is reported once |
 | [`walk`](walk.md) | pointer walking: accesses whose addresses a target cannot name in their memory operands read them from a pointer the loop steps instead |
@@ -67,7 +68,9 @@
 | :--- | :--- |
 | [`fields/`](fields/README.md) | loop versioning for invariant field loads, the pass `FIELDS`: a loop that reloads what a record holds on every trip, since a store of it might land there, is entered on a test that the bytes its stores reach share none with the bytes it reads that way, and the loads the test holds apart run once ahead of it |
 | [`ifconvert/`](ifconvert/README.md) | if-conversion: a branch whose arms only compute values for the block they join becomes a `select` of each value |
+| [`inline/`](inline/README.md) | call selection and expansion |
 | [`pack/`](pack/README.md) | the packing of isomorphic operations of one block into vector operations (doc/analysis/pack.md) |
-| [`unroll/`](unroll/README.md) | loop unrolling, the pass `UNROLL`: a small innermost loop is copied, so a trip of the copied loop runs its body two or more times |
+| [`split/`](split/README.md) | scalar replacement of aggregates: a stack slot is taken apart into one slot per piece of it its accesses reach, which promotion then takes out of memory one by one |
+| [`unroll/`](unroll/README.md) | loop unrolling, the pass `UNROLL`: an innermost loop that pays for it is copied, so a trip of the copied loop runs its body two or more times |
 | [`vectorise/`](vectorise/README.md) | loop vectorisation, the pass `VECTORISE`: `visit` sweeps a function's loops, and each loop gets one attempt (`attempt`): the loop taken in a vector form (`mirl.opt.vectorise.loop.take`), or else a search extracted from it and taken (`mirl.opt.vectorise.search.extract`), and its outcome is reported once |
 

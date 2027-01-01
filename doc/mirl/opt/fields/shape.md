@@ -21,8 +21,11 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | :--- | :--- |
 | [`body_of`](#body_of) | the body of the function the run is over |
 | [`stands_in`](#stands_in) | whether the loop of a shape defines a value, read from its blocks, as an edit may have dropped the loops |
+| [`meets`](#meets) | whether two places may share a byte where the call does not already hold them apart (`memory.owned`), so only the test can |
+| [`store_at`](#store_at) | whether an access of the loop is a store |
 | [`among`](#among) | whether an instruction is one of some accesses |
 | [`shape`](#shape-1) | the shape of a loop: its counted bound, the accesses it moves, the loads a store of it may touch at addresses it does not define, and every value the guard forms as the loop does (doc/analysis/fields.md) |
+| [`contains`](#contains) | whether an instruction, or a block, is one of some |
 
 ---
 
@@ -68,6 +71,7 @@ pub rec Moving {
     terms:    std.collections.vector.Vector[Term];
     constant: i64;
     size:     u64;
+    place:    Place;
 }
 ```
 
@@ -82,20 +86,23 @@ parameter, plus each term, plus `constant`, the base and the terms values the gu
 | `terms` | `std.collections.vector.Vector[Term]` | the values it adds that the loop does not move |
 | `constant` | `i64` | the constant it adds |
 | `size` | `u64` | the bytes it touches |
+| `place` | `Place` | where it lands, as the memory analysis reads it |
 
 ### Field
 
 ```mach
 pub rec Field {
-    at:   Instruction;
-    base: Value;
-    low:  i64;
-    size: u64;
+    at:    Instruction;
+    base:  Value;
+    low:   i64;
+    size:  u64;
+    place: Place;
 }
 ```
 
 an access at an address the loop does not define, which touches `size` bytes from `base` plus `low`: the root value
-its address is built from where the address is that value plus a constant, else the address itself
+its address is built from where the address is that value plus a constant, else the address itself. `place` is where
+it lands, as the memory analysis reads it
 
 ### Shape
 
@@ -173,6 +180,36 @@ whether the loop of a shape defines a value, read from its blocks, as an edit ma
 | `v` | the value |
 | **returns** | whether one of its blocks defines it |
 
+### meets
+
+```mach
+pub fun meets(x: *Run, p: Place, q: Place) bool
+```
+
+whether two places may share a byte where the call does not already hold them apart (`memory.owned`), so only the test
+can
+
+| Parameter | |
+| :--- | :--- |
+| `x` | the run |
+| `p` | a place |
+| `q` | the other |
+| **returns** | whether they may |
+
+### store_at
+
+```mach
+pub fun store_at(x: *Run, i: Instruction) bool
+```
+
+whether an access of the loop is a store
+
+| Parameter | |
+| :--- | :--- |
+| `x` | the run |
+| `i` | the access |
+| **returns** | whether it stores |
+
 ### among
 
 ```mach
@@ -201,4 +238,18 @@ does not define, and every value the guard forms as the loop does (doc/analysis/
 | `x` | the pass's run over the function, its analyses as read before any edit |
 | `n` | the loop |
 | **returns** | the shape, none where the pass does not take the loop, or the allocator's refusal |
+
+### contains
+
+```mach
+pub fun contains(v: *std.collections.vector.Vector[u32], i: u32) bool
+```
+
+whether an instruction, or a block, is one of some
+
+| Parameter | |
+| :--- | :--- |
+| `v` | them |
+| `i` | the one looked for |
+| **returns** | whether it is among them |
 

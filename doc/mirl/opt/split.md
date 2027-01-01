@@ -11,6 +11,14 @@ it, no kept or volatile access touches it, the layout states its size, its acces
 into one part short of the whole slot, and every access of it is a load, a store, a fill or a copy at a constant
 offset whose bytes run from one cut to another, with no frame extent stated.
 
+a copy between two slots moves pieces only where both are cut alike over it, so a slot is also cut where a copy the
+target makes in word moves carries a cut of another slot into it (`mirl.opt.split.cuts`), which takes apart a slot
+its own accesses leave in one part. a longer copy is one bulk operation and carries none, since it would become a move
+of each piece. a slot its own cuts leave whole carries none either. the slots copies tie together take the cuts
+carried between them all together, where each of them can be taken apart by them and every copy between two of them
+then reaches like pieces, and are otherwise taken apart by the cuts of their own accesses alone. so no carried cut
+leaves a slot whole that its own cuts take apart.
+
 a slot every access of which is a load or a store of one part is taken apart by its parts, as it always was: each
 part an access reaches becomes a slot of the type of the first access of it. any other slot, one a load or a store of
 several parts, a fill or a copy reaches, is taken apart by its type into pieces, so each such access becomes one per
@@ -58,9 +66,10 @@ a memory object of its own, and is moved as bytes.
   bytes of a part, and is a load of each piece moved as a value and a store of it, and a copy of every other piece.
   the other address is the piece's offset past it where the target's addressing is physical, as the bytes the copy
   moves are, and is stepped to each piece by `ptr.member` and `ptr.index` through the same members where it is
-  logical, so the copy reads and writes that memory as the slot's type lays it out. a copy whose two addresses both reach slots the pass takes apart
-  moves each piece from one piece's slot to the other's, and both are left whole where their pieces over the copy are
-  not alike. a copy whose two addresses reach one slot leaves it whole, since its ranges may overlap.
+  logical, so the copy reads and writes that memory as the slot's type lays it out. a copy whose two addresses both
+  reach slots the pass takes apart moves each piece from one piece's slot to the other's, and both are left whole
+  where their pieces over the copy are still not alike. a copy whose two addresses reach one slot leaves it whole,
+  since its ranges may overlap.
 
 the padding of a slot taken apart, between its pieces and inside those moved as values, is written by nothing and
 read by nothing. no piece reads it: a load of several parts gives a value, which holds no padding. only a copy out of
@@ -108,7 +117,7 @@ piece stays secret in the piece's slot, so it keeps constant time.
 cost: one scan of the body's accesses, each address traced back through its moves, a walk of each slot's type over
 the members and elements its cuts reach and the members of the structures they cross where a load or store of
 several parts reaches them, a search of the cuts per access, and one rewrite of each access, whose instructions grow
-with the pieces it reaches.
+with the pieces it reaches. a slot a copy carries a cut into is walked a second time and no more.
 
 Source: [`src/opt/split.mach`](../../../src/opt/split.mach)
 

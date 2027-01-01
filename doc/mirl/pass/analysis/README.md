@@ -30,4 +30,5 @@ The directory's root module is [`mirl.pass.analysis`](../analysis.md).
 | [`range`](range.md) | value ranges: the unsigned bounds of an integer value where a block reads it |
 | [`read`](read.md) | what the analyses read of a function's values: a constant's number and the instruction that defines a value |
 | [`slots`](slots.md) | the slots analysis: what each stack slot of a function is, the one rule every reader of a slot's facts takes |
+| [`weight`](weight.md) | the work of the calls of a unit, in instructions: those of the body a call runs, each once, which a body that loops or calls on runs more than |
 

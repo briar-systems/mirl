@@ -90,6 +90,7 @@ use mirl.ir.value.Def;
 use mirl.pass.analysis;
 use live_of: mirl.pass.analysis.live;
 use mirl.pass.analysis.live.Liveness;
+use read_of: mirl.pass.analysis.read;
 use mirl.pass.cache;
 use mirl.pass.record.Context;
 use mirl.pass.record.Ground;
@@ -100,6 +101,13 @@ use mirl.pass.record.Time;
 use mirl.pass.record.Unit;
 use mirl.pass.refusal;
 use mirl.pass.refusal.edit;
+use mirl.target.abi.convention;
+use mirl.target.abi.convention.Convention;
+use mirl.target.abi.convention.Conventions;
+use mirl.target.abi.convention.Kept;
+use mirl.target.basis;
+use mirl.target.layout;
+use target: mirl.target.record;
 use mirl.transform.emit;
 use mirl.transform.emit.Lane;
 use mirl.transform.pool;
@@ -231,6 +239,13 @@ fun listed(list: Slice[rf.Id], id: rf.Id) bool {
     ret false;
 }
 
+# whether a value may stay in register `row`: the build's selection admits it, and it holds no fixed role and is none of
+# the convention's `reserved` ones
+fun holds(view: *rf.Available, row: *rf.Register, reserved: Slice[rf.Id]) bool {
+    val err_held: err[rf.Absent] = rf.admitted(view, rf.id_of(row));
+    ret sel err_held.ok && (row.flags & (rf.STACK | rf.ZERO | rf.PC)) == 0 && !listed(reserved, rf.id_of(row));
+}
+
 # the registers of each bank a value may take: of the class of single registers of the bank with the most, those the
 # build's selection admits that hold no fixed role and the convention does not reserve. none without a selection
 # ---
@@ -252,10 +267,8 @@ pub fun registers(c: *Context, scratch: *allocator.Allocator, out: *u32) err[ref
     val counts: *u32 = res_counts.ok;
     var i:      u32  = 0;
     for (i < file.register_count) {
-        val row:      *rf.Register   = ?file.registers[i];
-        val id:       rf.Id          = rf.id_of(row);
-        val err_held: err[rf.Absent] = rf.admitted(view, id);
-        if (sel err_held.ok && (row.flags & (rf.STACK | rf.ZERO | rf.PC)) == 0 && !listed(reserved, id)) { counts[row.class::usize] = counts[row.class::usize] + 1; }
+        val row: *rf.Register = ?file.registers[i];
+        if (holds(view, row, reserved)) { counts[row.class::usize] = counts[row.class::usize] + 1; }
         i = i + 1;
     }
     var k: u32 = 0;
@@ -273,15 +286,75 @@ pub fun registers(c: *Context, scratch: *allocator.Allocator, out: *u32) err[ref
     ret err[refusal.Error].ok{};
 }
 
+# the registers a value of a type stays in across a call: those of its bank the build's selection admits that the call's
+# convention preserves over the value's width
+# ---
+# c:    the run of passes
+# call: the call
+# ty:   the type
+# ret:  how many, none where the target states no registers, no convention of the call's or no size of the type, or why
+#       the call could not be read
+pub fun preserved(c: *Context, call: *InstructionData, ty: Type) res[opt[u32], refusal.Error] {
+    if (sel c.basis.none)           { ret res[opt[u32], refusal.Error].ok{opt[u32].none{}}; }
+    if (!(sel c.t.convention.rows)) { ret res[opt[u32], refusal.Error].ok{opt[u32].none{}}; }
+    if (call.immediates.len == 0)   { ret res[opt[u32], refusal.Error].ok{opt[u32].none{}}; }
+    val stated: opcode_row.Immediate = call.immediates.data[0];
+    if (!(sel stated.ty)) { ret res[opt[u32], refusal.Error].ok{opt[u32].none{}}; }
+    val res_signature: res[types.Function, types.Error] = types.signature(?c.m.types, stated.ty);
+    if (sel res_signature.err) { ret res[opt[u32], refusal.Error].err{refusal.Error.defect{"a call whose signature is no function type"}}; }
+    var rows:    Conventions      = c.t.convention.rows;
+    val opt_row: opt[*Convention] = convention.pick(?rows, res_signature.ok.convention);
+    if (sel opt_row.none) { ret res[opt[u32], refusal.Error].ok{opt[u32].none{}}; }
+
+    var lay:      layout.Layout          = layout.of(c.t, ?c.m.types, basis.context_of(c.basis));
+    val res_size: res[u64, target.Error] = layout.size(?lay, ty, types.DEFAULT_SPACE);
+    if (sel res_size.err) { ret res[opt[u32], refusal.Error].ok{opt[u32].none{}}; }
+    val view: *rf.Available = ?c.basis.some.view;
+    val bank: usize         = bank_of(c.m, ty);
+    val list: Slice[Kept]   = opt_row.some.preserved;
+    var n:    u32           = 0;
+    var i:    usize         = 0;
+    for (i < list.size) {
+        val kept:    Kept              = list.data[i];
+        val opt_reg: opt[*rf.Register] = rf.row_of(view.file, kept.register);
+        var whole:   bool              = true;
+        if (sel kept.bits.low) { whole = res_size.ok * 8 <= kept.bits.low::u64; }
+        if (sel opt_reg.some) {
+            val at: *rf.Register = opt_reg.some;
+            if (whole && in_bank(view.file.classes[at.class].kind, bank) && holds(view, at, opt_row.some.reserved)) { n = n + 1; }
+        }
+        i = i + 1;
+    }
+    ret res[opt[u32], refusal.Error].ok{opt[u32].some{n}};
+}
+
 # whether value `v` is one the liveness holds: defined by a block or an instruction, and known to it
 fun tracked(b: *Body, live: *Liveness, v: Value) bool {
     val def: Def = b.values.data[v].def;
     ret !(sel def.constant) && !(sel def.removed) && v::u32 < live_of.known(live);
 }
 
-# the most values of each bank live at once at any point of a loop's blocks, by a walk back through each block from
+# the points of a loop's blocks its peak is taken over (`peak`)
+# ---
+# all:   every one
+# calls: across each call, between its arguments and its results
+pub tag Points: u8 {
+    all;
+    calls;
+}
+
+# the most values of each bank live at once at some points of a loop's blocks, by a walk back through each block from
 # the values live out of it
-fun peak(m: *module.Module, b: *Body, live: *Liveness, blocks: Slice[u32], scratch: *allocator.Allocator, out: *u32) err[refusal.Error] {
+# ---
+# m:       the module
+# b:       the body
+# live:    its liveness
+# blocks:  the loop's blocks
+# points:  which points
+# scratch: where the walk's set goes
+# out:     a count for each bank, `GENERAL` and `OTHER`
+# ret:     ok, or why it could not be walked
+pub fun peak(m: *module.Module, b: *Body, live: *Liveness, blocks: Slice[u32], points: Points, scratch: *allocator.Allocator, out: *u32) err[refusal.Error] {
     out[GENERAL] = 0;
     out[OTHER]   = 0;
     val words:   usize                      = ((live_of.known(live) + 63) / 64)::usize;
@@ -307,9 +380,8 @@ fun peak(m: *module.Module, b: *Body, live: *Liveness, blocks: Slice[u32], scrat
         }
         var i: Instruction = b.blocks.data[blocks.data[k]].last;
         for {
-            if (n[GENERAL] > out[GENERAL]) { out[GENERAL] = n[GENERAL]; }
-            if (n[OTHER] > out[OTHER])     { out[OTHER] = n[OTHER]; }
-            if (i == NO_INSTRUCTION)       { brk; }
+            if (sel points.all)      { most(out, ?n[0]); }
+            if (i == NO_INSTRUCTION) { brk; }
             val d: *InstructionData = ?b.instructions.data[i];
             var r: usize            = 0;
             for (r < d.results.len) {
@@ -325,6 +397,7 @@ fun peak(m: *module.Module, b: *Body, live: *Liveness, blocks: Slice[u32], scrat
                 }
                 r = r + 1;
             }
+            if (sel points.calls && read_of.calls(d)) { most(out, ?n[0]); }
             var o: usize = 0;
             for (o < d.operands.len) {
                 val err_read: err[refusal.Error] = read(m, b, live, set, ?seen, ?n[0], d.operands.data[o]);
@@ -346,6 +419,12 @@ fun peak(m: *module.Module, b: *Body, live: *Liveness, blocks: Slice[u32], scrat
         k = k + 1;
     }
     ret err[refusal.Error].ok{};
+}
+
+# raise the most of each bank to what is live at a point
+fun most(out: *u32, n: *u32) {
+    if (n[GENERAL] > out[GENERAL]) { out[GENERAL] = n[GENERAL]; }
+    if (n[OTHER] > out[OTHER])     { out[OTHER] = n[OTHER]; }
 }
 
 # a read of value `v` in the walk back: live from here up, counted in its bank when it was not, and its word listed in
@@ -383,7 +462,7 @@ fun measure(c: *Context, f: Function, b: *Body, l: *Loops, from: u32, scratch: *
     var n: u32 = from;
     for (n < loops.count(l)) {
         if (loops.loop(l, n).parent == NONE) {
-            val err_peak: err[refusal.Error] = peak(c.m, b, res_live.ok, loops.body(l, n), scratch, ?p.most.data[(n * 2)::usize]);
+            val err_peak: err[refusal.Error] = peak(c.m, b, res_live.ok, loops.body(l, n), Points.all{}, scratch, ?p.most.data[(n * 2)::usize]);
             if (sel err_peak.err) { ret err_peak; }
         }
         n = n + 1;
@@ -392,17 +471,23 @@ fun measure(c: *Context, f: Function, b: *Body, l: *Loops, from: u32, scratch: *
     ret err[refusal.Error].ok{};
 }
 
-# carry each constant the blocks of loop `n` read that the target makes again at each read, as the loop's pressure
-# admits, through a new parameter of its header, answering whether one was
-fun carry(c: *Context, f: Function, l: *Loops, n: u32, scratch: *allocator.Allocator, peaks: *Peaks) res[bool, refusal.Error] {
-    val res_body: res[*Body, module.Error] = module.body(c.m, f);
-    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
-    val b:      *Body      = res_body.ok;
-    val head:   Block      = loops.loop(l, n).header;
-    val blocks: Slice[u32] = loops.body(l, n);
-    if (head == 0) { ret res[bool, refusal.Error].ok{false}; }
-    # the constants in the order first read, one for each type and value, how often each is read, and every use of
-    # each with the value it reads
+# the constants some blocks read that the target makes again at each read, in the order first read
+# ---
+# values: them, one for each type and value
+# reads:  by constant, how often it is read
+# uses:   every use of one
+# read:   by use, the value it reads
+# owner:  by use, the constant it is of
+rec Constants {
+    values: vector.Vector[Value];
+    reads:  vector.Vector[u32];
+    uses:   vector.Vector[Use];
+    read:   vector.Vector[Value];
+    owner:  vector.Vector[usize];
+}
+
+# find the constants blocks `blocks` of body `b` read that the target makes again at each read, in lists of `scratch`
+fun constants_of(c: *Context, f: Function, b: *Body, blocks: Slice[u32], scratch: *allocator.Allocator) res[Constants, refusal.Error] {
     var constants: vector.Vector[Value] = vector.init[Value](scratch);
     var reads:     vector.Vector[u32]   = vector.init[u32](scratch);
     var uses:      vector.Vector[Use]   = vector.init[Use](scratch);
@@ -420,30 +505,30 @@ fun carry(c: *Context, f: Function, l: *Loops, n: u32, scratch: *allocator.Alloc
                 var o: usize = 0;
                 for (o < d.operands.len) {
                     val res_made: res[bool, refusal.Error] = made(c, f, b, d, r, o);
-                    if (sel res_made.err) { ret res[bool, refusal.Error].err{res_made.err}; }
+                    if (sel res_made.err) { ret res[Constants, refusal.Error].err{res_made.err}; }
                     if (res_made.ok) {
                         val v:     Value = d.operands.data[o];
                         var at:    usize = 0;
                         var found: bool  = false;
                         for (at < constants.len && !found) {
                             val res_same: res[bool, refusal.Error] = same(c.m, b, constants.data[at], v);
-                            if (sel res_same.err) { ret res_same; }
+                            if (sel res_same.err) { ret res[Constants, refusal.Error].err{res_same.err}; }
                             found = res_same.ok;
                             if (!found) { at = at + 1; }
                         }
                         if (at == constants.len) {
                             val res_pushed: res[usize, allocator.Error] = vector.push[Value](?constants, v);
-                            if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+                            if (sel res_pushed.err) { ret res[Constants, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
                             val res_read: res[usize, allocator.Error] = vector.push[u32](?reads, 0);
-                            if (sel res_read.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_read.err}}; }
+                            if (sel res_read.err) { ret res[Constants, refusal.Error].err{refusal.Error.alloc{res_read.err}}; }
                         }
                         reads.data[at] = reads.data[at] + 1;
                         val res_use: res[usize, allocator.Error] = vector.push[Use](?uses, Use{at: i, operand: o});
-                        if (sel res_use.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_use.err}}; }
+                        if (sel res_use.err) { ret res[Constants, refusal.Error].err{refusal.Error.alloc{res_use.err}}; }
                         val res_value: res[usize, allocator.Error] = vector.push[Value](?read, v);
-                        if (sel res_value.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_value.err}}; }
+                        if (sel res_value.err) { ret res[Constants, refusal.Error].err{refusal.Error.alloc{res_value.err}}; }
                         val res_owner: res[usize, allocator.Error] = vector.push[usize](?owner, at);
-                        if (sel res_owner.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_owner.err}}; }
+                        if (sel res_owner.err) { ret res[Constants, refusal.Error].err{refusal.Error.alloc{res_owner.err}}; }
                     }
                     o = o + 1;
                 }
@@ -452,6 +537,47 @@ fun carry(c: *Context, f: Function, l: *Loops, n: u32, scratch: *allocator.Alloc
         }
         k = k + 1;
     }
+    ret res[Constants, refusal.Error].ok{Constants{values: constants, reads: reads, uses: uses, read: read, owner: owner}};
+}
+
+# count the constants some blocks read that the target makes again at each read, each of which the pass holds in a
+# register through their loop where one is free
+# ---
+# c:       the run of passes
+# f:       the function
+# b:       its body
+# blocks:  the blocks
+# scratch: where the constants go
+# out:     a count for each bank, `GENERAL` and `OTHER`, added to
+# ret:     ok, or why they could not be read
+pub fun made_again(c: *Context, f: Function, b: *Body, blocks: Slice[u32], scratch: *allocator.Allocator, out: *u32) err[refusal.Error] {
+    val res_found: res[Constants, refusal.Error] = constants_of(c, f, b, blocks, scratch);
+    if (sel res_found.err) { ret err[refusal.Error].err{res_found.err}; }
+    var k: usize = 0;
+    for (k < res_found.ok.values.len) {
+        val bank: usize = bank_of(c.m, b.values.data[res_found.ok.values.data[k]].type);
+        out[bank] = out[bank] + 1;
+        k         = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# carry each constant the blocks of loop `n` read that the target makes again at each read, as the loop's pressure
+# admits, through a new parameter of its header, answering whether one was
+fun carry(c: *Context, f: Function, l: *Loops, n: u32, scratch: *allocator.Allocator, peaks: *Peaks) res[bool, refusal.Error] {
+    val res_body: res[*Body, module.Error] = module.body(c.m, f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val b:      *Body      = res_body.ok;
+    val head:   Block      = loops.loop(l, n).header;
+    val blocks: Slice[u32] = loops.body(l, n);
+    if (head == 0) { ret res[bool, refusal.Error].ok{false}; }
+    val res_found: res[Constants, refusal.Error] = constants_of(c, f, b, blocks, scratch);
+    if (sel res_found.err) { ret res[bool, refusal.Error].err{res_found.err}; }
+    val constants: vector.Vector[Value] = res_found.ok.values;
+    val reads:     vector.Vector[u32]   = res_found.ok.reads;
+    val uses:      vector.Vector[Use]   = res_found.ok.uses;
+    val read:      vector.Vector[Value] = res_found.ok.read;
+    val owner:     vector.Vector[usize] = res_found.ok.owner;
     if (constants.len == 0) { ret res[bool, refusal.Error].ok{false}; }
     # the registers each bank leaves free at the loop's peak, which the constants take, the most read first
     var free:     [2]u32             = [2]u32{0, 0};

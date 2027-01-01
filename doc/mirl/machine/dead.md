@@ -54,9 +54,9 @@ Uses types from [`mirl.machine.instruction`](instruction.md), [`mirl.machine.vst
 | [`shares`](#shares) | whether registers `p` and `q` share storage |
 | [`unbind`](#unbind) | take each location of `x.beyond` from the value binding records a change of it after position `k` of block `b` reaches, which then read nothing |
 | [`drops`](#drops) | take what the instruction at position `k` of block `b` writes, which a stage is about to drop, from the value binding records it reaches |
-| [`aim`](#aim) | ask of every row the last footprint asked writes or leaves unspecified, and of the rows it reads too where `reads` |
+| [`aim`](#aim) | ask of every row the last footprint asked writes or leaves unspecified, and of the rows and the memory it reads too where `reads` |
 | [`reads_aimed`](#reads_aimed) | whether the last footprint asked reads a row sharing storage with one of `x.beyond` |
-| [`disturbs`](#disturbs) | whether instruction `at` writes or leaves unspecified a location sharing storage with a row of `x.beyond`, true where it is no row, masc leaves its footprint undecided, or it transfers control other than by a jump, as a call writes what its convention clobbers, which its row does not state, false for a pseudo, which emits nothing |
+| [`disturbs`](#disturbs) | whether instruction `at` writes or leaves unspecified a location sharing storage with a row of `x.beyond`, or may change what a read of memory finds where the question asks of memory: it may write some, whose place is not compared, it orders the accesses around it or it is volatile, as selection states an atomic access |
 | [`reads`](#reads) | whether instruction `at` reads a location sharing storage with a row of `x.beyond`, true where it is no row or masc leaves its footprint undecided, false for a pseudo, which emits nothing |
 | [`before`](#before) | the one block before block `b`, none where `b` is the entry, has more or none, or is its own |
 
@@ -80,7 +80,9 @@ pub rec Scan {
     ctx:     *masc.core.state.Context;
     file:    *masc.core.register.File;
     fp:      masc.core.footprint.Footprint;
+    loads:   bool;
     beyond:  std.collections.vector.Vector[u64];
+    memory:  bool;
     kept:    std.collections.vector.Vector[u64];
     defined: std.collections.vector.Vector[u64];
     whole:   std.collections.vector.Vector[u64];
@@ -103,7 +105,9 @@ what the questions of one function hold
 | `ctx` | `*masc.core.state.Context` | the context masc's footprints are asked under |
 | `file` | `*masc.core.register.File` | its register file |
 | `fp` | `masc.core.footprint.Footprint` | the footprint an instruction is asked into (`asked`) |
+| `loads` | `bool` | whether the row last asked reads memory |
 | `beyond` | `std.collections.vector.Vector[u64]` | the rows the question asks of, which the asking stage sets |
+| `memory` | `bool` | whether the question asks of the memory a row reads too, any write of memory then touching it |
 | `kept` | `std.collections.vector.Vector[u64]` | the rows the instructions held write or leave unspecified |
 | `defined` | `std.collections.vector.Vector[u64]` | of those, the rows the last of them to touch each leaves defined |
 | `whole` | `std.collections.vector.Vector[u64]` | the flags the instructions held leave defined whatever their operand values |
@@ -315,7 +319,8 @@ records it reaches. the rows asked of are gone on return
 pub fun aim(x: *Scan, reads: bool)
 ```
 
-ask of every row the last footprint asked writes or leaves unspecified, and of the rows it reads too where `reads`
+ask of every row the last footprint asked writes or leaves unspecified, and of the rows and the memory it reads too
+where `reads`
 
 ### reads_aimed
 
@@ -331,9 +336,11 @@ whether the last footprint asked reads a row sharing storage with one of `x.beyo
 pub fun disturbs(x: *Scan, at: Instruction) res[bool, std.allocator.Error]
 ```
 
-whether instruction `at` writes or leaves unspecified a location sharing storage with a row of `x.beyond`, true
-where it is no row, masc leaves its footprint undecided, or it transfers control other than by a jump, as a call
-writes what its convention clobbers, which its row does not state, false for a pseudo, which emits nothing
+whether instruction `at` writes or leaves unspecified a location sharing storage with a row of `x.beyond`, or may
+change what a read of memory finds where the question asks of memory: it may write some, whose place is not compared,
+it orders the accesses around it or it is volatile, as selection states an atomic access. true where it is no row,
+masc leaves its footprint undecided, or it transfers control other than by a jump, as a call writes what its
+convention clobbers, which its row does not state, false for a pseudo, which emits nothing
 
 ### reads
 

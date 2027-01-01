@@ -82,6 +82,7 @@ Uses types from [`mirl.machine.loop.row`](loop/row.md), [`mirl.machine.operand`]
 | [`fits`](#fits) | whether a constant stands at operand `at` of an opcode, read from its row: an immediate it represents, or a member of an enumerant or condition |
 | [`vector_room`](#vector_room) | the most bits of a vector register position `at` of an opcode has room for: the widest class of `file` it admits, zero where it admits none |
 | [`optional`](#optional) | whether operand position `at` of an opcode's row takes one operand or none, where an absent operand may stand |
+| [`accesses_memory`](#accesses_memory) | whether row `r` may access memory in a role of `want`, through an operand that names the memory or by an access its effect states |
 | [`fits_address`](#fits_address) | whether an address of a scale, a displacement and a mode stands at memory position `at` of an opcode's row, as far as those parts decide: its scale one the position admits, its mode one of its forms, and a symbol where its displacement takes a fixup or else a displacement it represents once extended to the `address` bits of the address it is added into |
 | [`member_class`](#member_class) | the class of the members of tuple class `k` of `file`, its first member's class, none for a class of single registers or of fixed tuples, which no operand admits |
 | [`viewed_in`](#viewed_in) | the register a viewing names within register `whole` of `file`, none when `whole` holds none |
@@ -599,6 +600,15 @@ pub fun optional(op: Opcode, at: u32) bool
 ```
 
 whether operand position `at` of an opcode's row takes one operand or none, where an absent operand may stand
+
+### accesses_memory
+
+```mach
+pub fun accesses_memory(r: *masc.core.row.Row, want: masc.core.operand.Role) bool
+```
+
+whether row `r` may access memory in a role of `want`, through an operand that names the memory or by an access its
+effect states
 
 ### fits_address
 

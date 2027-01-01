@@ -148,7 +148,7 @@ what a function's declaration states of expanding a call of it in place (`mirl.o
 
 | Case | Payload | |
 | :--- | :--- | :--- |
-| `unstated` |  | nothing, so the inliner's size rule decides |
+| `unstated` |  | nothing, so the inliner's rule decides |
 | `always` |  | every direct call the inliner may expand is expanded, whatever the size |
 | `never` |  | no call is expanded |
 
@@ -245,7 +245,7 @@ function's body is checked against what the effects inference finds of it (`mirl
 | `fresh` |  | of the result: the pointer is nil or addresses an object that no pointer existing when the call returns reaches, so until the caller lets it out nothing but the pointer and what is formed from it reaches the object |
 | `apart` |  | of a parameter, for each call: the span from the lowest to the highest byte accessed through the pointer or an address formed from it (`ptr.add`, a member or an element address) during the call is written by no other pointer during the call, and no byte another pointer accesses during the call is written through it. a pointer loaded from memory is another pointer, and the body's proofs hold it until the pointer is let out (doc/analysis/proofs.md) |
 | `mut` | `u64` | of a parameter: it is apart, it is not nil, and the bytes from it up to the count given may be read and written at any point of the call, also where the body reaches none of them |
-| `ref` | `u64` | of a parameter: it is not nil, the bytes from it up to the count given may be read at any point of the call, and no byte accessed through it or an address formed from it during the call is written during the call by anyone, the function, a callee or another thread, so it is apart too |
+| `ref` | `u64` | of a parameter: it is apart, it is not nil, and the bytes from it up to the count given may be read at any point of the call and are written during it by no one, the function, a callee or another thread. a byte past the count is held apart alone, so it may be written through the parameter |
 | `pure` |  | of the function: a call of it reads and writes no memory outside its own frame, so its result depends on its arguments alone and two calls with equal arguments give equal results. it may trap or never return, and then does so for those arguments on every call |
 | `relaxed` | `Relaxations` | of the function: the float relaxations its own operations may take past the build's (`relaxation`) |
 
@@ -383,6 +383,7 @@ the blocks, values and instructions of a function, indexed by their ids
 pub rec Proof {
     entry: u32;
     root:  Root;
+    at:    opt[u32];
 }
 ```
 
@@ -411,6 +412,7 @@ it
 | :--- | :--- | :--- |
 | `entry` | `u32` | the block the guard's taken edge enters, the entry block for a promise's or a held result's, NO_PROOF_ENTRY once a pass erased it, which ends the proof |
 | `root` | `Root` | what the proof is rooted at, nothing for a guard's |
+| `at` | `opt[u32]` | for a promise's, which of the entry block's parameters is the one the promise is of: the same position until the abi legalisation makes the entry's parameters their pieces (`Entry.placed`), and from then on the position of the piece it travels whole in, none where no piece holds it whole. a reader of the body goes by it, and by `root` to ask the declaration |
 
 ### Root
 
@@ -427,7 +429,7 @@ what a proof is rooted at
 | Case | Payload | |
 | :--- | :--- | :--- |
 | `guard` |  | nothing: its sides are tags on accesses |
-| `param` | `u32` | the position of the parameter a promise is of |
+| `param` | `u32` | the position in the signature of the parameter a promise is of |
 | `result` | `Held` | the value a callee's result became and the members down to its fresh pointer |
 
 ### Held

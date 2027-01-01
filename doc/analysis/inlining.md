@@ -2,35 +2,67 @@
 
 inlining within a unit: a direct call of a function of the unit is replaced by a copy of the callee's body
 
-the functions are taken bottom up over the unit's call graph (`mirl.pass.analysis.calls`), so a callee is expanded
-into before any caller copies it, and the copy is of the callee as its own calls left it. a call is expanded when
-the callee states `always` (`mirl.ir.function.Inlining`), or states nothing and its size as an expansion copies it
-(`measure`: as splitting and promotion leave it, `mirl.transform.promote.size`, less the slot it hands its result over in)
-is at most TINY or the size of the call itself (`cost`), or is under SMALL at a call standing in a loop: inside a
-loop of the caller, made by a caller carried into a loop, or made by a small member of a recursion (`recurs`), whose
-calls of functions outside its group run as often as it recurs. a function is carried into a loop when a call of it
-stands in one and it is copied where such a call is expanded, by its declaration and its size before any expansion:
-it states `always`, or states nothing, is not scalar, branching or cold and measures under SMALL. which functions are carried is read
-from the call graph and each caller's loops before any expansion, the functions taken top down, so a helper a loop
-reaches through a chain of small functions is expanded into each of them in turn and the chain reaches the loop as
-one copy wherever its sizes, grown by their own expansions, stay under SMALL. a call hot only as its caller is
-carried, in no loop of the caller's own, is expanded only where the caller, grown by it and the expansions chosen
-before it in the caller, stays under the size SMALL measures it at, so a colder expansion into a carried function
-never costs it the hotter one at the loop.
-a call within a recursion is never expanded, so it carries nothing, and a call through an unknown pointer or to another
-unit is no edge of the graph. a call is also expanded at any size, with no cap on the caller and whatever it returns, where its callee is a unit function
-(`linkage.unit`) whose one reference in the unit (`mirl.pass.analysis.named`) is that call: the copy replaces the
-only way to reach the callee, which the erasure of unit functions (`mirl.opt.prune`) then takes before any later
-pass, so the program grows by nothing and the call and its hand-over are gone. a callee other units may name keeps
-its body whatever this unit does, so it gets no such copy. a unit function whose every reference is a direct call is
-expanded at each of them where the copies, each its size less its call's, grow the unit by at most SPREAD in all
-(`spread`), wherever its calls stand. where every call is expanded so, nothing names the callee any more and the
-erasure takes its body as for the one reference. a call the rules do not admit leaves the body in place beside the
-copies. TINY and the call's own size alone decide any other call standing in no loop, which runs too seldom for
-a copy larger than the call to repay its size. a call stays
+## The rule
+
+expanding a call saves the call every time it runs, and adds the callee's code once. so a copy is made where the runs
+the call is expected to have, times what one run of it gives back, are at least the instructions the copy adds
+(`pays`). a callee that states `always` is copied whatever it adds, and one that states `never` is not (`mirl.ir.function.Inlining`).
+
+- **What a run gives back** is one number, GIVES, 12 instructions: the call, the moves of what it passes, the return, the
+  registers saved around it, and what the caller then works out once. it was counted as the instructions a program no
+  longer ran over the calls it no longer made, which gave 12 in the mach compiler, 15 in LangArena, 10 in a document
+  renderer and 7 in an interpreter. it is not scaled by the size of the call. a call passing more does give back more,
+  but the size of the call already comes off what the copy adds, and scaling this too favours calls with many
+  arguments, which stand mostly where errors are reported, over the small helpers loops call most.
+- **What a copy adds** is the callee's size less the call's (`adds`). the callee's size is as the target emits it
+  (`emitted`): as splitting and promotion leave it (`mirl.transform.promote.size`), less the slot it hands its result
+  over in, each address an access folds and each aggregate step that makes no code. where that does not pay but a
+  third of the callee would, the copy is made in a scratch function and cleaned up, and the callee is sized as it
+  becomes (`sized`), since a small helper over memory often shrinks by that much. the size of the call is the call, a
+  move of each scalar it passes and the registers it makes the caller save (`cost`).
+- **The runs expected of a call** are estimated before any expansion (`mirl.opt.inline.runs`). each function's blocks are
+  weighed from its graph alone by the rules the register allocation reads too (`mirl.ir.cfg.frequency`): a loop runs 8
+  times, a branch goes either way as often, and a path to a fault or a call of a cold function is not taken. each
+  function is entered once for the callers the unit cannot see, and as often again as the calls of it in the unit
+  run, so the count is carried down the call graph. the cube root of that count is what the rule expects. the count
+  puts calls in the right order but multiplies a guess at every loop, branch and call it passes, and over four
+  programs counted as they ran, the real runs rose by about the cube root of it. no call is expected to run more than
+  4 times (`MOST`), as often as one in a loop under a loop.
+
+so a call run once for each entry of the unit is expanded where its copy adds up to 12 instructions, one in a loop where it
+adds up to 24, and one in a loop of a function called from a loop where it adds up to 48, and nothing else asks how
+deep a call stands or how small a callee is.
+
+the bound on the runs is what bounds a unit's growth. code copied into a function is copied again wherever that function
+is, and a count that rose at every level of a chain of calls would pay for ever larger copies, so the chain would grow by
+a factor at each. with the bound no call adds more than 48 instructions as the rule sizes them, however deep it stands. a
+call a copy brings along was decided in the callee and is not asked of again (`reasked`), so the calls a unit was written
+with are all that add, and it grows at most in proportion to them. a callee that states `always` is outside this, as it
+is copied whatever it adds.
+
+where direct calls are all that names a unit function (`linkage.unit`, `mirl.pass.analysis.named`), copies at every one of
+them leave nothing naming it, and the erasure of unit functions (`mirl.opt.prune`) takes its body. so the copies are
+also made where the runs expected of all its calls together pay for what the copies add beyond that body
+(`whole_calls`). that is decided once for the callee and holds for every call of it (`everywhere`), as the body goes
+only if no call is left. with one such call the copies add nothing, and it is expanded at any size. a function in a
+recursion is left out, as its copies call it again. a callee other units may name keeps its body whatever this unit
+does.
+
+the walk down the call graph takes each recursion as one function, entered as often as calls from outside it enter any of
+its members. the calls inside it carry nothing on, so the walk ends on every graph. the counts are sums that stop
+at one most, so they do not overflow and do not depend on the order functions stand in.
+
+the functions are expanded into bottom up over the unit's call graph (`mirl.pass.analysis.calls`), so a callee is expanded
+into before any caller copies it, its size counts the copies it took in, and the copy is of the callee as its own calls
+left it. a call within a recursion is never expanded, and a call through an unknown pointer or to another unit is no edge
+of the graph.
+
+## What keeps a call
+
+these hold whatever the runs of a call would pay for. a call stays
 a call where the callee states `never`, or where its parameter proofs cannot be preserved at an ordinary call
 (`promised`, doc/analysis/proofs.md, rule 6), where it is cold and does not state `always`
-(`FunctionData.cold`, so the call stays for layout to place apart, whatever the size, the loop or the one reference), where the callee states vectorisation either way or the caller states it never (`FunctionData.vectorising`, so neither the
+(`FunctionData.cold`, so the call stays for layout to place apart, whatever its size or its runs), where the callee states vectorisation either way or the caller states it never (`FunctionData.vectorising`, so neither the
 statement nor a loop it governs moves across the call), where the callee is branching (`FunctionData.branching`, whose
 statement a caller would lose, while a branching caller takes in a callee and keeps its branches too), where caller and callee are in one strongly connected group (a recursion, which is
 never expanded), where the call is kept or volatile, where the callee's function names an extension the caller's
@@ -40,17 +72,19 @@ return passes a secret the call's result does not hold, and where an argument is
 its address space states is not free (`mirl.target.capability.Passing`), read for a whole object or a parameter
 passed on and for any other pointer apart (`whole`). such a call states a requirement or a refusal of passing, as
 SPIR-V's call of part of a Workgroup variable needs VariablePointers, which the expansion would hide, so whether a
-module is accepted and what it needs never follow the size rule or the build's optimisation. a replaceable callee, one with
+module is accepted and what it needs never follow the rule or the build's optimisation. a replaceable callee, one with
 no body here and one reached through an unknown pointer are no direct call the unit follows and stay calls, a call through a
 function type marked constant time among them: the declaration it states its callee keeps (`Metadata.stated`) names
 no body to copy.
+
+## Calls through a value
 
 an ordinary call through the result of `func.addr` can name the function directly (`name_callback`), even where
 it stays a call. the function must be one the unit follows, the call's type must match its signature including
 convention and extensions, and the address must not also be an argument. a kept, volatile, secret or stated call
 and a call in or of a constant-time function keep their form. one address may feed several calls and remain in
 use elsewhere, so only calls naming their callee themselves before the walk count against its references for
-`sole` and `spread` (`calls.counted`).
+`whole_calls` (`calls.counted`).
 
 before building the graph, `fixed_callbacks` also asks of entry parameters called in a unit function whose
 references are all known. every outside reference must be a call naming the function and passing the same
@@ -61,6 +95,8 @@ be one the unit follows. only the uses as callees are named, under the same chec
 parameter and the other uses stay. the walk collects the inputs once, not through chains of other parameters.
 where it names any call, the reference counts are taken anew. the graph and recursive groups then see the new
 edges, including any that close a recursion.
+
+## Extensions, relaxations and warnings
 
 a function's selection is the build's widened by the extensions its function names (`mirl.target.widening`, whose
 table is made from those names alone), so a callee whose names are all among the caller's stands on a selection the
@@ -83,7 +119,7 @@ it, whatever kept it there: that function's size counts it as the one call its c
 expansion adds within the walk, and only what states `always` adds code past them.
 
 a copy may give a call through a parameter a known address. that edge was not in the graph and may close a
-recursion. where a copy reveals such an edge, one further walk rebuilds the graph, groups, sizes, loops and
+recursion. where a copy reveals such an edge, one further walk rebuilds the graph, groups, sizes, runs and
 counts before deciding calls through formed addresses. it does not reconsider ordinary calls, and a callback
 revealed by a copy in this second walk starts no further walk.
 
@@ -94,6 +130,8 @@ or what the call passes. the driver keeps one only where the call still stands o
 (`mirl.pass.driver`), so none is given for a call a later pass found never runs, one in a function erased since every
 call of it was expanded (`mirl.opt.prune`), or one in another module's body. a recursion is warned of in its own
 functions and not in each copy of one, which holds the recursion's call by its nature.
+
+## The copy
 
 the expansion splits the call's block after the call (`body.split_block`): the instructions after it go to a new block
 whose parameters take the call's results. every reachable block of the callee is copied in reverse postorder with its
@@ -173,9 +211,7 @@ holding the call result's, so rules 1 and 2 hold, a kept or volatile access is c
 and the pass runs on open ir before any timing row exists (rule 4).
 
 cost per walk: one scan of every body for its direct calls, one count of what names each function, one walk of the call
-graph, one more scan of the body and one
-reading of the loops of each function that calls and is not carried, a size measure of each function a call standing
-in a loop reaches, and per expansion the callee's instructions and records copied, its dominance read and the moved
+graph, one more scan of each function that calls with its blocks weighed (`mirl.opt.inline.runs`), a size measure of each
+callee, a copy and a cleanup of each one that may pay only cleaned, and per expansion the callee's instructions and records copied, its dominance read and the moved
 part of the caller's block given its new block, then for a callee with no loop its loops read and each block the
-expansion made that one `br` alone enters spliced (`joined`). a caller's loops are read once, before any expansion
-into it, and again for each round that asks of calls its copies brought.
+expansion made that one `br` alone enters spliced (`joined`).

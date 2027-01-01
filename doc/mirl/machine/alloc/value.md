@@ -67,7 +67,8 @@ that a later round would settle. since the maps only lose what they hold once ev
 seen, the copies each block's last walk found are those whose places hold
 one value. the pairs held are chained by place and
 by value, so a write touches only the pairs of the places and values it
-names.
+names, and a copy marks the values one of its places holds before it asks
+for each of the other's, so it costs the pairs of both and not their product.
 
 once the copies to drop are found, a slot the allocator made whose every
 reload is dropped is read by nothing, so its spills are left out too
