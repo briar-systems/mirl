@@ -13,6 +13,7 @@ The directory's root module is [`mirl.opt.unroll`](../unroll.md).
 
 | Module | |
 | :--- | :--- |
+| [`across`](across.md) | what a pass of a loop's copies holds across the calls its trips make (doc/analysis/unroll.md) |
 | [`bits`](bits.md) | what a copy of a loop knows of an integer's low bits, read from what it knows of the stepping parameter: the pair form reads it to fix a trip's parity, the lane form to make an index a constant, through a table of constants the index is read from too, and the saving of the full form to follow a trip through the branches it decides (doc/analysis/unroll.md) |
 | [`chain`](chain.md) | the reductions a loop the pair form takes carries, which a pass of its copies keeps as one chain per copy and combines where the loop leaves (doc/analysis/unroll.md, the reduction ring) |
 | [`copies`](copies.md) | the edits every form of the unroller makes on the copies of a loop it made with `mirl.ir.cfg.copy.region`: finding a copy, turning a copy's test into a jump, and reading a value of the loop after it |
