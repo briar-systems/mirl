@@ -5,11 +5,13 @@
 jump threading: an edge into a block whose branch the edge's arguments or its facts decide goes straight to the
 target the branch takes for them
 
-a block that holds nothing but a `cbr` on one of its parameters, or a compare read by that `cbr` alone whose operands
-are its parameters or values that stand above it, decides its branch for an edge that passes a constant for the
-parameter, where the other operand is a constant, or whose facts decide the compare of what it passes
-(`range.compared`, doc/analysis/decisions.md): the test that takes the edge, those whose edges dominate its source,
-and the ranges there. a compare of a truth or its widening is decided by constants alone. the tested value
+a block that holds nothing but a `cbr` on one of its parameters, on a truth that stands above it, or on a compare read
+by that `cbr` alone whose operands are its parameters or values that stand above it, decides its branch for an edge
+that passes a constant for the parameter, where the other operand is a constant, or whose facts decide the truth or the
+compare of what it passes (`range.range_on`, `range.compared`, doc/analysis/decisions.md): the test that takes the
+edge, those whose edges dominate its source, and the ranges there. a truth above the block is one an earlier branch
+tested, as the condition a loop leaves by is once common subexpression elimination gives it to the test after the loop.
+a truth the edge passes, and a compare of a truth or its widening, are decided by constants alone. the tested value
 may be a member of an aggregate parameter, taken by an `extract` of the block that only the test reads, and an edge
 then decides the branch when the aggregate it passes is made by `insert`s, the last of which into that member inserts
 a constant (the result an expanded call built on each of its paths). such an edge is moved to the target the branch
@@ -70,8 +72,8 @@ block's parameter is either read in that block alone, its value going on in the 
 as above. a record a skipped block holds describes no point of the moved edge's path.
 
 the rule by which an edge is left alone: the block holds anything else (a store, a call, a second compare, an
-instruction that reads one of its parameters or may trap), its branch reads no parameter or passes the member it tests
-or the compare's result on an edge, a reader of one of its parameters outside it stands where no target of the block
+instruction that reads one of its parameters or may trap), its branch passes the member it tests or the compare's
+result on an edge, a reader of one of its parameters outside it stands where no target of the block
 entered by its edge alone dominates (as after the targets join again), neither the folder nor the edge's facts decide
 the branch for it, the edge leaves a branch other than `br` or `cbr`, or a branch whose other edge already enters
 the target, or the block or a forwarder on the way is a loop's header (a predecessor it dominates enters it), since
