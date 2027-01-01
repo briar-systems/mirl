@@ -1,7 +1,9 @@
 # what copying a loop saves (doc/analysis/unroll.md): the instructions a pass of its copies takes fewer than the trips it
 # stands for, read off the loop as it stands, and whether that pays for the code the copies add
 
+use std.allocator;
 use std.collections.slice.Slice;
+use std.collections.vector;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
@@ -9,19 +11,24 @@ use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 
+use mirl.ir.body.Source;
 use mirl.ir.cfg.loops;
 use mirl.ir.cfg.loops.Loops;
 use mirl.ir.function.Body;
 use mirl.ir.id.Block;
 use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.InstructionData;
 use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.row.Row;
 use mirl.ir.opcode.table;
 use type_table: mirl.ir.type.table;
 use mirl.ir.type.table.Shape;
 use mirl.ir.value.Def;
 use mirl.opt.algebraic;
+use mirl.opt.fixed;
+use mirl.opt.instance;
 use mirl.opt.unroll.spread.BUDGET;
 use mirl.pass.analysis.induction;
 use mirl.pass.analysis.induction.Inductions;
@@ -32,6 +39,7 @@ use mirl.target.folding.Folds;
 use mirl.target.folding.Reach;
 use mirl.target.layout;
 use TargetError: mirl.target.record.Error;
+use mirl.target.steps;
 
 use constants: mirl.ct.global;
 use mirl.transform.region;
@@ -39,22 +47,28 @@ use mirl.transform.region;
 # the instructions that test a counted loop's trip, a compare and a branch, which a copy whose outcome is known drops
 pub val TEST: usize = 2;
 
-# the most instructions a pass may hold for each `LEAST` it saves. a loop's test and its step are the least a copy of a
-# counted loop saves where its addresses take the step, and in a pass of 64 instructions that is about a twentieth of the
-# work, under which the growth, in caches every other loop shares, is not worth what the copies take out. no target
-# states the worth of a byte, so this is a choice, made here alone. it stands at a knee: over the 20 programs of
-# LangBench twice as many took no more out of any of them and only grew them, and half as many gave back a part of it in
-# eleven
+# the share of a trip's work copies save has to be `LEAST` in `PASS` of what the loop grows by, so a loop that grows
+# fifteen times over saves fifteen times the share of one that doubles. a loop's test and its step are the least a copy
+# of a counted loop saves where its addresses take the step, and doubling a loop of 32 instructions for them, about a
+# twentieth of the work, is as far as it goes. no target states the worth of a byte, so the ratio is a judgement and no
+# optimum, made here alone: half of it gives up instructions in half of LangBench's programs, and twice it takes more
+# out of two and grows others for nothing
 val PASS:  usize = 64;
 val LEAST: usize = 3;
 
-# whether copies pay for the code they add
+# the most trips one copy each may pay for (`pays`), where they leave nothing of the loop's body
+pub val TRIPS: u64 = (PASS / LEAST)::u64 + 1;
+
+# whether copies pay for the code they add: whether the share of a trip's work they save is at least `LEAST` in `PASS` of
+# the loop's relative growth. one rule for every form, as the saving is made on each trip and the growth is held once
 # ---
-# saved:  the instructions a pass of them takes fewer than the trips it runs took
-# length: the instructions a pass of them holds
+# saved:  the instructions a pass of the copies takes fewer than what they replace, over as many trips
+# trips:  the trips a pass runs
+# growth: how many times the loop's own length the code grows by
+# length: the instructions of the loop
 # ret:    whether they do, never where they save nothing
-pub fun pays(saved: usize, length: usize) bool {
-    ret saved * PASS >= length * LEAST && saved > 0;
+pub fun pays(saved: usize, trips: usize, growth: usize, length: usize) bool {
+    ret saved * PASS >= trips * length * growth * LEAST && saved > 0;
 }
 
 # the instructions of a loop's blocks as the rules that run once the code is legal leave them
@@ -93,6 +107,127 @@ pub fun steered(x: *region.Run, l: *Loops, ind: *Inductions, n: u32) usize {
         k     = k + 1;
     }
     ret saved;
+}
+
+# the instructions each trip of the full form saves: what the constants its copy knows make constant or decide
+# (`settled`), from each stepping parameter every edge into the loop passes one constant, and for each other stepping
+# parameter what `steered` counts but the test
+# ---
+# x:       the run over the function, the loop marked
+# l:       the function's loops
+# ind:     their inductions
+# n:       the loop
+# entries: the edges into its header from outside it, one or more
+# ret:     how many, or the allocator's refusal
+pub fun spelled(x: *region.Run, l: *Loops, ind: *Inductions, n: u32, entries: Slice[Source]) res[usize, allocator.Error] {
+    val head:  Block                 = loops.loop(l, n).header;
+    val list:  Slice[induction.Step] = induction.steps(ind, n);
+    var known: vector.Vector[Value]  = vector.init[Value](x.scratch);
+    var saved: usize                 = 0;
+    var k:     usize                 = 0;
+    for (k < list.size) {
+        val st: *induction.Step = ?list.data[k];
+        if (starts(x, entries, st.index)) {
+            val res_known: res[usize, allocator.Error] = vector.push[Value](?known, st.value);
+            if (sel res_known.err) { ret res_known; }
+        }
+        or (readers(x, head, st.next, st.value, st.step, 0) && readers(x, head, st.next, st.next, st.step, 0)) { saved = saved + 1; }
+        saved = saved + shared(x, head, st.next, st.value, st.step, 0);
+        k     = k + 1;
+    }
+    val res_settled: res[usize, allocator.Error] = settled(x, loops.body(l, n), head, entries.data[0], ?known);
+    if (sel res_settled.err) { ret res_settled; }
+    ret res[usize, allocator.Error].ok{saved + res_settled.ok};
+}
+
+# whether every edge into a loop passes one constant to parameter `k` of its header
+fun starts(x: *region.Run, entries: Slice[Source], k: u32) bool {
+    val first: Value = passed_by(x, entries.data[0], k);
+    var q:     usize = 1;
+    for (q < entries.size) {
+        if (passed_by(x, entries.data[q], k) != first) { ret false; }
+        q = q + 1;
+    }
+    ret constant(x, first);
+}
+
+# what an edge passes to parameter `k` of the block it enters
+fun passed_by(x: *region.Run, from: Source, k: u32) Value {
+    ret region.body_of(x).instructions.data[from.branch].edges.data[from.edge].arguments.data[k];
+}
+
+# the instructions of a loop that need not run where some values are constants: those without effect that read nothing
+# else but constants, each adding its result to the list, the loads of a fixed global at a constant place (`reads_fixed`)
+# and the branches on a constant
+# ---
+# x:      the run over the function
+# blocks: the loop's blocks
+# head:   its header
+# entry:  an edge into it from outside
+# known:  the values that are constants
+# ret:    how many, or the allocator's refusal
+fun settled(x: *region.Run, blocks: Slice[u32], head: Block, entry: Source, known: *vector.Vector[Value]) res[usize, allocator.Error] {
+    val b:     *Body = region.body_of(x);
+    var count: usize = 0;
+    var more:  bool  = true;
+
+    # a block may be listed ahead of one whose values it reads, so the blocks are read until none adds a value
+    for (more) {
+        more  = false;
+        count = 0;
+        var k: usize = 0;
+        for (k < blocks.size) {
+            var i: Instruction = b.blocks.data[blocks.data[k]].first;
+            for (i != NO_INSTRUCTION) {
+                val d: *InstructionData = ?b.instructions.data[i];
+                i = d.next;
+                if (d.opcode == table.CBR || d.opcode == table.SWITCH) {
+                    if (is_known(x, known, d.operands.data[0])) { count = count + 1; }
+                    cnt;
+                }
+                val opt_row: opt[*Row] = table.at(d.opcode);
+                if (sel opt_row.none)                                                              { cnt; }
+                if (!instance.plain(d, opt_row.some) || d.results.len != 1 || d.operands.len == 0) { cnt; }
+                if (!opt_row.some.effects.mergeable && !reads_fixed(x, head, entry, d))            { cnt; }
+                var all: bool  = true;
+                var j:   usize = 0;
+                for (j < d.operands.len && all) {
+                    all = is_known(x, known, d.operands.data[j]);
+                    j   = j + 1;
+                }
+                if (!all) { cnt; }
+                count = count + 1;
+                if (place_of(Slice[Value]{data: known.data, size: known.len}, d.results.data[0]) == known.len) {
+                    val res_known: res[usize, allocator.Error] = vector.push[Value](known, d.results.data[0]);
+                    if (sel res_known.err) { ret res_known; }
+                    more = true;
+                }
+            }
+            k = k + 1;
+        }
+    }
+    ret res[usize, allocator.Error].ok{count};
+}
+
+# whether an instruction loads a public number of a fixed global, from an address whose steps may move with the loop
+fun reads_fixed(x: *region.Run, head: Block, entry: Source, d: *InstructionData) bool {
+    val b: *Body = region.body_of(x);
+    if (d.opcode != table.LOAD || b.values.data[d.results.data[0]].secret) { ret false; }
+    var root: Value = steps.root_of(b, d.operands.data[0]);
+    val def:  Def   = b.values.data[root].def;
+    if (sel def.parameter) {
+        if (def.parameter.block != head) { ret false; }
+        root = passed_by(x, entry, def.parameter.index);
+    }
+    var lay:    layout.Layout = layout.of(x.c.t, ?x.c.m.types, basis.context_of(x.c.basis));
+    var r:      fixed.Reader  = fixed.Reader{m: x.c.m, f: x.f, b: b, l: ?lay, order: x.c.t.arch.order, scratch: x.scratch};
+    val opt_at: opt[fixed.At] = fixed.at(?r, root);
+    ret sel opt_at.some;
+}
+
+# whether a value is a constant or one of a list of values that are
+fun is_known(x: *region.Run, known: *vector.Vector[Value], v: Value) bool {
+    ret constant(x, v) || place_of(Slice[Value]{data: known.data, size: known.len}, v) < known.len;
 }
 
 # the moves a pass of copies saves that hand one parameter of a loop's header another's value, as `b = a` does in a loop

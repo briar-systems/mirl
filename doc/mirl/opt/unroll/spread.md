@@ -25,8 +25,8 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `MOST` | `u64` | `16` | the most trips one pass of a spread loop's copies runs, the full form's every trip or the lane form's ring |
-| `BUDGET` | `usize` | `512` | the most instructions all its copies hold together |
+| `MOST` | `u64` | `16` | the most trips one pass of the lane form's copies runs |
+| `BUDGET` | `usize` | `512` | the most instructions all the copies of a loop hold together, which bounds what the passes after them read |
 
 ## Types
 

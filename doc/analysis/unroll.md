@@ -42,18 +42,28 @@ saves is read off the loop as it stands:
   are counted by following the header's arguments back through the trips of a pass: what one trip moves times the trips,
   less what the whole pass moves.
 
-`pays` weighs the sum against the instructions of a pass. A pass may hold `PASS` instructions for each `LEAST` it saves.
-`LEAST` is the test and one step, the least a copy of a counted loop over arrays saves, and at `PASS` that is one in
-twenty one. The line is a choice, as no target states what a byte of code is worth, and it is where a loop that saves no
-more than that has always stopped being copied. A loop that saves more is copied at a greater length.
+A loop of known trips that runs as one copy per trip knows more. Each stepping parameter that starts at a constant is a
+constant in each copy, so a trip saves every instruction that reads nothing but constants then, the loads of a fixed
+global at such an address and the branches on one (`spelled`).
 
-Each form asks it of its own pass. The pair form asks it of two copies. The ring asks it of what it saves over two
-passes of the pair form, since those are what it would replace. The once form drops no test, so it saves only moves, and
-a loop that hands nothing along is left as it is. The full form for a loop with other exits drops each trip's test. A
-scan drops its whole header. `BUDGET` bounds the instructions all the copies hold
-together. A loop the pair form copies reaches it only where a pass saves 24. The full form is different: `pays` weighs a
-trip's saving against a trip's length, which says nothing of the trips, so a loop of a few long trips can pass it and be
-left by `BUDGET` alone. Six loops of mach 8.28.0 are, and none of LangBench.
+`pays` weighs the saving against the growth: the share of a trip's work that is saved has to be at least `LEAST` in
+`PASS` of the loop's relative growth. The saving is made on every trip and the growth is held once, so a loop that grows
+fifteen times over has to save fifteen times the share of one that doubles. `LEAST` is the test and one step, the least
+a copy of a counted loop over arrays saves. The ratio is a judgement, as no target states what a byte of code is worth,
+and it leaves the pair form of such a loop where it has always stopped.
+
+| form | what it stands in place of | growth, in the loop's length |
+|---|---|---|
+| once, pair | the loop | 1 |
+| ring of `WAYS` | the pair form, whose saving comes off its own | `WAYS` less 2 |
+| full, of a loop with other exits or a scan | the loop, which goes | its trips less 1 |
+
+The once form drops no test, so it saves only moves, and a loop that hands nothing along is left as it is. The pair form
+takes no loop with other exits, so the full form of one is weighed against the loop alone. A trip saves at most its
+whole body, so no loop of more than `TRIPS` trips can pay for a copy of each.
+
+`BUDGET` bounds the instructions all the copies hold together for the sake of the passes after them. It is no part of the
+choice: no loop of mach, LangBench or the corpus that pays reaches it.
 
 The count does not ask what the copies hold in registers. A pass holds two trips' values at once only where a later pass
 moves them together, which is that pass's to price, as packing does (`mirl.opt.pack.held`).
@@ -125,8 +135,8 @@ chain of copies, one per trip. each trip's stepping parameter is the start plus 
 is known at the parameter's width and the compare's signedness: the copies whose test stays jump on to the next
 copy, the first whose test leaves only leaves, and the loop itself goes. each copy's stepping parameter is the
 constant its trip reads, and each copy keeps every other exit as a branch out of it, so the chain leaves after
-exactly the trips the loop left after, at the exit it left at. it takes a loop whose trips are at most MOST and whose
-copies hold at most BUDGET instructions together, as the lane form's chain does. its exits may leave to several blocks, each entered from the
+exactly the trips the loop left after, at the exit it left at. it takes a loop whose trips are at most TRIPS and whose
+copies hold at most BUDGET instructions together. its exits may leave to several blocks, each entered from the
 loop alone, as a `brk` and the test leave to blocks of their own: a value read after it is read through parameters
 of those blocks and, where paths from several of them join, of the block they join at (`mirl.transform.region.close`).
 
@@ -146,7 +156,7 @@ a scan can also give the full form its trips. the header alone leaves, when an o
 the one entry starts at a fixed global's address and the latch advances the pointer by one byte, or an index from
 zero by one on an unchanged base. in either case the address on trip `j` is byte `j` of the global. `scan_of` reads
 only a packed byte initializer, stopping at the first match, before any secret byte, at the end of the object or
-after MOST + 1 tests. a match at `j` gives `j` trips and one last header, even for `j` zero. the same copy budget
+after TRIPS + 1 tests. a match at `j` gives `j` trips and one last header, even for `j` zero. the same copy budget
 applies. the copies keep the effects of each trip and the last header, and no parameter is made constant by the plan.
 
 ## The lane form
