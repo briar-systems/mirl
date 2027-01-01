@@ -55,7 +55,7 @@ and it leaves the pair form of such a loop where it has always stopped.
 | form | what it stands in place of | growth, in the loop's length |
 |---|---|---|
 | once, pair | the loop | 1 |
-| ring of `WAYS` | the pair form, whose saving comes off its own | `WAYS` less 2 |
+| ring of `WAYS`, where a pass saves more than two of the pair form | the loop | `WAYS` less 1 |
 | full, of a loop with other exits or a scan | the loop, which goes | its trips less 1 |
 
 The once form drops no test, so it saves only moves, and a loop that hands nothing along is left as it is. The pair form
