@@ -71,6 +71,8 @@ Uses types from [`mirl.ir.opcode.row`](opcode/row.md).
 | [`result`](#result) | the result of an instruction at a position, none past its last |
 | [`prove`](#prove) | add a proof to a function's table (doc/analysis/proofs.md), entered at block `entry`, or at none for a proof that holds nowhere (`function.NO_PROOF_ENTRY`) |
 | [`promise`](#promise) | add the proof of a promise of a function's declaration to its table (doc/analysis/proofs.md): parameter `k`, which the declaration promises apart, is apart for the whole call, so the proof is entered at the entry block |
+| [`arrives`](#arrives) | state which parameter of a placed entry (`place_entry`) is the one promise's proof `proof` is of, whole in one piece |
+| [`declared`](#declared) | the position in the signature of the parameter the entry's parameter `at` is, which the declaration's facts name: its own until the abi legalisation places the entry, and then the one of the promise whose proof says it arrives there, none where no proof does |
 | [`hold`](#hold) | add the proof of a held result to a function's table (doc/analysis/proofs.md): value `v`, which a callee's result became, holds a fresh pointer at the members `at` go down, entered at the entry block |
 | [`stands`](#stands) | whether value `v` stands in body `b`: a result of a placed instruction or a parameter of a block not erased |
 | [`holds_proof`](#holds_proof) | whether proof `k` of body `b` holds anywhere: its entry not erased, and a held result's value standing |
@@ -335,7 +337,8 @@ pub fun place_entry(m: *Module, f: Function, places: Slice[Placed]) err[Error]
 ```
 
 state where a function's entry parameters arrive, one place per parameter,
-once the abi legalisation has made them its pieces
+once the abi legalisation has made them its pieces. no piece is a promised
+parameter until `arrives` says so
 
 | Parameter | |
 | :--- | :--- |
@@ -452,6 +455,32 @@ the declaration promises apart, is apart for the whole call, so the proof is ent
 | `f` | the function |
 | `k` | the parameter's position |
 | **returns** | the proof, by its place in the table, or why it was refused: a parameter the declaration does not promise apart, a body with no entry block, or a table with no place free (`filed`) |
+
+### arrives
+
+```mach
+pub fun arrives(m: *Module, f: Function, proof: u32, at: u32) err[Error]
+```
+
+state which parameter of a placed entry (`place_entry`) is the one promise's proof `proof` is of, whole in one piece
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `f` | the function |
+| `proof` | the proof, by its place in the table |
+| `at` | the position of the entry's parameter |
+| **returns** | ok, or why it was refused: a proof that is no promise's, or an entry not placed or of no such parameter |
+
+### declared
+
+```mach
+pub fun declared(b: *Body, at: u32) opt[u32]
+```
+
+the position in the signature of the parameter the entry's parameter `at` is, which the declaration's facts name: its
+own until the abi legalisation places the entry, and then the one of the promise whose proof says it arrives there,
+none where no proof does
 
 ### hold
 
