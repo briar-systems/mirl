@@ -173,6 +173,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
+| [`shortened`](#shortened) | how many instructions fewer some blocks hold once the code is legal and each bit select and majority in them has taken its shorter form, each of which takes one fewer, so a pass that weighs code by its length ahead of that weighs the code there will be whichever way a source spells one |
 | [`settle`](#settle) | simplify the instructions `seeds` of one function and what their rewrites reach, as common subexpression elimination asks of the operations its merges left with one value for both operands |
 
 ---
@@ -184,6 +185,25 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | `ALGEBRAIC` | `Pass` | `Pass{...}` | the pass: it adds and removes instructions and never touches the graph |
 
 ## Functions
+
+### shortened
+
+```mach
+pub fun shortened(c: *Context, f: Function, scratch: *std.allocator.Allocator, blocks: Slice[u32]) res[usize, mirl.pass.refusal.Error]
+```
+
+how many instructions fewer some blocks hold once the code is legal and each bit select and majority in them has taken
+its shorter form, each of which takes one fewer, so a pass that weighs code by its length ahead of that weighs the code
+there will be whichever way a source spells one. an integer of no width the target computes at counts as it stands,
+since the legalisations may yet carry it at a width that has an and-not
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the run |
+| `f` | the function |
+| `scratch` | storage the answer needs while it is made |
+| `blocks` | the blocks |
+| **returns** | how many, or why the target could not be read |
 
 ### settle
 

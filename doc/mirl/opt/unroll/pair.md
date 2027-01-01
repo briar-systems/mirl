@@ -25,7 +25,7 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `WAYS` | `u64` | `4` | the copies a pass of a loop carrying a reduction runs, where they fit `SIZE` twice over as a pair does and its stepping parameter counts that far (`counts`): one chain of a reduction per copy, so as many partial results are in flight as an add of a few cycles' latency issued a few times a cycle keeps busy |
+| `WAYS` | `u64` | `4` | the copies a pass of a loop carrying a reduction runs, where they pay (`mirl.opt.unroll.saving`) and its stepping parameter counts that far (`counts`): one chain of a reduction per copy, so as many partial results are in flight as an add of a few cycles' latency issued a few times a cycle keeps busy |
 
 ## Types
 
