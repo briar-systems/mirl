@@ -148,6 +148,15 @@ passed the one. the chains keep exactly the result of the one where the operatio
 relaxation grants a float sum. a debug record of the pass loop that read the one reads nothing, as no value there
 holds the reduction whole.
 
+a loop whose every trip makes a call runs as many copies, and keeps one chain for a reduction a register holds across the
+call (`join_held`, by `mirl.opt.hoist.preserved`, the registers of the chain's bank the call's convention preserves over
+its width). a chain per copy buys time where the next operation waits for the last one's result. a trip that calls and
+returns takes longer than one operation on registers, so nothing waits, and every further chain is one more value to hold
+across every call. where the convention preserves no register the chain could take, as sysv64 preserves no float or
+vector one, the chain is stored and loaded again on every trip, which takes longer than the trip does, and each copy
+keeps a chain of its own. the other chain costs no instruction there, as each copy stores and loads one either way. no
+target states a latency, so this rests on measurements (mirl#1737) and not on a figure.
+
 ## The once form
 
 any other loop is copied once where that pays. every back edge of the loop then enters the copy's header and every back edge of

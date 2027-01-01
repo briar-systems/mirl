@@ -63,6 +63,7 @@ Uses types from [`mirl.ir.module`](../ir/module.md), [`mirl.pass.refusal`](../pa
 | :--- | :--- |
 | [`bank_of`](#bank_of) | the bank a value of a type is held in |
 | [`registers`](#registers) | the registers of each bank a value may take: of the class of single registers of the bank with the most, those the build's selection admits that hold no fixed role and the convention does not reserve |
+| [`preserved`](#preserved) | the registers a value of a type stays in across a call: those of its bank the build's selection admits that the call's convention preserves over the value's width |
 | [`peak`](#peak) | the most values of each bank live at once at any point of a loop's blocks, by a walk back through each block from the values live out of it |
 
 ---
@@ -106,6 +107,22 @@ build's selection admits that hold no fixed role and the convention does not res
 | `scratch` | where the count of each class goes |
 | `out` | a count for each bank, `GENERAL` and `OTHER` |
 | **returns** | ok, or the allocator's refusal |
+
+### preserved
+
+```mach
+pub fun preserved(c: *Context, call: *InstructionData, ty: Type) res[opt[u32], mirl.pass.refusal.Error]
+```
+
+the registers a value of a type stays in across a call: those of its bank the build's selection admits that the call's
+convention preserves over the value's width
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the run of passes |
+| `call` | the call |
+| `ty` | the type |
+| **returns** | how many, none where the target states no registers, no convention of the call's or no size of the type, or why the call could not be read |
 
 ### peak
 

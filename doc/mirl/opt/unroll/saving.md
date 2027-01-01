@@ -20,6 +20,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.transform.r
 | [`pays`](#pays) | whether copies pay for the code they add: whether the share of a trip's work they save is at least `LEAST` in `PASS` of the loop's relative growth |
 | [`whole`](#whole) | whether one copy per trip pays over the loop, which goes |
 | [`measured`](#measured) | measure a trip of a loop, its blocks as the rules that run once the code is legal leave them (`mirl.opt.algebraic.shortened`) |
+| [`passed`](#passed) | whether every trip of loop `n` runs its block `k` |
 | [`steered`](#steered) | the instructions each copy but the first of a counted loop saves where its trip's test is known: the test, the step of each stepping parameter whose readers take the steps of the trips before in their own instruction (`readers`), and the sums with another value on the way from one to such readers (`shared`) |
 | [`spelled`](#spelled) | the instructions each trip of the full form saves: what the constants its copy knows make constant or decide (`settled`), from each stepping parameter every edge into the loop passes one constant, and for each other stepping parameter what `steered` counts but the test |
 | [`moved`](#moved) | the moves a pass of copies saves, as a copy reads the values handed along under the names the trip before gave them and only the pass's end moves those still held as another parameter |
@@ -137,6 +138,14 @@ measure a trip of a loop, its blocks as the rules that run once the code is lega
 | `l` | the function's loops |
 | `n` | the loop |
 | **returns** | the trip, none for a loop that holds a slot or an inline assembly item or whose two copies pass `BUDGET`, or why the target could not be read |
+
+### passed
+
+```mach
+pub fun passed(l: *Loops, n: u32, dom: *Dominance, k: u32) bool
+```
+
+whether every trip of loop `n` runs its block `k`
 
 ### steered
 
