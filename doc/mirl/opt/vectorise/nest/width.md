@@ -37,6 +37,7 @@ pub rec Chosen {
     entry:   i64;
     trip:    i64;
     around:  i64;
+    bits:    u32;
 }
 ```
 
@@ -50,6 +51,7 @@ what choosing the lanes of a nest found
 | `entry` | `i64` | the instructions ahead of the levels, for as many outer trips as the narrowest of them runs at once, in the measure of `Work`, as the two after it are |
 | `trip` | `i64` | what each inner trip saves that many outer trips at it |
 | `around` | `i64` | what the rest of an outer trip saves them, below zero where it loses |
+| `bits` | `u32` | the width the three are weighed at (`weighed_at`) |
 
 ## Functions
 

@@ -17,6 +17,8 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`entering_of`](#entering_of) | the edge into loop `n`'s header from outside it, none where there is not exactly one |
 | [`placement`](#placement) | the outermost loop around loop `n`, `n` included, that defines none of `values`, every loop from `n` out to it entered by one edge: a computation of them made ahead of that loop's edge in runs once where it would run on every entry of `n` |
 | [`deeper`](#deeper) | of two loops around the loop taken, the one deeper in the nest, which the other holds or is |
+| [`address_bits`](#address_bits) | the width of an address in a space, none where the target states none |
+| [`width_of`](#width_of) | the width of address `v`, none where it is none or the target states none (`address_bits`) |
 | [`pointer_wide`](#pointer_wide) | whether the stepping parameter is as wide as an address in the space of a stream's base, the word the guard reads addresses at, which a loop of a narrower counter is refused for |
 | [`comparison_of`](#comparison_of) | whether value `v` is the result of a comparison |
 | [`combines`](#combines) | whether instruction `i` of the trip combines conditions (`condition_bits`), an operation the vector loop carries |
@@ -103,6 +105,22 @@ pub fun deeper(x: *Run, a: u32, b: u32) u32
 ```
 
 of two loops around the loop taken, the one deeper in the nest, which the other holds or is
+
+### address_bits
+
+```mach
+pub fun address_bits(x: *Run, space: u32) opt[u32]
+```
+
+the width of an address in a space, none where the target states none
+
+### width_of
+
+```mach
+pub fun width_of(x: *Run, v: Value) opt[u32]
+```
+
+the width of address `v`, none where it is none or the target states none (`address_bits`)
 
 ### pointer_wide
 
