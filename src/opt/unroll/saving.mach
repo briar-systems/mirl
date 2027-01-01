@@ -1,0 +1,300 @@
+# what copying a loop saves (doc/analysis/unroll.md): the instructions a pass of its copies takes fewer than the trips it
+# stands for, read off the loop as it stands, and whether that pays for the code the copies add
+
+use std.collections.slice.Slice;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.opcode.row.Immediate;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Shape;
+use mirl.ir.value.Def;
+use mirl.opt.algebraic;
+use mirl.opt.unroll.spread.BUDGET;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.refusal;
+use mirl.target.basis;
+use mirl.target.basis.Basis;
+use mirl.target.folding.Folds;
+use mirl.target.folding.Reach;
+use mirl.target.layout;
+use TargetError: mirl.target.record.Error;
+
+use constants: mirl.ct.global;
+use mirl.transform.region;
+
+# the instructions that test a counted loop's trip, a compare and a branch, which a copy whose outcome is known drops
+pub val TEST: usize = 2;
+
+# the most instructions a pass may hold for each `LEAST` it saves. a loop's test and its step are the least a copy of a
+# counted loop saves where its addresses take the step, and a pass of 64 instructions is where that is one in twenty one,
+# about a twentieth of the work. under that the growth, which the caches hold and every other loop shares, is not worth
+# what the copies take out. it is a choice, no target states the worth of a byte, and it is the one place it is made
+val PASS:  usize = 64;
+val LEAST: usize = 3;
+
+# whether copies pay for the code they add
+# ---
+# saved:  the instructions a pass of them takes fewer than the trips it runs took
+# length: the instructions a pass of them holds
+# ret:    whether they do, never where they save nothing
+pub fun pays(saved: usize, length: usize) bool {
+    ret saved * PASS >= length * LEAST && saved > 0;
+}
+
+# the instructions of a loop's blocks as the rules that run once the code is legal leave them
+# (`mirl.opt.algebraic.shortened`)
+# ---
+# x:      the run over the function
+# blocks: the loop's blocks
+# ret:    how many, none for a loop that holds a slot or an inline assembly item, or whose two copies pass `BUDGET`, or
+#         why the target could not be read
+pub fun length(x: *region.Run, blocks: Slice[u32]) res[opt[usize], refusal.Error] {
+    val opt_count: opt[usize] = region.count(x, blocks, BUDGET / 2);
+    if (sel opt_count.none) { ret res[opt[usize], refusal.Error].ok{opt_count}; }
+    val res_fewer: res[usize, refusal.Error] = algebraic.shortened(x.c, x.f, x.scratch, blocks);
+    if (sel res_fewer.err) { ret res[opt[usize], refusal.Error].err{res_fewer.err}; }
+    ret res[opt[usize], refusal.Error].ok{opt[usize].some{opt_count.some - res_fewer.ok}};
+}
+
+# the instructions each copy but the first of a counted loop saves where its trip's test is known: the test, the step of
+# each stepping parameter whose readers take the steps of the trips before in their own instruction (`readers`), and the
+# sums with another value on the way from one to such readers (`shared`)
+# ---
+# x:   the run over the function, the loop marked
+# l:   the function's loops
+# ind: their inductions
+# n:   the loop, counted
+# ret: how many
+pub fun steered(x: *region.Run, l: *Loops, ind: *Inductions, n: u32) usize {
+    val head:  Block                 = loops.loop(l, n).header;
+    val list:  Slice[induction.Step] = induction.steps(ind, n);
+    var saved: usize                 = TEST;
+    var k:     usize                 = 0;
+    for (k < list.size) {
+        val st: *induction.Step = ?list.data[k];
+        if (readers(x, head, st.next, st.value, st.step, 0) && readers(x, head, st.next, st.next, st.step, 0)) { saved = saved + 1; }
+        saved = saved + shared(x, head, st.next, st.value, st.step, 0);
+        k     = k + 1;
+    }
+    ret saved;
+}
+
+# the moves a pass of copies saves that hand one parameter of a loop's header another's value, as `b = a` does in a loop
+# that shifts its state along: a trip moves each, while a copy reads the values under the names the trip before gave
+# them and only the pass's end moves those still held as another parameter
+# ---
+# x:    the run over the function
+# l:    the function's loops
+# n:    the loop
+# ways: the copies of a pass
+# ret:  how many, none for a loop of several latches
+pub fun moved(x: *region.Run, l: *Loops, n: u32, ways: usize) usize {
+    if (loops.latches(l, n).size != 1) { ret 0; }
+    val one:  usize = shifted(x, l, n, 1);
+    val pass: usize = shifted(x, l, n, ways);
+    if (pass >= one * ways) { ret 0; }
+    ret one * ways - pass;
+}
+
+# how many parameters of a loop's header hold, after a number of trips, what another held ahead of them
+fun shifted(x: *region.Run, l: *Loops, n: u32, trips: usize) usize {
+    val b:      *Body            = region.body_of(x);
+    val head:   Block            = loops.loop(l, n).header;
+    val branch: *InstructionData = ?b.instructions.data[b.blocks.data[loops.latches(l, n).data[0]].last];
+    var e:      usize            = 0;
+    for (e < branch.edges.len && branch.edges.data[e].block != head) { e = e + 1; }
+    val params: Slice[Value] = Slice[Value]{data: b.blocks.data[head].parameters.data, size: b.blocks.data[head].parameters.len};
+    val passed: *Value       = branch.edges.data[e].arguments.data;
+    var count:  usize        = 0;
+    var k:      usize        = 0;
+    for (k < params.size) {
+        # back through the trips, from the parameter read after the last one
+        var at:   usize = k;
+        var trip: usize = 0;
+        for (trip < trips && at < params.size) {
+            at   = place_of(params, passed[at]);
+            trip = trip + 1;
+        }
+        if (at < params.size && at != k) { count = count + 1; }
+        k = k + 1;
+    }
+    ret count;
+}
+
+# where a list first holds a value, its length where it holds none
+fun place_of(list: Slice[Value], v: Value) usize {
+    var k: usize = 0;
+    for (k < list.size && list.data[k] != v) { k = k + 1; }
+    ret k;
+}
+
+# the operations followed from a stepping parameter to an access: a sum with the row and one with the column, the
+# scaling by the element's size and the address step
+val CHAIN: u32 = 4;
+
+# whether every instruction of the loop that reads a value moving with a stepping parameter is the parameter's step, its
+# test or the making of an address an access takes a trip's steps past as a displacement, so copies after the first need
+# no such value of their own
+# ---
+# x:    the run over the function, the loop marked
+# head: the loop's header
+# next: the sum the parameter steps to
+# v:    the value
+# by:   what a trip adds to it, in its own units
+# deep: the operations between the parameter and it
+fun readers(x: *region.Run, head: Block, next: Value, v: Value, by: i64, deep: u32) bool {
+    val b: *Body = region.body_of(x);
+    var k: usize = 0;
+    for (k < b.values.data[v].uses.len) {
+        val i: Instruction = b.values.data[v].uses.data[k].instruction;
+        if (region.within(x, i) && !takes(x, head, next, v, by, deep, ?b.instructions.data[i])) { ret false; }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# the sums of a value moving with a stepping parameter and one that is no constant, as an index past a base, whose readers
+# all take a trip's steps as a displacement, so the copies read the first one's. a sum with a constant is a displacement
+# itself, and so no instruction to save
+fun shared(x: *region.Run, head: Block, next: Value, v: Value, by: i64, deep: u32) usize {
+    if (deep == CHAIN) { ret 0; }
+    val b:     *Body = region.body_of(x);
+    var count: usize = 0;
+    var k:     usize = 0;
+    for (k < b.values.data[v].uses.len) {
+        val i: Instruction      = b.values.data[v].uses.data[k].instruction;
+        val d: *InstructionData = ?b.instructions.data[i];
+        k = k + 1;
+        if (!region.within(x, i) || d.results.len != 1 || d.results.data[0] == next) { cnt; }
+        val opt_by: opt[i64] = passes(x, v, by, d);
+        if (sel opt_by.none) { cnt; }
+        val r: Value = d.results.data[0];
+        if (d.opcode == table.ADD || d.opcode == table.SUB) {
+            if (!constant(x, d.operands.data[0]) && !constant(x, d.operands.data[1]) && readers(x, head, next, r, opt_by.some, deep + 1)) { count = count + 1; }
+        }
+        count = count + shared(x, head, next, r, opt_by.some, deep + 1);
+    }
+    ret count;
+}
+
+# whether instruction `d`, which reads `v`, needs no sum of its own for the trips before it
+fun takes(x: *region.Run, head: Block, next: Value, v: Value, by: i64, deep: u32, d: *InstructionData) bool {
+    val b: *Body = region.body_of(x);
+
+    # the branch back or out of the loop
+    if (d.edges.len != 0) {
+        var e: usize = 0;
+        for (e < d.edges.len) {
+            val to:     Block        = d.edges.data[e].block;
+            val passed: Slice[Value] = Slice[Value]{data: d.edges.data[e].arguments.data, size: d.edges.data[e].arguments.len};
+            if (to != head && x.inside.data[to] && place_of(passed, v) < passed.size) { ret false; }
+            e = e + 1;
+        }
+        ret true;
+    }
+
+    if (d.opcode == table.LOAD)  { ret named(x, v, by, false); }
+    if (d.opcode == table.STORE) { ret d.operands.data[1] != v && named(x, v, by, true); }
+    if (d.results.len != 1)      { ret false; }
+    val r: Value = d.results.data[0];
+
+    # the step itself, and the test a copy drops, which a branch alone reads
+    if (r == next) { ret true; }
+    if (d.opcode == table.EQ || d.opcode == table.NE || d.opcode == table.LT_U || d.opcode == table.LT_S || d.opcode == table.LE_U || d.opcode == table.LE_S) {
+        ret b.values.data[r].uses.len == 1 && b.instructions.data[b.values.data[r].uses.data[0].instruction].edges.len != 0;
+    }
+
+    if (deep == CHAIN) { ret false; }
+    val opt_by: opt[i64] = passes(x, v, by, d);
+    if (sel opt_by.none) { ret false; }
+    ret readers(x, head, next, r, opt_by.some, deep + 1);
+}
+
+# what a trip adds to the result of an operation on the way to an address, given what it adds to the operand `v`: a sum
+# with a value the loop does not make, a scaling by a constant or an address step, none for any other
+fun passes(x: *region.Run, v: Value, by: i64, d: *InstructionData) opt[i64] {
+    val none: opt[i64] = opt[i64].none{};
+    if (d.opcode == table.PTR_MEMBER) { ret opt[i64].some{by}; }
+    if (d.operands.len != 2)          { ret none; }
+    val first: bool  = d.operands.data[0] == v;
+    var other: Value = d.operands.data[0];
+    if (first)      { other = d.operands.data[1]; }
+    if (other == v) { ret none; }
+
+    if (d.opcode == table.ADD || (d.opcode == table.SUB && first)) {
+        if (made_within(x, other)) { ret none; }
+        ret opt[i64].some{by};
+    }
+    if (d.opcode == table.SHL || d.opcode == table.MUL) {
+        val opt_scale: opt[i64] = constants.constant_of(x.c.m, region.body_of(x), other);
+        if (sel opt_scale.none)                                  { ret none; }
+        if (d.opcode == table.MUL)                               { ret opt[i64].some{(by::u64 * opt_scale.some::u64)::i64}; }
+        if (!first || opt_scale.some < 0 || opt_scale.some > 62) { ret none; }
+        ret opt[i64].some{(by::u64 << opt_scale.some::u64)::i64};
+    }
+
+    # an address step by it, or from it
+    if (d.opcode == table.PTR_ADD || (d.opcode == table.PTR_INDEX && first)) { ret opt[i64].some{by}; }
+    if (d.opcode != table.PTR_INDEX)                                         { ret none; }
+    val imm: Immediate = d.immediates.data[0];
+    if (!(sel imm.ty)) { ret none; }
+    val opt_space: opt[u32] = space_of(x, d.results.data[0]);
+    if (sel opt_space.none) { ret none; }
+    var lay:        layout.Layout         = layout.of(x.c.t, ?x.c.m.types, basis.context_of(x.c.basis));
+    val res_stride: res[u64, TargetError] = layout.stride(?lay, imm.ty, opt_space.some);
+    if (sel res_stride.err) { ret none; }
+    ret opt[i64].some{(by::u64 * res_stride.ok)::i64};
+}
+
+# whether a value is a constant
+fun constant(x: *region.Run, v: Value) bool {
+    val def: Def = region.body_of(x).values.data[v].def;
+    ret sel def.constant;
+}
+
+# whether an instruction of the loop makes a value, or a block of it takes the value as a parameter
+fun made_within(x: *region.Run, v: Value) bool {
+    val def: Def = region.body_of(x).values.data[v].def;
+    if (sel def.result)    { ret region.within(x, def.result.instruction); }
+    if (sel def.parameter) { ret x.inside.data[def.parameter.block]; }
+    ret false;
+}
+
+# the address space a pointer points into, none for any other value
+fun space_of(x: *region.Run, v: Value) opt[u32] {
+    val res_shape: res[Shape, type_table.Error] = type_table.shape(?x.c.m.types, region.body_of(x).values.data[v].type);
+    if (sel res_shape.err)           { ret opt[u32].none{}; }
+    if (!(sel res_shape.ok.pointer)) { ret opt[u32].none{}; }
+    ret opt[u32].some{res_shape.ok.pointer.space};
+}
+
+# whether an access names a number of bytes past address `v` in its own operand (`mirl.target.folding`). where it takes
+# no index beside them, the walk of an array by a pointer leaves it none (`mirl.opt.walk`)
+fun named(x: *region.Run, v: Value, past: i64, store: bool) bool {
+    val opt_folds: opt[Folds]  = x.c.folds;
+    val opt_basis: opt[*Basis] = x.c.basis;
+    if (sel opt_folds.none) { ret false; }
+    if (sel opt_basis.none) { ret false; }
+    val opt_space: opt[u32] = space_of(x, v);
+    if (sel opt_space.none) { ret false; }
+    var lay:      layout.Layout              = layout.of(x.c.t, ?x.c.m.types, basis.context_of(x.c.basis));
+    val res_bits: res[opt[u32], TargetError] = layout.address_bits(?lay, opt_space.some);
+    if (sel res_bits.err)     { ret false; }
+    if (sel res_bits.ok.none) { ret false; }
+    val folds: Folds = opt_folds.some;
+    ret folds(opt_basis.some, Reach{disp: past, index: false, scale: 0, store: store, bits: res_bits.ok.some});
+}
