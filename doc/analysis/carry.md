@@ -106,6 +106,10 @@ the place than the last trip stored, and a handler of the fault that reads it se
 to a signal handler or another thread. An order between accesses of two agents needs an atomic or a fence
 ([ir.md §6.5](../ir.md)), and one of those in the loop touches every place, so the stores stay.
 
+Whether the other accesses of the loop, the storage of the place and the end of the loop let its stores leave is
+asked of `mirl.opt.leave`. Versioning a loop on its fields asks it too, ahead of a test that would hold those accesses
+apart ([fields](fields.md)).
+
 The pass decides which stores may leave before carrying any place. The header rule above can pass a store that
 will leave the loop. If a store must stay after all, the pass repeats the entry proofs with that store in place
 until none changes.
