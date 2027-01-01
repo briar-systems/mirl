@@ -62,7 +62,7 @@ return passes a secret the call's result does not hold, and where an argument is
 its address space states is not free (`mirl.target.capability.Passing`), read for a whole object or a parameter
 passed on and for any other pointer apart (`whole`). such a call states a requirement or a refusal of passing, as
 SPIR-V's call of part of a Workgroup variable needs VariablePointers, which the expansion would hide, so whether a
-module is accepted and what it needs never follow the size rule or the build's optimisation. a replaceable callee, one with
+module is accepted and what it needs never follow the rule or the build's optimisation. a replaceable callee, one with
 no body here and one reached through an unknown pointer are no direct call the unit follows and stay calls, a call through a
 function type marked constant time among them: the declaration it states its callee keeps (`Metadata.stated`) names
 no body to copy.
