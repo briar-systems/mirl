@@ -68,6 +68,7 @@
 | :--- | :--- |
 | [`fields/`](fields/README.md) | loop versioning for invariant field loads, the pass `FIELDS`: a loop that reloads what a record holds on every trip, since a store of it might land there, is entered on a test that the bytes its stores reach share none with the bytes it reads that way, and the loads the test holds apart run once ahead of it |
 | [`ifconvert/`](ifconvert/README.md) | if-conversion: a branch whose arms only compute values for the block they join becomes a `select` of each value |
+| [`inline/`](inline/README.md) | call selection and expansion |
 | [`pack/`](pack/README.md) | the packing of isomorphic operations of one block into vector operations (doc/analysis/pack.md) |
 | [`split/`](split/README.md) | scalar replacement of aggregates: a stack slot is taken apart into one slot per piece of it its accesses reach, which promotion then takes out of memory one by one |
 | [`unroll/`](unroll/README.md) | loop unrolling, the pass `UNROLL`: an innermost loop that pays for it is copied, so a trip of the copied loop runs its body two or more times |
