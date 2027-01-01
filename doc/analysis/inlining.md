@@ -26,17 +26,27 @@ the call is expected to have, times what one run of it gives back, are at least 
   function is entered once for the callers the unit cannot see, and as often again as the calls of it in the unit
   run, so the count is carried down the call graph. the cube root of that count is what the rule expects. the count
   puts calls in the right order but multiplies a guess at every loop, branch and call it passes, and over four
-  programs counted as they ran, the real runs rose by about the cube root of it.
+  programs counted as they ran, the real runs rose by about the cube root of it. no call is expected to run more than
+  4 times (`MOST`), as often as one in a loop under a loop.
 
 so a call run once for each entry of the unit is expanded where its copy adds up to 12 instructions, one in a loop where it
 adds up to 24, and one in a loop of a function called from a loop where it adds up to 48, and nothing else asks how
 deep a call stands or how small a callee is.
 
+the bound on the runs is what bounds a unit's growth. code copied into a function is copied again wherever that function
+is, and a count that rose at every level of a chain of calls would pay for ever larger copies, so the chain would grow by
+a factor at each. with the bound no call adds more than 48 instructions as the rule sizes them, however deep it stands. a
+call a copy brings along was decided in the callee and is not asked of again (`reasked`), so the calls a unit was written
+with are all that add, and it grows at most in proportion to them. a callee that states `always` is outside this, as it
+is copied whatever it adds.
+
 where direct calls are all that names a unit function (`linkage.unit`, `mirl.pass.analysis.named`), copies at every one of
 them leave nothing naming it, and the erasure of unit functions (`mirl.opt.prune`) takes its body. so the copies are
 also made where the runs expected of all its calls together pay for what the copies add beyond that body
-(`whole_calls`). with one such call they add nothing, and it is expanded at any size. a function in a recursion is left
-out, as its copies call it again. a callee other units may name keeps its body whatever this unit does.
+(`whole_calls`). that is decided once for the callee and holds for every call of it (`everywhere`), as the body goes
+only if no call is left. with one such call the copies add nothing, and it is expanded at any size. a function in a
+recursion is left out, as its copies call it again. a callee other units may name keeps its body whatever this unit
+does.
 
 the walk down the call graph takes each recursion as one function, entered as often as calls from outside it enter any of
 its members. the calls inside it carry nothing on, so the walk ends on every graph. the counts are sums that stop

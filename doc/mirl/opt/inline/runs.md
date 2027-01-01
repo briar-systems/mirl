@@ -16,7 +16,8 @@ that count is right in which calls run more and wrong in by how much: each loop,
 and the guesses multiply. counted over the mach compiler, LangArena, a document renderer and an interpreter, how often
 calls really ran rose as the 0.35th, 0.37th, 0.64th and 0.10th power of it, 0.37 taken together, and no lower for
 calls deeper in loops or further down the call graph, so it is no one step that overstates. the runs a call is
-expected to have are therefore the cube root of its count (`expected`).
+expected to have are therefore the cube root of its count (`expected`), and at most MOST, past which more guesses say
+nothing more of it.
 
 cost: one scan of each function that makes a call, its blocks weighed once.
 
