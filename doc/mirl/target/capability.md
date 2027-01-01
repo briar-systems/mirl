@@ -97,7 +97,8 @@ Uses types from [`mirl.ir.form`](../ir/form.md).
 | [`LongDivision`](#longdivision) | `tag` | whether a target divides a two-word dividend by a word divisor |
 | [`Division`](#division) | `rec` | the native integer division and remainder |
 | [`Rotate`](#rotate) | `rec` | the native integer rotates, by a constant count and by a count in a register, each count taken modulo the width |
-| [`Arithmetic`](#arithmetic) | `rec` | multiply, shift, rotate, byte swap, select, division, single bit operations and the truncation of a float to an integer |
+| [`AndNot`](#andnot) | `rec` | the one instruction for the and of a value with the complement of another, both in registers, `x & ~y` |
+| [`Arithmetic`](#arithmetic) | `rec` | multiply, shift, rotate, and-not, byte swap, select, division, single bit operations and the truncation of a float to an integer |
 | [`Instructed`](#instructed) | `rec` | a bulk instruction the shared routine of copies and fills takes in place of its loop for long lengths (mirl.legal.bulk), where the loop is the slower |
 | [`Bulk`](#bulk) | `tag` | whether a target fills a run of bytes in one instruction |
 | [`Ascending`](#ascending) | `rec` | the copy instruction a target takes for the long lengths of the shared routine's loop that run from the lowest byte up, where its rate does not hang on where the operands lie |
@@ -1565,6 +1566,22 @@ the native integer rotates, by a constant count and by a count in a register, ea
 | `widths` | `Set` | the widths they run at, none where the target has none and a rotate is two shifts and an or |
 | `condition` | `Condition` | what must hold for them to run at those widths |
 
+### AndNot
+
+```mach
+pub rec AndNot {
+    widths:    Set;
+    condition: Condition;
+}
+```
+
+the one instruction for the and of a value with the complement of another, both in registers, `x & ~y`
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `widths` | `Set` | the widths it runs at, none where the target has none and it is a complement and an and |
+| `condition` | `Condition` | what must hold for it to run at those widths |
+
 ### Arithmetic
 
 ```mach
@@ -1575,6 +1592,7 @@ pub rec Arithmetic {
     paired:     Set;
     shifts:     Shifts;
     rotate:     Rotate;
+    and_not:    AndNot;
     swap:       Set;
     select:     Condition;
     truncation: Truncation;
@@ -1584,8 +1602,8 @@ pub rec Arithmetic {
 }
 ```
 
-multiply, shift, rotate, byte swap, select, division, single bit operations and the truncation of a float to an
-integer
+multiply, shift, rotate, and-not, byte swap, select, division, single bit operations and the truncation of a float to
+an integer
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -1595,6 +1613,7 @@ integer
 | `paired` | `Set` | the word widths a sum and a difference of two words run at with the carry between them kept in the machine's flags (`add.words`, `sub.words`), none where a carry is a value |
 | `shifts` | `Shifts` | the shift count rule |
 | `rotate` | `Rotate` | the native rotates |
+| `and_not` | `AndNot` | the and of a value with another's complement in one instruction |
 | `swap` | `Set` | the widths a byte swap is computed at, none where it is computed at the arithmetic's |
 | `select` | `Condition` | what must hold for an instruction to choose between two integers, or two pointers, by a condition. where it does not, a select is a blend of the two through a mask of the condition, which if-conversion does not put in a branch's place (`mirl.opt.ifconvert.choice`) |
 | `truncation` | `Truncation` | the rule of a float past an integer's bounds |
