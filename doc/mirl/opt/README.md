@@ -27,7 +27,7 @@
 | [`inline`](inline.md) | call selection and expansion |
 | [`instance`](instance.md) | what a pass may ask of an instance and its row before it merges or moves it |
 | [`jam`](jam.md) | unroll an outer loop and fuse the resulting inner loops (doc/analysis/jam.md) |
-| [`lanes`](lanes.md) | the lane form, the pass `LANES`: a counted loop that reaches a slot (`alloca`) at an offset its stepping parameter moves is copied as many times as make each such offset a constant, so the slot can leave memory, which splitting and promotion over the functions it changed then do (`mirl.opt.split`, `mirl.transform.promote`) |
+| [`lanes`](lanes.md) | the lane form, the pass `LANES`: a counted loop that reaches a slot (`alloca`) at an offset its stepping parameter moves, itself or through a table of constants it indexes, is copied as many times as make each such offset a constant, so the slot can leave memory, which splitting and promotion over the functions it changed then do (`mirl.opt.split`, `mirl.transform.promote`) |
 | [`licm`](licm.md) | loop invariant code motion: a computation whose operands all stand outside a loop runs once before it instead of once per trip |
 | [`logic`](logic.md) | three-input logic: a tree of and, or, xor and not over at most three distinct values becomes one `logic` whose truth immediate is the tree's truth table, where a vector unit the function's code meets packs `logic` at the tree's type |
 | [`merge`](merge.md) | the merging of narrow stores: adjacent stores of integer constants a block makes one after another become the fewest stores of the widest integers that hold them |

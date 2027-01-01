@@ -13,7 +13,7 @@ The directory's root module is [`mirl.opt.vectorise`](../vectorise.md).
 | :--- | :--- |
 | [`access`](access.md) | stream indices, distance tests and entry guards |
 | [`base`](base.md) | queries shared by vector analysis and emission |
-| [`bound`](bound.md) | the value binding records of a loop whose vector form runs in its place |
+| [`bound`](bound.md) | the handover from a vector form to the scalar loop it stands for: whether the code enters that loop or passes it by (`go_on`), and the value binding records of the loop on the way |
 | [`bulk`](bulk.md) | lower contiguous transfers to copies and fills |
 | [`choose`](choose.md) | width selection and cost of guarded vector loops |
 | [`extreme`](extreme.md) | minimums and maximums of a loop's lanes |
