@@ -17,15 +17,9 @@ forest: the reverse postorder lists each loop's header before its other blocks, 
 listing each block under its innermost loop and each loop under its parent where its header comes, all in reverse
 postorder, and then reading the lists depth first, gives that order in time linear in the blocks.
 
-a block's frequency is an estimate of how often it runs for each run of the entry, made from sources each stating
-what it knows, so a source is added without a change to its readers, which ask only a block's frequency. the static
-source gives a block its predecessors' shares over every edge but a back edge, each block splitting its frequency
-evenly among its successors, and a loop's header what enters it times the weight of one loop level. the stated
-source is the cold blocks (`mirl.machine.cold`): a cold block takes no share of a block that is not, whose other
-successors split it, and a cold block's own frequency is what its cold predecessors give it, so code reached only
-through cold code stays cold. frequency is made by `weigh`, for the shape the compile step lends the allocation and
-the frame, in one pass over the blocks in reverse postorder. a shape made only for its graph, as the checker's, has
-none.
+a block's frequency is what `mirl.ir.cfg.frequency` estimates of the graph, the cold blocks being those of the
+selected code (`mirl.machine.cold`). it is made by `weigh`, for the shape the compile step lends the allocation and
+the frame. a shape made only for its graph, as the checker's, has none.
 
 Source: [`src/machine/shape.mach`](../../../src/machine/shape.mach)
 
@@ -37,23 +31,14 @@ Uses types from [`mirl.machine.cold`](cold.md).
 
 | Functions | |
 | :--- | :--- |
-| [`weight`](#weight) | eight to the power of loop depth `depth`, capped at DEPTH_CAP levels: how much a block at that depth weighs against one at no depth |
 | [`make`](#make) | the shape of function `f` |
 | [`weigh`](#weigh) | fill the frequency of each block of `f`, whose shape `s` is, the cold blocks read from the declarations of `m` |
-| [`often`](#often) | the frequency of block `k`, relative to the entry's ONCE |
+| [`often`](#often) | the frequency of block `k`, relative to the entry's `frequency.ONCE` |
 | [`order`](#order) | the blocks in linear order |
 | [`depth`](#depth) | the loop depth of block `k` |
 | [`dnit`](#dnit) | give back a shape's storage |
 
 ---
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `LEVEL_SHIFT` | `u32` | `3` | how many times one loop level weighs the level outside it, as a shift |
-| `DEPTH_CAP` | `u32` | `8` | the deepest loop level a weight tells apart, which keeps a sum of weights far from overflow |
-| `ONCE` | `u64` | `1 << 20` | the entry's frequency, which every block's is relative to |
 
 ## Types
 
@@ -79,18 +64,9 @@ the shape of a function
 | `nest` | `Loops` | the natural loops |
 | `order` | `std.collections.vector.Vector[u32]` | the blocks in linear order |
 | `depths` | `std.collections.vector.Vector[u32]` | each block's loop depth |
-| `often` | `std.collections.vector.Vector[u64]` | each block's frequency, ONCE for the entry, empty until `weigh` fills it |
+| `often` | `std.collections.vector.Vector[u64]` | each block's frequency, `frequency.ONCE` for the entry, empty until `weigh` fills it |
 
 ## Functions
-
-### weight
-
-```mach
-pub fun weight(depth: u32) u64
-```
-
-eight to the power of loop depth `depth`, capped at DEPTH_CAP levels: how much a block at that depth weighs against
-one at no depth
 
 ### make
 
@@ -114,7 +90,7 @@ fill the frequency of each block of `f`, whose shape `s` is, the cold blocks rea
 pub fun often(s: *Shape, k: u32) u64
 ```
 
-the frequency of block `k`, relative to the entry's ONCE
+the frequency of block `k`, relative to the entry's `frequency.ONCE`
 
 ### order
 
