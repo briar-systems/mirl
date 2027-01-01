@@ -85,7 +85,7 @@ Uses types from [`mirl.ir.opcode.row`](opcode/row.md).
 | [`append`](#append) | place a detached instruction at the end of a block, after the records there |
 | [`insert`](#insert) | place a detached instruction just before a placed one, after the records standing before it, which stand before the new one from then on |
 | [`forget`](#forget) | leave bits of a variable unavailable where a block begins, but those a record already there gives, as a pass does that lets an edge into the block pass by records the other ways into it run |
-| [`hand`](#hand) | move the records standing before one placed instruction to stand before a later one of its block, ahead of the records already there, as a pass that builds a value at the head of a block makes its variables read it from where it is built |
+| [`hand`](#hand) | move the records standing before a placed instruction, and before each past it up to a later one of its block, to stand before that one, in their order and ahead of the records already there, as a pass that builds values at the head of a block makes its variables read them from where they are built |
 | [`store_binding`](#store_binding) | turn a value binding record into the storage form: its variable is bound to the storage an instruction's result addresses, which describes it at every point, and the record stands nowhere from then on, so no point reads it as unavailable |
 | [`relocate`](#relocate) | move a placed instruction to just before another placed one, which must stand where the first one's operands already do: the edit checks no dominance, and the verifier refuses a body where it does not hold |
 | [`sink`](#sink) | move a placed instruction down to just before another placed one, a place that no longer stands at every point the old one did |
@@ -687,17 +687,18 @@ that lets an edge into the block pass by records the other ways into it run
 pub fun hand(m: *Module, f: Function, from: Instruction, to: Instruction) err[Error]
 ```
 
-move the records standing before one placed instruction to stand before a
-later one of its block, ahead of the records already there, as a pass that
-builds a value at the head of a block makes its variables read it from
-where it is built. the edit checks no dominance, and the verifier refuses a
-record whose value does not stand at its new point
+move the records standing before a placed instruction, and before each past it
+up to a later one of its block, to stand before that one, in their order and
+ahead of the records already there, as a pass that builds values at the head
+of a block makes its variables read them from where they are built. the edit
+checks no dominance, and the verifier refuses a record whose value does not
+stand at its new point
 
 | Parameter | |
 | :--- | :--- |
 | `m` | the module |
 | `f` | the function |
-| `from` | the placed instruction the records stand before |
+| `from` | the first placed instruction records are taken from |
 | `to` | a placed instruction after it in its block |
 | **returns** | ok, or why it was refused |
 
