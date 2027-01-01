@@ -24,7 +24,7 @@ What follows the frame (zeroing, cleaning, copy lowering, configuration, layout)
 Two loops go back, and both are bounded and carry a stated fact forward, never a back channel:
 
 - **Rounds.** Allocation runs rounds until one settles. A round that does not settle adds decisions to the plan, and the plan only grows, so the rounds end (`alloc.plan`). holds.
-- **Unkept.** The frame refuses `unkept` when it needs the frame pointer the allowed set gave away, and the function is allocated once more with the pointer withheld. That happens at most once (frame.md, "Emergency slots"). holds.
+- **Unkept.** The frame refuses `unkept` when it needs the frame pointer or base register the allowed set gave away, for a slot the allocation or the scavenger added, and the function is allocated once more with it withheld. That happens at most once (frame.md). holds.
 
 ### Inside allocation
 

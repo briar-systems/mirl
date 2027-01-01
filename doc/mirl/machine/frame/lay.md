@@ -51,6 +51,7 @@ Uses types from [`mirl.ir.id`](../../ir/id.md), [`mirl.machine.alloc.location`](
 
 | Type | | |
 | :--- | :--- | :--- |
+| [`Withheld`](#withheld) | `rec` | the registers an allocation left to its frame |
 | [`Request`](#request) | `rec` | what the frame reads beside the function |
 | [`Error`](#error) | `tag` | why a frame was not laid out |
 | [`Bank`](#bank) | `rec` | the emergency slots of one kind a frame reserves |
@@ -62,7 +63,7 @@ Uses types from [`mirl.ir.id`](../../ir/id.md), [`mirl.machine.alloc.location`](
 | [`refused_at`](#refused_at) | the instruction a refusal names, of the function read, none for one that names none |
 | [`dnit`](#dnit) | give back a plan's storage |
 | [`scratches_of`](#scratches_of) | the registers the prologue and epilogues may overwrite: those calls clobber of a class that holds values as the stack pointer does (`class.addresses`) that carry no argument, result, indirect address, variadic count or return address, in the order the convention lists its clobbers, which depend on the row alone |
-| [`keeps_pointer`](#keeps_pointer) | whether a frame is one the frame keeps a pointer for, which the allocator's allowed set must then leave the pointer out of: the row keeps it always, or the function allocates dynamically, moves its stack pointer, has a local slot aligned past the stack's alignment or a virtual register of a class whose spill slot would be, as an avx ymm register's, under a row whose call stack is unwound may have a slot that scales, or could hold an emergency slot of the stack pointer's kind the frame code reaches off the stack pointer only through a scratch, which `lay` then reaches off the frame pointer where the frame reserves one |
+| [`keeps_pointer`](#keeps_pointer) | whether a frame is one the frame keeps a pointer for, which the allocator's allowed set must then leave the pointer out of: the row keeps it always, or the function allocates dynamically, moves its stack pointer, has a local slot aligned past the stack's alignment, under a row whose call stack is unwound has a slot that scales, or could hold an emergency slot of the stack pointer's kind the frame code reaches off the stack pointer only through a scratch, which `lay` then reaches off the frame pointer where the frame reserves one |
 | [`keeps_base`](#keeps_base) | whether a frame keeps the row's base register (`Keeper.base`), which the allocator's allowed set must then leave out as it does the frame pointer: a frame that realigns its stack pointer and moves it otherwise, by a dynamic allocation or an instruction that is not a call or return, holds the realigned stack pointer there for the life of the function and addresses its locals off it |
 | [`facts`](#facts) | the facts of a function before allocation, which `keeps_pointer` reads and `lay` reads of its allocation, its stack pointer's moves read where its row keeps a stack in memory off a stack pointer |
 | [`saved_size`](#saved_size) | the bytes the frame code moves to save the preserved register `reg` of the row `row`, at the width the row keeps it, none for a register it has no slot for |
@@ -72,6 +73,22 @@ Uses types from [`mirl.ir.id`](../../ir/id.md), [`mirl.machine.alloc.location`](
 ---
 
 ## Types
+
+### Withheld
+
+```mach
+pub rec Withheld {
+    pointer: bool;
+    base:    bool;
+}
+```
+
+the registers an allocation left to its frame
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `pointer` | `bool` | the frame pointer |
+| `base` | `bool` | the base register |
 
 ### Request
 
@@ -92,6 +109,7 @@ pub rec Request {
     red:        u64;
     coded:      bool;
     landing:    Emits;
+    withheld:   Withheld;
 }
 ```
 
@@ -114,6 +132,7 @@ what the frame reads beside the function
 | `red` | `u64` | the bytes below the stack pointer a leaf may keep its frame in, the row's red zone where the target's system grants one |
 | `coded` | `bool` | whether the object's format writes a frame to its unwind table as windows' unwind codes, which take what the row's encoding states of one. any other table takes every rule of a frame |
 | `landing` | `Emits` | what the function begins with ahead of its prologue, the target's entry landing where an indirect branch may enter it and the function's selection admits the landing, none otherwise (`mirl.machine.select.landing`) |
+| `withheld` | `Withheld` | what the allocation the frame is laid out for was not given, nothing where there is none yet |
 
 ### Error
 
@@ -152,14 +171,14 @@ why a frame was not laid out
 | `stack` |  | the row homes its stack pointer in no register |
 | `unlocated` | `mirl.machine.alloc.location.Unlocated` | a register the frame reads that the locations refused, and why |
 | `pointer` |  | the frame needs a frame pointer, or a base register beside it, and the row has none |
-| `taken` | `masc.core.register.Id` | the allocation took the frame pointer the frame keeps, or an inline block's footprint writes it |
+| `taken` | `masc.core.register.Id` | the function writes the frame pointer or base register the frame keeps though its allocation was not given it, as an inline block's footprint may |
 | `record` |  | the row's record saves the return address away from where a call pushes it |
 | `outgoing` | `Slot` | an outgoing slot in a function that makes no call |
 | `slot` | `Slot` | a slot of both fixed and scaled size, or a scaled one aligned past the stack's alignment |
 | `scales` |  | slots scaled by more than one scale |
 | `storage` | `masc.core.register.Id` | a register to save whose storage is no slot's size |
 | `reach` |  | a frame larger than an offset holds |
-| `unkept` | `masc.core.register.Id` | the frame code reaches the frame's emergency slots of the stack pointer's kind with no scratch only off the frame pointer, which the allocation took, so the function is allocated again with it withheld |
+| `unkept` | `masc.core.register.Id` | the frame needs its frame pointer or base register, which the allocation took, for a slot the allocation added or an emergency slot, so the function is allocated again with it withheld |
 | `unreached` | `Slot` | an emergency slot of the stack pointer's kind the frame code reaches with no scratch from no base, the frame pointer kept, by the slot: its offset is past the code's range from either |
 | `undecided` | `mirl.machine.instruction.Undecided` | an instruction whose transfer or footprint turns on an operand that names no register |
 | `naked` |  | a naked function that needs a slot, which it has no frame for |
@@ -302,12 +321,13 @@ pub fun keeps_pointer(f: *Function, x: *Facts, r: Request) res[bool, Error]
 whether a frame is one the frame keeps a pointer for, which the
 allocator's allowed set must then leave the pointer out of: the row keeps
 it always, or the function allocates dynamically, moves its stack pointer,
-has a local slot aligned past the stack's alignment or a virtual register
-of a class whose spill slot would be, as an avx ymm register's, under a row whose
-call stack is unwound may have a slot that scales, or could hold an
-emergency slot of the stack pointer's kind the frame code reaches off the
-stack pointer only through a scratch, which `lay` then reaches off the
-frame pointer where the frame reserves one
+has a local slot aligned past the stack's alignment, under a row whose call
+stack is unwound has a slot that scales, or could hold an emergency slot of
+the stack pointer's kind the frame code reaches off the stack pointer only
+through a scratch, which `lay` then reaches off the frame pointer where the
+frame reserves one. a slot the allocation adds may need the pointer too, as
+one an avx-512 zmm register is spilled to does. that is known once the slot
+is there, and `lay` refuses `unkept` where the allocation took the pointer
 
 | Parameter | |
 | :--- | :--- |
@@ -327,7 +347,8 @@ allocator's allowed set must then leave out as it does the frame pointer: a
 frame that realigns its stack pointer and moves it otherwise, by a dynamic
 allocation or an instruction that is not a call or return, holds the
 realigned stack pointer there for the life of the function and addresses
-its locals off it
+its locals off it. a frame only a slot of the allocation realigns is
+refused `unkept` as `keeps_pointer` says
 
 | Parameter | |
 | :--- | :--- |
