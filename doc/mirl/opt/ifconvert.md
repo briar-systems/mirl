@@ -34,7 +34,9 @@ select on a secret condition, which gives a secret, is made only for a parameter
 
 a branch stays too where the target has no instruction for a select the conversion would leave, as riscv64 has none
 without zicond and none for floats, unless a vector loop may take it (`mirl.opt.ifconvert.choice`). the select of a
-pair of loads' address is made on every target.
+pair of loads' address is made on every target. and it stays where the arms' instructions and the selects the join
+would be left with are together more than the branch is worth (`mirl.opt.ifconvert.choice.count`), as where an arm
+only permutes many values, each of which would be a select.
 
 a branch that chooses the address a table dispatch loads what it branches on from stays a branch too, so the jump is
 guessed apart after each side (`mirl.opt.ifconvert.dispatch`).
