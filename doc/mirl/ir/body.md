@@ -747,7 +747,7 @@ a place above it does. `sink` is the move to any other.
 ### sink
 
 ```mach
-pub fun sink(m: *Module, f: Function, i: Instruction, before: Instruction) err[Error]
+pub fun sink(m: *Module, f: Function, i: Instruction, before: Instruction, d: opt[*Dominance]) err[Error]
 ```
 
 move a placed instruction down to just before another placed one, a place
@@ -770,6 +770,7 @@ several that go down and read each other the last goes first.
 | `f` | the function |
 | `i` | the placed instruction, not kept and not a terminator |
 | `before` | the placed instruction it goes before, which its old place stands above wherever a record reads a result of it, and an instruction asked to go before itself stays |
+| `d` | the dominance of the body, by which the search for the records the instruction leaves ends at the last one. none has it follow every path past the new place, for a caller whose paths all meet there |
 | **returns** | ok, or why it was refused, the instruction where it was and each record right of its variable |
 
 ### replace

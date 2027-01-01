@@ -29,7 +29,7 @@ parameter, start or bound.
 
 it runs after the rows that make a bound a value of the loop's outside and before the widening of counters, which
 reads a compare of the parameter alone. it costs each counted loop its uses and at most four range queries. it reads
-the function's loops, inductions and ranges. it adds what a loop's entry computes, so it breaks constant time and
+the function's dominance, loops, inductions and ranges. it adds what a loop's entry computes, so it breaks constant time and
 every function that requires it is skipped.
 
 Source: [`src/opt/recount.mach`](../../../src/opt/recount.mach)
