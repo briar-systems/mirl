@@ -11,7 +11,9 @@ instruction an instruction writes all of them before any instruction reads
 one of them or a location sharing storage with one, or the path leaves the
 function, past which no convention hands a value back in them. what an
 instruction reads and writes is masc's footprint of its row and the
-locations it states beyond its row. a write of some of them alone kills
+locations it states beyond its row. the footprint of a placed instruction is
+asked of masc once and kept by the function until the instruction is written
+anew (`mirl.machine.footprints`). a write of some of them alone kills
 none, an inline block or a loop counts as a read, and a pseudo, which
 emits nothing, as neither. the stages that ask run after the frame, the
 copies and the loops and before layout, so every location is assigned,
@@ -39,7 +41,7 @@ Uses types from [`mirl.machine.instruction`](instruction.md), [`mirl.machine.vst
 | [`dnit`](#dnit) | give back what a scan holds |
 | [`asked`](#asked) | masc's footprint of row `r` holding `given`, none where masc leaves it undecided |
 | [`clear`](#clear) | no rows asked of, and no instruction held |
-| [`hold`](#hold) | hold what the last footprint asked leaves after what was held before it, as one more instruction of the ones a stage would change: the rows they write or leave unspecified, of those the ones the last to touch each leaves defined, and the rows they leave defined in every bit |
+| [`hold`](#hold) | hold what the last footprint asked leaves after what was held before it, as one more instruction of the ones a stage would change: the rows they write or leave unspecified, of those the ones the last to touch each leaves defined, and what leaves a row defined in every bit |
 | [`changed`](#changed) | ask also of the rows the instructions held by `hold` and the one the last footprint asked would leave unlike each other, the last standing in for the held: a row one touches and the other does not, unless both leave it defined in every bit, as `vmovdqu ymm0` and `vpxor xmm0` under vex leave ymm0, and a row the held leave defined and the last leaves unspecified |
 | [`defined`](#defined) | ask also of every row the instructions held by `hold` leave defined, as where they are dropped |
 | [`add`](#add) | ask also of register `reg` |
@@ -82,6 +84,7 @@ pub rec Scan {
     kept:    std.collections.vector.Vector[u64];
     defined: std.collections.vector.Vector[u64];
     whole:   std.collections.vector.Vector[u64];
+    held:    std.collections.vector.Vector[masc.core.effect.Written];
     asking:  std.collections.vector.Vector[u64];
     graph:   Graph;
     seen:    std.collections.vector.Vector[u32];
@@ -99,11 +102,12 @@ what the questions of one function hold
 | `f` | `*Function` | the function |
 | `ctx` | `*masc.core.state.Context` | the context masc's footprints are asked under |
 | `file` | `*masc.core.register.File` | its register file |
-| `fp` | `masc.core.footprint.Footprint` | the footprint each instruction is asked into |
+| `fp` | `masc.core.footprint.Footprint` | the footprint an instruction is asked into (`asked`) |
 | `beyond` | `std.collections.vector.Vector[u64]` | the rows the question asks of, which the asking stage sets |
 | `kept` | `std.collections.vector.Vector[u64]` | the rows the instructions held write or leave unspecified |
 | `defined` | `std.collections.vector.Vector[u64]` | of those, the rows the last of them to touch each leaves defined |
-| `whole` | `std.collections.vector.Vector[u64]` | the rows the instructions held leave defined in every bit, as a vex write of xmm0 leaves ymm0 |
+| `whole` | `std.collections.vector.Vector[u64]` | the flags the instructions held leave defined whatever their operand values |
+| `held` | `std.collections.vector.Vector[masc.core.effect.Written]` | the writes the instructions held make, which may leave rows they do not name defined in every bit, as a vex write of xmm0 leaves ymm0 |
 | `asking` | `std.collections.vector.Vector[u64]` | the rows a question of several is asked of one by one, while `beyond` holds the one now asked |
 | `graph` | `Graph` | the graph of its blocks |
 | `seen` | `std.collections.vector.Vector[u32]` | by block, the question that last read it, one more than its number |
@@ -143,7 +147,8 @@ give back what a scan holds
 pub fun asked(x: *Scan, r: *masc.core.row.Row, given: Slice[Operand], state: opt[mirl.machine.vstate.State]) res[opt[*masc.core.footprint.Footprint], std.allocator.Error]
 ```
 
-masc's footprint of row `r` holding `given`, none where masc leaves it undecided
+masc's footprint of row `r` holding `given`, none where masc leaves it undecided. it is the last footprint asked, which
+`hold`, `changed`, `aim` and `reads_aimed` read, until the scan is asked of a placed instruction
 
 ### clear
 
@@ -156,12 +161,22 @@ no rows asked of, and no instruction held
 ### hold
 
 ```mach
-pub fun hold(x: *Scan)
+pub fun hold(x: *Scan) err[std.allocator.Error]
 ```
 
 hold what the last footprint asked leaves after what was held before it, as one more instruction of the ones a
 stage would change: the rows they write or leave unspecified, of those the ones the last to touch each leaves
-defined, and the rows they leave defined in every bit
+defined, and what leaves a row defined in every bit
+
+only a flag the footprint writes is ended without a write of a register (`footprints.ends`), so the flags are read off
+the rows it touches. a write of a register ends rows the footprint does not name, by masc's rule those lying within
+the register and the part of its bank the write extends into (`rf.overwrites`), so the writes are held and asked of a
+row once it is known which rows matter (`left_whole`)
+
+| Parameter | |
+| :--- | :--- |
+| `x` | the scan |
+| **returns** | ok, or the allocator's refusal |
 
 ### changed
 
