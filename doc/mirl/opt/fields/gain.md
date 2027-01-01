@@ -46,8 +46,7 @@ the accesses the test takes out of each trip, leaving in the shape only the near
 a field leaves where it may run ahead of the loop, and a load a run is formed from leaves as the guard ran it. a load
 of a fixed store's record leaves where a store the loop moves is all that holds it (`unheld`), and a fixed store
 where the accesses the test covers are all that hold it (`leaves`). a load the loop moves stays whatever it is held
-apart from, so it is tested only against a store that leaves. held loads alone are not worth a test on each entry of
-an inner loop.
+apart from, so it is tested only against a store that leaves.
 
 | Parameter | |
 | :--- | :--- |
