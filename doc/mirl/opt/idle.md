@@ -7,8 +7,7 @@ into it going on to the block it leaves to (doc/analysis/idle.md)
 
 a loop is idle where three things hold:
 
-- it ends. it is counted (`mirl.pass.analysis.induction`), its stepping parameter reaches a value its test leaves at
-  (`ends`), and no path of one trip goes round inside it, so each trip comes to the test.
+- it ends (`mirl.opt.ends`).
 - each instruction of it is one dead code removal takes where nothing reads it (`mirl.opt.dce.removable`): it writes
   nothing, may trap on no path, is not volatile and calls nothing that may write, trap or not return. its branches
   are plain ones.
