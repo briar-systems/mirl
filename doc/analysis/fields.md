@@ -51,7 +51,8 @@ access is not all that holds it in the loop, so each is asked about:
   reads, as the way out through the `brk` would store where the program did not.
 
 a near load stays in the loop whatever it is held apart from, so it is tested only where a fixed store it may touch
-leaves, and a near store where a fixed load or store does. whether a fixed store leaves is asked ahead of rotation,
+leaves, and a near store where a fixed load or store does. held loads count where the test frees something else, as alone
+they are not worth a test on every entry of an inner loop. whether a fixed store leaves is asked ahead of rotation,
 so the header's own way out counts as the end of a trip, and of the loop as the guard enters it, which surely ends.
 unrolling stands between the two passes and may leave a loop carrying cannot show to end, which then keeps its store
 where the store's memory is not known to be writable.
