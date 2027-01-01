@@ -28,5 +28,5 @@ at or below its source by a constant, needs no test, since an upward copy then g
 whose arrays are apart may run in either order, which it states. the copy or fill states the memory as the loop's
 store did: secret where it or a copy's load was marked so, and public where its store and a copy's load were and
 none of its operands is secret, its length being the trip count made a value or a fill's constant (`run_bytes`).
-answers whether it took the loop
+answers whether it took the loop, which goes where its trips are constant and no test may enter it (`go_on`)
 

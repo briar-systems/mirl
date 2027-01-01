@@ -16,6 +16,7 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 
 | Functions | |
 | :--- | :--- |
+| [`held_in`](#held_in) | what copy `j` of a chain, or of the ring, knows of the stepping parameter |
 | [`run_spread`](#run_spread) | run a loop as its spread plan says: a ring of copies, one per trip of a pass, that tests nothing and runs while a guard ahead of it finds a whole pass left, then a chain of copies, each testing as the loop did, that runs what is left, or where the trips are known, a chain of copies that runs them all and tests none |
 
 ---
@@ -89,6 +90,20 @@ or the full form, every trip copied. a scan knows the trips without a stepping p
 | `taken` | `bool` | whether the lane pass takes it, as some slot its accesses reach leaves memory (`mirl.opt.lanes.judge`) |
 
 ## Functions
+
+### held_in
+
+```mach
+pub fun held_in(p: *Spread, j: u64) Known
+```
+
+what copy `j` of a chain, or of the ring, knows of the stepping parameter
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the plan |
+| `j` | the copy, from zero |
+| **returns** | the bits the plan knows on entry, moved by the steps ahead of the copy |
 
 ### run_spread
 

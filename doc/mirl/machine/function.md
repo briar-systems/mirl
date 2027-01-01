@@ -55,6 +55,7 @@ Uses types from [`mirl.machine.instruction`](instruction.md), [`mirl.machine.vst
 | [`slot`](#slot) | add a frame slot |
 | [`check`](#check) | whether an opcode and operands stand together in a function, as an appended instruction does |
 | [`replace`](#replace) | put an opcode and operands in an instruction's place, the operands copied into the ones it has |
+| [`replace_operand`](#replace_operand) | put an operand in the place of one an instruction has |
 | [`lay`](#lay) | a new instruction placed at position `at` of block `b`, at most its length, its operands copied into the function's runs, with no origin of the function the frame took |
 | [`reshape`](#reshape) | put an opcode and operands of any count in an instruction's place, the operands copied into the ones it has where the count is theirs and into new storage of the function's runs otherwise |
 | [`mark`](#mark-1) | where a function's lists end now |
@@ -72,7 +73,7 @@ Uses types from [`mirl.machine.instruction`](instruction.md), [`mirl.machine.vst
 | [`carry_held`](#carry_held) | append an instruction's record to a block as `carry` does, holding the operands the record holds in place of a copy of them |
 | [`imply`](#imply) | state the locations an instruction reads and writes beyond its operands and row, reads first, in place of any it had |
 | [`label`](#label) | mark an instruction with the label partner operands name it by, unique in the function, or NO_LABEL for none |
-| [`data`](#data) | an instruction's record |
+| [`data`](#data) | an instruction's record, whose opcode and operands only `replace`, `reshape` and `replace_operand` write |
 | [`location`](#location) | the source location instruction `i` was built for, none for none or for an id the function did not give out |
 | [`instructions`](#instructions) | the instructions of a block, in order |
 | [`placed`](#placed) | the instructions placed in a function's blocks |
@@ -190,6 +191,7 @@ pub rec Function {
     points:       std.collections.vector.Vector[Point];
     runs:         std.collections.vector.Vector[Slice[Operand]];
     left:         usize;
+    footprints:   Footprints;
     checked:      bool;
 }
 ```
@@ -211,6 +213,7 @@ one machine function
 | `points` | `std.collections.vector.Vector[Point]` | its value binding records, those before one instruction in their order |
 | `runs` | `std.collections.vector.Vector[Slice[Operand]]` | the storage of its instructions' operands, which every instruction shares and which goes back only with the function |
 | `left` | `usize` | how many operands the last run has room for |
+| `footprints` | `Footprints` | what masc says its instructions touch under the one context the function is compiled in, kept as a stage first asks and forgotten where an instruction's opcode or operands are written, as nothing writes its vector state once it is made |
 | `checked` | `bool` | whether an instruction is checked against its opcode's row as it is appended, refused when it does not stand |
 
 ### Error
@@ -606,6 +609,21 @@ put an opcode and operands in an instruction's place, the operands copied into t
 | `op` | the opcode |
 | `operands` | the operands, which `check` admitted with the opcode |
 
+### replace_operand
+
+```mach
+pub fun replace_operand(f: *Function, i: Instruction, k: usize, operand: Operand)
+```
+
+put an operand in the place of one an instruction has
+
+| Parameter | |
+| :--- | :--- |
+| `f` | the function |
+| `i` | the instruction |
+| `k` | the operand's position |
+| `operand` | the operand, which stands there with the instruction's opcode |
+
 ### lay
 
 ```mach
@@ -856,7 +874,7 @@ the function, or NO_LABEL for none
 pub fun data(f: *Function, i: Instruction) *InstructionData
 ```
 
-an instruction's record
+an instruction's record, whose opcode and operands only `replace`, `reshape` and `replace_operand` write
 
 ### location
 

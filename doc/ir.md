@@ -281,6 +281,13 @@ The traps are
 
 What the program wrote before a trap is in memory when it is taken, so no pass moves a write past an instruction that may trap, or past a call that may never return, or removes a write before one for a write after it. The fault of an access is the exception: a pass may move or remove a plain write across another plain access, whatever address that one is of. A write into a stack slot whose address never escapes may go either way, since nothing reads it once the program has stopped.
 
+The fault of a plain load belongs to the value it gives. A plain load is one that is not atomic and not `volatile`.
+
+- A pass may remove a plain load whose result nothing reads, and a plain `mem.copy` whose destination nothing reads with the read of its source. It may move a plain load to where fewer paths run it. A program can lose a fault this way, on a value it never used, and never gains one.
+- No pass concludes from a load that its address could be accessed. A test of the address against zero after the load stays, whether the load stays, moved or went. A load runs on a path that did not run it only where its bytes are proved readable from the storage alone, a slot, a global or a promised range (`mirl.pass.analysis.memory`), or where another access of those bytes runs ahead of it there, so the program faults at the one if it would at the other.
+
+A read made for its effect is `volatile`, and stays where it is.
+
 Nothing else traps. In particular integer addition, subtraction, multiplication and shifts wrap or saturate as stated below, and float arithmetic never traps.
 
 ### 6.2 Integers

@@ -86,6 +86,10 @@ hands out the held records as they stood, unchecked by the stamp. the rules:
 - pins nest, each restoring the set it was given, and hold one function
 - `unpin` leaves the held records stamped at the revision they were pinned at,
   so a read through them after the unpin traps until the row is read again
+- pinned ranges still follow every edit, over the graph, dominance and loops as
+  pinned. a range found then may describe a graph that was gone, so the first
+  update after the unpin forgets every range where a query was asked under the
+  pin and an edge changed since it
 - the pass states in a comment why the snapshot is what it decides over. the
   cache cannot check that, only that every read outside a pin is live
 
@@ -108,12 +112,13 @@ analyses of the functions whose callees' effects changed.
 | slots | blocks of `contents`, sources of `moved`, edges where the function has a slot | stands unless a dirty block reached a slot since the addresses were found |
 | fresh | anything but `moved` and `records` | stands across moves and records, computed again otherwise |
 | structure | any change of edges or blocks | stands while no edge or block changes |
-| ranges | none | stand across every edit: each range kept answers only for the revision it was found at, and a query reads through the rows it needs, which the cache brings up to date first |
+| ranges | blocks of `contents`, sources of `moved`, `linked` and `unlinked`, and any net change of edges | stand: each range kept is forgotten alone, where a dirty block is one it was found from, and all are where the edges changed ("the ranges kept") |
 | memory | none | it holds no fact of the body past a query, and reads through the rows it needs, which the cache brings up to date first |
 | liveness, inductions | everything | no `update`: computed again after any change |
 
 `whole` and `values` make every row with an `update` compute again, but the
-graph, dominance, loops and structure, which ignore `values`.
+graph, dominance, loops and structure, which ignore `values`, and the ranges,
+which forget every range kept.
 
 the reverse postorder and the ranks over it, the children of each node in
 that order, and the dominance frontiers are made only when a reader asks for
@@ -136,6 +141,33 @@ functions are small, the loops list their bodies in the order of the whole
 graph's walk, which a repair reads anyway, and finding the loops again over
 that walk is cheap beside the bookkeeping a repair needs.
 
+## the ranges kept
+
+the ranges (`mirl.pass.analysis.range`) are found one by one as queries ask, so
+an edit forgets one by one too (`mirl.pass.analysis.edits`). each range kept
+holds the set of blocks it was found from: every block whose branch it read, and
+every block that placed an instruction it read, those of the ranges it was
+found under included. the set is 64 bits, block `k` standing at bit `k` modulo
+64, so two blocks that share a bit are forgotten together. after a run of
+entries a kept range
+
+- still holds where no block it was found from is one a `contents`, `linked` or
+  `unlinked` entry names, or the source of a `moved` one. a moved instruction
+  was read from the block it left, and a range found after the move reads it
+  from the one it joined
+- is forgotten with every other where the run adds an edge or takes one away,
+  since any edge may change what dominates a block and what a loop is. an edge
+  the same run took away and put back is no change
+- is forgotten with every other after `whole` or `values`
+
+a range that read an instruction standing in no block is never kept, since the
+edits of detached instructions append nothing.
+
+the ranges follow the journal at the start of each query, not only when the
+cache brings the row up to date, so a range is never read for a body it does not
+describe through a record a pass holds across its own edits. that is why the row
+has no stamp: the graph, dominance and loops it reads carry theirs.
+
 ## checking
 
 a debug build of mirl run with `--verify` checks every update: after a row
@@ -144,6 +176,23 @@ afresh, the row's `same` compares the two by what they answer, and a
 difference traps. `settle` brings every analysis held up to date when it
 checks, so an update no later pass reads is compared too. a release build
 never checks.
+
+the ranges' `same` asks the new analysis again for each range kept that still
+holds, and a contradiction is any difference between the two, narrower or wider.
+only ranges that nothing but the body had a part in are compared, since any
+query finds those alike, so a difference means an edit changed what one was
+found from and the journal named no block of it. more than the body has a part
+in a range
+
+- where a bound on a query's steps or depth was met on the way to it, since what
+  a query has left hangs on what the queries before it kept and spent
+- where a value it is made of read a parameter whose own range was still being
+  found, as around a loop. two parameters that read each other may give one
+  range where the first is asked for first and another where the second is
+
+two such answers are both sound and may differ, and on a path that no run takes
+they may even share no value, so they are not compared. they are forgotten by
+the same rule as the rest.
 
 ## adding a row
 

@@ -91,15 +91,12 @@ addresses it is given.
 
 Source: [`src/legal/bulk.mach`](../../../src/legal/bulk.mach)
 
-Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
-
 | Functions | |
 | :--- | :--- |
 | [`length_of`](#length_of) | the bytes a copy or fill of a constant length moves, not volatile, which this pass moves by units, sends to the shared routine (`routed`) or, past the line, leaves to the target's instruction (`lined`) |
 | [`served`](#served) | whether an instruction of the target does a copy or fill as it stands, whatever the length, under the build |
 | [`copies`](#copies) | whether one instruction of the target copies whatever the ranges are under the build, false where the condition cannot be read, which the target's validation refuses |
 | [`fills`](#fills) | whether one instruction of the target fills whatever the length under the build, false where the condition cannot be read, which the target's validation refuses |
-| [`read_copy`](#read_copy) | emit just the source loads of a plain copy with a dead destination, before the copy itself |
 | [`packed_lanes`](#packed_lanes) | the lanes of the widest byte vector a copy or fill of a length not known moves (`packed`) |
 | [`packed_unit`](#packed_unit) | the bytes of the widest unit a copy or fill of a length not known moves by classes of its length (`packed`): its widest vector of bytes (`packed_lanes`), and the widest word where the build has none |
 | [`packs`](#packs) | whether a copy or fill is one `packed` moves |
@@ -152,22 +149,6 @@ pub fun fills(b: opt[*Basis], caps: *Capabilities) bool
 
 whether one instruction of the target fills whatever the length under the build, false where the condition cannot
 be read, which the target's validation refuses
-
-### read_copy
-
-```mach
-pub fun read_copy(c: *Context, f: Function, b: *Body, i: Instruction) res[bool, mirl.pass.refusal.Error]
-```
-
-emit just the source loads of a plain copy with a dead destination, before the copy itself
-
-| Parameter | |
-| :--- | :--- |
-| `c` | the pass context |
-| `f` | the function |
-| `b` | its body |
-| `i` | the copy, left for the caller to erase |
-| **returns** | true if the reads were made, false if the copy has no in-place plan, or a refusal |
 
 ### packed_lanes
 

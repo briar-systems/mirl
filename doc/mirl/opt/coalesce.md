@@ -37,13 +37,13 @@ carries out a misaligned access (`Target.misaligned`) and its hardware does so a
 trap a system's handler stands in for (`Bytes.unaligned`): x86-64 and aarch64 under a system, risc-v with
 zicclsm, and webassembly, whose alignment is a hint. elsewhere the loads are left.
 
-the load states the alignment the run is known to have, and is public where every load of the join is. the root
-takes the result, and the pass erases each load, extension, shift and `or` beneath it that nothing reads any more,
-since dead code removal keeps a load that may fault, and leaves each one another reader keeps. a join beneath another, as a
-32-bit join widened into a 64-bit one, is made first, since its root stands first in the block, and the outer one
-then reads it as a load of four bytes. it removes loads, which changes when a function's memory traffic happens,
-so it breaks constant time and every function that requires it is skipped. it costs, per `or`, a walk of at most
-`NODES` operations, and per join it makes, the instructions between its first load and its root.
+the load states the alignment the run is known to have, and is public where every load of the join is. the root takes
+the result, and the pass erases each load, extension, shift and `or` beneath it that nothing reads any more and
+leaves each one another reader keeps, so one load stands where several did. a join beneath another, as a 32-bit join
+widened into a 64-bit one, is made first, since its root stands first in the block, and the outer one then reads it
+as a load of four bytes. it removes loads, which changes when a function's memory traffic happens, so it breaks
+constant time and every function that requires it is skipped. it costs, per `or`, a walk of at most `NODES`
+operations, and per join it makes, the instructions between its first load and its root.
 
 Source: [`src/opt/coalesce.mach`](../../../src/opt/coalesce.mach)
 
