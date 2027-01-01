@@ -196,7 +196,7 @@ The hardest members are Windows x64, whose unwinder takes code only of a fixed p
 
 Block frequency is an estimate per block that `Shape` holds, relative to the entry. It is made from sources, each stating what it knows, so a new source is added without a change to the readers:
 
-- **Static**: a block's frequency is its predecessors' shares, each branch splitting its block's frequency evenly among its successors, and a loop's header taking its entering frequency times the loop's weight (`shape.weight` of one more level). The entry is `shape.ONCE`. holds.
+- **Static**: what `mirl.ir.cfg.frequency` reads off the graph, the one weighing the inliner and the back end share. A block's frequency is the shares its predecessors hand it, and a loop's header takes what enters the loop 8 times over. A branch splits its block's frequency evenly, but the ways out of the block's loop take an eighth of it between them, so what leaves a loop is what entered it. An even split there had counted the code after a loop four times as hot as the code before it. The entry is `frequency.ONCE`. holds.
 - **Stated**: a block `mirl.machine.cold` finds cold, from a fault or a call of a function declared cold, has frequency none, and its share goes to its other successors. A `#[cold]` attribute on a branch (mach#5391) adds to it without a change here. holds.
 - **Measured**, later: a profile's counts override both where it has them.
 
