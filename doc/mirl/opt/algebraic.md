@@ -81,6 +81,40 @@ commutes exactly: the parameter is combined once, last, so the loop carries one 
 it as an accumulator. a scalar integer sum `x + (y + c)` of a constant `c` whose inner sum has no other reader
 becomes `(x + y) + c`, the constant outermost, so offsets of one value from another share their sum (`lifted`).
 
+masks: once the code is legal (`Context.family`), a bit select and a majority take their shorter forms, in scalar
+integers and in the vectors a unit packs. they are the choice of instructions and no canonical form, so they wait
+until loop invariant code motion has placed the parts and `mirl.opt.logic` has read the trees, and a part of another
+block, computed less often than the root, is left where it is.
+
+a bit select `(e & f) | (~e & g)`, or the same halves joined by an exclusive or, becomes `((f ^ g) & e) ^ g`, three
+operations for four and no complement. a bit of the result depends on that bit of e, f and g alone, so the eight
+values of those three prove it. for e, f, g counting from 000 to 111,
+
+  e \& f            0 0 0 0 0 0 1 1
+  ~e \& g           0 1 0 1 0 0 0 0
+  their | and ^    0 1 0 1 0 0 1 1    no column holds two ones, so the two joins agree
+  (f ^ g) \& e      0 0 0 0 0 1 1 0
+  that ^ g         0 1 0 1 0 0 1 1
+
+it keeps its four where the target has an and-not at the width (`mirl.target.capability.AndNot`), which computes them
+in three instructions, one step shallower. no vector unit states an and-not, so a packed select always shortens.
+
+a majority `(a & b) ^ (a & c) ^ (b & c)`, or the same three joined by two ors, becomes `((b ^ c) & a) ^ (b & c)`, four
+operations for five. for a, b, c counting from 000 to 111,
+
+  a \& b            0 0 0 0 0 0 1 1
+  a \& c            0 0 0 0 0 1 0 1
+  b \& c            0 0 0 1 0 0 0 1
+  the three by ^   0 0 0 1 0 1 1 1    a column holds none, one or three ones, so the two joins agree
+  the three by |   0 0 0 1 0 1 1 1
+  (b ^ c) \& a      0 0 0 0 0 1 1 0
+  that ^ (b \& c)   0 0 0 1 0 1 1 1
+
+and, or and exclusive or commute, so every order of the operands of each operation is one of these columns. the three
+ands of a majority may stand in any order and grouping, since both joins are associative as well and the majority reads
+a, b and c alike, so whichever of them is kept names b and c. each is made only where every operation it replaces has
+no other reader, so none is left computed beside it. the kept and of a majority may have others, which go on reading it.
+
 lanes: an or of scalars whose leaves are every lane of one vector, each read once by a `vextract` and grouped any way,
 with no value below it and no other lane of the vector read elsewhere, as a source ors the words of a lane compare's mask to test whether any lane is set, is the vector's `reduce.or`, the
 any-lane operation each target's rules read as one (x86's `pmovmskb` or `ptest`, aarch64's `umaxp`, risc-v's

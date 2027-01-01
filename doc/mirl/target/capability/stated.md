@@ -56,6 +56,7 @@ pub tag Fact: u8 {
     paired;
     shifts;
     rotate;
+    and_not;
     swap;
     select;
     chained;
