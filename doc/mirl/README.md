@@ -1,6 +1,6 @@
 # mirl
 
-Version 0.35.21.
+Version 0.35.22.
 
 | Artifact | Kind | Entry |
 | :--- | :--- | :--- |
