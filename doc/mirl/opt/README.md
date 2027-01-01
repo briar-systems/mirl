@@ -69,6 +69,7 @@
 | [`fields/`](fields/README.md) | loop versioning for invariant field loads, the pass `FIELDS`: a loop that reloads what a record holds on every trip, since a store of it might land there, is entered on a test that the bytes its stores reach share none with the bytes it reads that way, and the loads the test holds apart run once ahead of it |
 | [`ifconvert/`](ifconvert/README.md) | if-conversion: a branch whose arms only compute values for the block they join becomes a `select` of each value |
 | [`pack/`](pack/README.md) | the packing of isomorphic operations of one block into vector operations (doc/analysis/pack.md) |
+| [`split/`](split/README.md) | scalar replacement of aggregates: a stack slot is taken apart into one slot per piece of it its accesses reach, which promotion then takes out of memory one by one |
 | [`unroll/`](unroll/README.md) | loop unrolling, the pass `UNROLL`: an innermost loop that pays for it is copied, so a trip of the copied loop runs its body two or more times |
 | [`vectorise/`](vectorise/README.md) | loop vectorisation, the pass `VECTORISE`: `visit` sweeps a function's loops, and each loop gets one attempt (`attempt`): the loop taken in a vector form (`mirl.opt.vectorise.loop.take`), or else a search extracted from it and taken (`mirl.opt.vectorise.search.extract`), and its outcome is reported once |
 
