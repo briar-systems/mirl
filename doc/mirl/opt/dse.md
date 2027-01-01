@@ -19,8 +19,8 @@ where the block ends in a return, every listed store into a slot whose address n
 can read that slot once the function has returned.
 
 across blocks, a slot whose address never escapes is reached only by accesses whose address is formed from it
-(`mirl.pass.analysis.slots`). the memory analysis places such an access in the slot, or, where it cannot follow
-the address, in no known base, which its alias rule lets reach any slot, so whether a later instruction may read a
+(`mirl.pass.analysis.slots`). the memory analysis names the slot as the allocation of such an access wherever in
+it that lands, and an access of no known allocation its alias rule lets reach any slot, so whether a later instruction may read a
 slot is a fact of the slot and of those unresolved reads, and a read through any pointer value formed from no slot
 is none of it. a slot is live where some path reads it before a marker of its own storage (`slot.begin` or
 `slot.end`), the entry to a loop proved to overwrite it (`mirl.pass.analysis.overwrite`), or the function's end.

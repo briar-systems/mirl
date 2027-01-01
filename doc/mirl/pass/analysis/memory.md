@@ -28,12 +28,13 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | Functions | |
 | :--- | :--- |
 | [`make`](#make) | the memory analysis of a function |
-| [`same_base`](#same_base) | whether two bases are the one allocation, or the one pointer where no allocation is known |
-| [`group`](#group) | the group a place belongs to, for indexing accesses |
+| [`same_base`](#same_base) | whether two bases are the one allocation, or the one pointer the walks back stopped at |
+| [`group`](#group) | the group a place belongs to, for indexing accesses, told by its allocation |
 | [`class_of`](#class_of) | the class of a place's base |
+| [`class_private`](#class_private) | whether a base of this kind is a private slot or a pointer into one, which an access through no address never reaches |
 | [`classes_alias`](#classes_alias) | whether `alias` may answer other than no for places of two different bases of these kinds |
 | [`owned`](#owned-1) | what the call holds of the bytes of place `p` (`Owned`), the one question a pass asks before it tests a place apart from the other accesses of a loop or writes it where the loop may not have |
-| [`alias`](#alias-1) | whether two accesses may touch the same bytes |
+| [`alias`](#alias-1) | whether two accesses may touch the same bytes: by their offsets where those are counted from one base, and else by the allocations alone |
 | [`lies_in`](#lies_in) | where access `b` lies in access `a`: the offset of its first byte past `a`'s where every byte `b` touches is one `a` touches, none where that is not known |
 | [`distance`](#distance) | how many bytes past the first byte of access `a` the first byte of access `b` lies, both of one base and one offset form, none where that is not known |
 | [`moving`](#moving-1) | how access `b` lies past access `a` whatever the values their offsets read, both of one base, as two loops walk one array of records |
@@ -82,8 +83,9 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | `SYMBOL_BASE` | `u32` | `2` | the base is a function or global |
 | `VALUE_BASE` | `u32` | `3` | the base is a root value of no allocation known |
 | `FRESH_BASE` | `u32` | `4` | the base is a call's fresh object |
-| `UNKNOWN_BASE` | `u32` | `5` | no allocation is known |
-| `CLASSES` | `u32` | `6` | how many kinds of base there are |
+| `UNKNOWN_BASE` | `u32` | `5` | the base is a pointer the walk back stopped at, not known to be formed from a private slot |
+| `INSIDE_PRIVATE` | `u32` | `6` | the base is such a pointer formed from a private slot, which only the slot's own places reach |
+| `CLASSES` | `u32` | `7` | how many kinds of base there are |
 
 ## Types
 
@@ -103,7 +105,7 @@ what an address is built from, which its offset is counted from
 
 | Case | Payload | |
 | :--- | :--- | :--- |
-| `unknown` | `Value` | no allocation is known, only the pointer the walk back stopped at, whose own step no offset holds beside those past it. that pointer may be formed from any allocation, a private slot among them |
+| `unknown` | `Value` | only the pointer the walk back stopped at, whose own step no offset holds beside those past it. the allocation that pointer is formed from is the place's own to say (`Place.allocation`), and where in it is not known |
 | `slot` | `Instruction` | the stack slot an `alloca` made |
 | `symbol` | `Symbol` | a function or global |
 | `value` | `Value` | the root value the address is built from, of no allocation known |
@@ -157,18 +159,19 @@ an offset in bytes: scale times a value, plus a constant
 
 ```mach
 pub rec Place {
-    address: Value;
-    base:    Base;
-    offset:  Offset;
-    starts:  opt[Span];
-    sized:   bool;
-    size:    u64;
-    private: bool;
-    space:   u32;
-    memory:  opt[u32];
-    apart:   u64;
-    proved:  u64;
-    fixed:   bool;
+    address:    Value;
+    base:       Base;
+    offset:     Offset;
+    allocation: Base;
+    starts:     opt[Span];
+    sized:      bool;
+    size:       u64;
+    private:    bool;
+    space:      u32;
+    memory:     opt[u32];
+    apart:      u64;
+    proved:     u64;
+    fixed:      bool;
 }
 ```
 
@@ -178,17 +181,18 @@ can cancel only after proving a narrow operation does not wrap. ask again at the
 | Field | Type | |
 | :--- | :--- | :--- |
 | `address` | `Value` | the actual pointer, retained for speculation even where its steps cancel |
-| `base` | `Base` | the allocation |
+| `base` | `Base` | what the offset is counted from |
 | `offset` | `Offset` | the byte offset from it |
+| `allocation` | `Base` | what every step of the address starts from, a slot, a symbol, a fresh object or a root value, and unknown where the address starts from none of them. it is the base where the base is one of them. where the base is unknown it says only which object the address is formed from: nothing of the offset from it, nor that the access lies inside it |
 | `starts` | `opt[Span]` | the least and greatest offset the access may start at, where the value ranges bound the offset's value at the access, or none |
 | `sized` | `bool` | the access states how many bytes it covers |
 | `size` | `u64` | that many bytes |
-| `private` | `bool` | the base is a slot whose address never escapes, or escapes only to calls that keep it within the call (`kept_by_calls`), which an access through no address never reaches but such a call, which names it |
+| `private` | `bool` | the allocation is a slot whose address never escapes, or escapes only to calls that keep it within the call (`kept_by_calls`), which an access through no address never reaches but such a call, which names it |
 | `space` | `u32` | the address space of the address, the default where it is no pointer |
 | `memory` | `opt[u32]` | the memory the address's space reaches, as the target states it, none where the address is no pointer the target holds a space of |
-| `apart` | `u64` | for a base of a root value or a fresh object, the fresh objects the pointer it is never points into, by their bits |
+| `apart` | `u64` | for an allocation of a root value or a fresh object, the fresh objects the pointer it is never points into, by their bits |
 | `proved` | `u64` | the sides of the body's proofs the access stands on whose entry dominates its block, the bits of `Metadata.proved` |
-| `fixed` | `bool` | it stands on the first side of the proof of a parameter the declaration promises ref, so no byte of it is written during the call by anyone (`mirl.ir.function.Fact.ref`) |
+| `fixed` | `bool` | it stands on the first side of the proof of a parameter the declaration promises ref, at a known offset from it, so no byte of it is written during the call by anyone (`mirl.ir.function.Fact.ref`) |
 
 ### Alias
 
@@ -334,10 +338,10 @@ and over how many steps
 
 ```mach
 pub rec Region {
-    base:    Base;
-    private: bool;
-    memory:  opt[u32];
-    proved:  u64;
+    allocation: Base;
+    private:    bool;
+    memory:     opt[u32];
+    proved:     u64;
 }
 ```
 
@@ -345,8 +349,8 @@ facts that hold across every execution of a memory access
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `base` | `Base` | allocation or pointer root |
-| `private` | `bool` | the base is a private slot (`Place.private`) |
+| `allocation` | `Base` | what the access is formed from (`Place.allocation`) |
+| `private` | `bool` | the allocation is a private slot (`Place.private`) |
 | `memory` | `opt[u32]` | target memory containing the access |
 | `proved` | `u64` | proof sides in scope at the access |
 
@@ -421,7 +425,7 @@ the memory analysis of a function
 pub fun same_base(a: Base, b: Base) bool
 ```
 
-whether two bases are the one allocation, or the one pointer where no allocation is known
+whether two bases are the one allocation, or the one pointer the walks back stopped at
 
 ### group
 
@@ -429,7 +433,7 @@ whether two bases are the one allocation, or the one pointer where no allocation
 pub fun group(p: Place) opt[u64]
 ```
 
-the group a place belongs to, for indexing accesses
+the group a place belongs to, for indexing accesses, told by its allocation
 
 two places of different groups never alias, so a table of accesses by group
 is asked about the group of a place alone. a place with no group may alias
@@ -442,6 +446,14 @@ pub fun class_of(p: Place) Class
 ```
 
 the class of a place's base
+
+### class_private
+
+```mach
+pub fun class_private(kind: u32) bool
+```
+
+whether a base of this kind is a private slot or a pointer into one, which an access through no address never reaches
 
 ### classes_alias
 
@@ -469,7 +481,8 @@ the final store of a field kept in a register, where the value stored is what th
 pub fun alias(a: Place, b: Place) Alias
 ```
 
-whether two accesses may touch the same bytes
+whether two accesses may touch the same bytes: by their offsets where those are counted from one base, and else by the
+allocations alone
 
 ### lies_in
 

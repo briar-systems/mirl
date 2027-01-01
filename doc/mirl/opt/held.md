@@ -33,7 +33,7 @@ Source: [`src/opt/held.mach`](../../../src/opt/held.mach)
 | [`remove`](#remove) | hold entry `id` no longer |
 | [`same`](#same) | the entries of the place's own base that may share a byte with it, into `out`, emptied first, in the order they were added |
 | [`near`](#near) | the entries that may alias a place, into `out`, emptied first: those of its own base that may share a byte with it, and every entry of each other base it may alias |
-| [`shared`](#shared) | the entries of every base but a private slot, which an access through no address may reach, into `out`, emptied first |
+| [`shared`](#shared) | the entries of every base but a private slot or a pointer into one, which an access through no address may reach, into `out`, emptied first |
 | [`all`](#all) | every entry, into `out`, emptied first |
 
 ---
@@ -181,8 +181,8 @@ it, and every entry of each other base it may alias
 pub fun shared[T](s: *Set[T], out: *std.collections.vector.Vector[u32]) err[std.allocator.Error]
 ```
 
-the entries of every base but a private slot, which an access through no address may reach, into `out`, emptied
-first
+the entries of every base but a private slot or a pointer into one, which an access through no address may reach, into
+`out`, emptied first
 
 ### all
 
