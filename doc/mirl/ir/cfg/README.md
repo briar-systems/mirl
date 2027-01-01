@@ -9,6 +9,7 @@
 | [`edge`](edge.md) | edges: giving an edge a block of its own, and a set of edges one block to enter through |
 | [`failure`](failure.md) | why a graph edit or a copy was refused |
 | [`flow`](flow.md) | dataflow over the graph view: the backward solver every liveness reads, and its forward mirror, held sparsely |
+| [`frequency`](frequency.md) | how often each node of a graph runs, estimated for each run of its entry |
 | [`graph`](graph.md) | the graph view the analyses read: nodes, an entry, and the edges between them |
 | [`loops`](loops.md) | natural loops and their nesting over the graph view |
 | [`membership`](membership.md) | where a body's values and their uses stand against its loops |
