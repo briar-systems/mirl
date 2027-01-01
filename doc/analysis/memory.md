@@ -7,10 +7,15 @@ An access lands at a base and an offset from it. a base is a stack slot or a
 global, the allocation an address is built from through `ptr.add`, a member
 address or an element address (`formed`), or else the value the walk back
 through them stops at, a root: a parameter or the result of an operation no
-rule follows, such as a load. two accesses
+rule follows, such as a load. an offset holds one varying term, so the walk
+back from `p[i][j]` keeps `j` and stops at the pointer `i` formed, `?p[i]`.
+that pointer is the base then, of no known allocation (`Base.unknown`): the
+accesses past it are told apart by their offsets from it, and it may itself
+be formed from any allocation, a private slot among them. two accesses
 through distinct allocations never alias, two through one base or one root
 alias when their byte ranges overlap, and every other pair may alias: an
-unknown base, a root against a base it may reach, since a pointer may point into
+unknown base against any other base, a root against a base it may reach,
+since a pointer may point into
 a global or an escaped slot, an offset no rule follows or a size the
 operation does not state. ahead of all of it, two accesses whose addresses
 are in address spaces the target states different memories of
