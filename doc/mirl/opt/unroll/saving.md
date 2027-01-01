@@ -50,7 +50,7 @@ a trip of a loop, as its copies are weighed
 | Field | Type | |
 | :--- | :--- | :--- |
 | `size` | `usize` | the instructions of its blocks, which a copy adds |
-| `work` | `opt[usize]` | those and the ones the calls every trip makes run (`behind`), a share of which is saved, none where the unit does not hold what they run |
+| `work` | `opt[usize]` | those and the ones the calls every trip makes run (`behind`), a share of which is saved, none where the unit does not show what they run |
 
 ### Room
 

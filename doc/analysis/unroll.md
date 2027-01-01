@@ -53,8 +53,12 @@ takes through the branches its number decides is known, so the moves behind such
 
 The work of a trip is its instructions and those of the bodies its calls run, each counted once (`measured`). That is a
 lower bound, as a body may loop. Only the calls every trip makes count, as a trip that goes past a call does not do its
-work. Where the unit does not hold what such a call runs, as with a call that starts a thread, the work is unknown, so no
-share of it is known to be saved and the loop is not copied for a share.
+work. What a call runs is `mirl.pass.analysis.weight`'s to say. A call through a value, as one of a callback, counts as
+the largest of the functions whose address the module takes and whose parameters and results are the call's. Another
+object may hand it a function the module never sees, so this is an estimate. It decides what a copy is worth and never
+whether it is right, so a wrong one costs speed or size and no more. Where the unit does not show what a call runs, as
+with a call that starts a thread or one through a value no such function fits, the work is unknown, so no share of it is
+known to be saved and the loop is not copied for a share.
 
 `pays` weighs the saving against the growth: the share of a trip's work that is saved has to be at least `LEAST` in
 `PASS` of the loop's relative growth. The saving is made on every trip and the growth is held once, so a loop that grows
