@@ -154,11 +154,14 @@ holds the reduction whole.
 a call keeps the values the code after it reads only in the registers its convention preserves, six integer ones and no
 other on sysv64 and ten and eight on aapcs64, so copies of a loop that calls on every trip are weighed against those and
 not against all the target has (`mirl.opt.unroll.across`). a trip holds the most values live across one of its calls
-(`mirl.opt.hoist.peak`) and the constants the loop keeps in registers (`made_again`). a pass holds more for each
-reduction:
+(`mirl.opt.hoist.peak`) and the constants the loop keeps in registers (`made_again`). what a pass
+holds beside that, for each reduction, depends on its copies:
 
 - with a chain per copy, as many more chains as it has copies but one. where the registers run out, the chains of that
   bank stay one (`join_crowded`), and the loop runs as many copies.
+- with one chain for `WAYS` copies, nothing. each copy adds to the chain before the next one's call, as the rule that
+  combines the parameter last (`mirl.opt.algebraic`) reads one sum of two parts and not a longer one. so a ring spills
+  nothing a trip does not, and only the pair form is charged.
 - in a pass of two copies, one value more either way, as what the first copy adds waits while the second runs, in a
   chain of its own or to be added with the second's. each value past the registers is stored and loaded once a pass,
   and the two instructions count against what the pass saves (`spilled`).

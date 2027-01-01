@@ -86,7 +86,8 @@ pub fun spilled(x: *mirl.transform.region.Run, a: *Across, head: Block, chains: 
 
 the instructions a pass of two copies adds to spill what it holds past the registers across its calls: beside each chain
 it holds what the first copy adds to it while the second runs, in a chain of its own or to be added with the second's
-(`mirl.opt.algebraic`)
+(`mirl.opt.algebraic`). a pass of more copies has no such count: it splits a chain only where every one fits, and adds
+to one it keeps whole as each copy runs, holding what a trip does
 
 | Parameter | |
 | :--- | :--- |
