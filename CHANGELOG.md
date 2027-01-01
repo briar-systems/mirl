@@ -9,6 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.19] - 2027-01-01
+
+### Changed
+
+- A store every trip of a loop makes to one address moves to the loop's exits where nothing in the loop can see it and the loop surely ends or the place is writable memory. Each way out must be behind a store of its own trip (#1669).
+- Packing charges a group for each float or vector it puts out of the registers, and leaves the ones that cost more than they save (#1690).
+- A function whose frame could not be laid out is refused with the reason (#1691).
+
+### Fixed
+
+- A function with a slot aligned past the stack is no longer refused when its registers run short. The allocator gave away the low half of the frame pointer (#1691).
+- The debug record of a parameter stands behind the value rebuilt for it (#1693).
+- A debug record after a copied loop no longer reads the value of one copy (#1694).
+
 ## [0.35.18] - 2026-12-31
 
 ### Added
