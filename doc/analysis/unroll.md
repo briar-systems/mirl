@@ -40,11 +40,21 @@ saves is read off the loop as it stands:
   needs its sum in each copy, so its step is not saved. A target that names no such address saves none.
 - the moves that hand one parameter another's value (`moved`), as a loop that shifts its state along makes them. They
   are counted by following the header's arguments back through the trips of a pass: what one trip moves times the trips,
-  less what the whole pass moves.
+  less what the whole pass moves. A value is followed from the header to the latch through the parameters of the blocks
+  between them, up to a branch whose way is not known (`handed`). A move is one instruction, and two, a load and a
+  store, for as many of them as the loop holds values past the registers (`priced`, by the count `mirl.opt.hoist.peak`
+  takes).
 
 A loop of known trips that runs as one copy per trip knows more. Each stepping parameter that starts at a constant is a
 constant in each copy, so a trip saves every instruction that reads nothing but constants then, the loads of a fixed
-global at such an address and the branches on one (`spelled`).
+global at such an address and the branches and selects on one (`spelled`). None of its moves stay, and the way each trip
+takes through the branches its number decides is known, so the moves behind such a branch are counted too
+(`handed_over`): a loop that permutes its state on every trip but the last is an example.
+
+The work of a trip is its instructions and those of the bodies its calls run, each counted once (`measured`). That is a
+lower bound, as a body may loop. Only the calls every trip makes count, as a trip that goes past a call does not do its
+work. Where the unit does not hold what such a call runs, as with a call that starts a thread, the work is unknown, so no
+share of it is known to be saved and the loop is not copied for a share.
 
 `pays` weighs the saving against the growth: the share of a trip's work that is saved has to be at least `LEAST` in
 `PASS` of the loop's relative growth. The saving is made on every trip and the growth is held once, so a loop that grows
@@ -56,14 +66,27 @@ and it leaves the pair form of such a loop where it has always stopped.
 |---|---|---|
 | once, pair | the loop | 1 |
 | ring of `WAYS`, where a pass saves more than two of the pair form | the loop | `WAYS` less 1 |
-| full, of a loop with other exits or a scan | the loop, which goes | its trips less 1 |
 
-The once form drops no test, so it saves only moves, and a loop that hands nothing along is left as it is. The pair form
-takes no loop with other exits, so the full form of one is weighed against the loop alone. A trip saves at most its
-whole body, so no loop of more than `TRIPS` trips can pay for a copy of each.
+The once form drops no test, so it saves only moves, and a loop that hands nothing along is left as it is.
+
+The full form, of a loop of known trips or a scan, is weighed by another measure (`whole`). A copy in a pass runs once a
+pass, and a copy for each trip runs once an entry. What an instruction it adds earns is then the share saved times the
+entries, and the trips cancel out. So the full form pays by a fixed share, six in 64, whatever the trips: the share the
+pair form's growth has to save over two trips. How often the loop is entered is not known. Nothing in the IR says that
+a function runs once, so every loop counts as entered often. Copies that leave the code no longer than the loop was pay
+whatever its work is.
+
+The share is a judgement like the ratio. Half of it changes one of LangBench's programs, a loop over six spheres that is
+then copied, and adds 0.09% to mach's text. Twice it gives up
+loops in nbody, dijkstra and blake3.
+
+As the trips cancel out, the share does not say how far one loop may grow its function. `TRIPS` does, and it is a judgement
+too. Without it a loop of 256 trips is copied 256 times: LangBench's mandelbrot then runs 28% fewer instructions in
+eight times the code.
 
 `BUDGET` bounds the instructions all the copies hold together for the sake of the passes after them. It is no part of the
-choice: no loop of mach, LangBench or the corpus that pays reaches it.
+choice. Those passes take time in proportion to what the copies hold, about 75 thousand instructions for each one
+emitted, up to the bound.
 
 The count does not ask what the copies hold in registers. A pass holds two trips' values at once only where a later pass
 moves them together, which is that pass's to price, as packing does (`mirl.opt.pack.held`).
@@ -140,9 +163,9 @@ copies hold at most BUDGET instructions together. its exits may leave to several
 loop alone, as a `brk` and the test leave to blocks of their own: a value read after it is read through parameters
 of those blocks and, where paths from several of them join, of the block they join at (`mirl.transform.region.close`).
 
-a loop with other exits takes this form ahead of the pair form, which does not take such a loop. without other exits
-it takes it only for two to eight trips from one entry, a header testing the stepping parameter alone ahead of a
-straight-line body, and a fold on every trip. the body reads up to four scalar floats from one row of a fixed table,
+a loop takes this form ahead of the others where the share it saves pays. a loop without other exits takes it too where
+that share does not show what the copies fold: two to eight trips from one entry, a header testing the stepping parameter
+alone ahead of a straight-line body, and a fold on every trip (`mirl.opt.unroll.fields`). the body reads up to four scalar floats from one row of a fixed table,
 selected by a stepping index or the byte offset strength reduction made of it. `mirl.opt.fixed.probe` reads every
 field at every trip as the folder would, and the folder must give a number for one direct sum, difference, product or
 quotient of those reads on every trip, under the build's float rules. the query makes no IR and follows no result.

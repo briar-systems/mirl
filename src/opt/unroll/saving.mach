@@ -7,18 +7,23 @@ use std.collections.vector;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
+use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 
 use mirl.ir.body.Source;
+use mirl.ir.cfg.dominance;
+use mirl.ir.cfg.dominance.Dominance;
 use mirl.ir.cfg.loops;
 use mirl.ir.cfg.loops.Loops;
 use mirl.ir.function.Body;
 use mirl.ir.id.Block;
+use mirl.ir.id.Function;
 use mirl.ir.id.Instruction;
 use mirl.ir.id.NO_INSTRUCTION;
 use mirl.ir.id.Value;
+use mirl.ir.instruction.Edge;
 use mirl.ir.instruction.InstructionData;
 use mirl.ir.opcode.row.Immediate;
 use mirl.ir.opcode.row.Row;
@@ -28,11 +33,22 @@ use mirl.ir.type.table.Shape;
 use mirl.ir.value.Def;
 use mirl.opt.algebraic;
 use mirl.opt.fixed;
+use mirl.opt.hoist;
 use mirl.opt.instance;
+use mirl.opt.unroll.bits.Known;
+use mirl.opt.unroll.bits.decided;
+use mirl.opt.unroll.counted.compares;
 use mirl.opt.unroll.spread.BUDGET;
+use mirl.opt.unroll.spread.Spread;
+use mirl.opt.unroll.spread.held_in;
+use mirl.pass.analysis;
+use mirl.pass.analysis.calls;
 use mirl.pass.analysis.induction;
 use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.live.Liveness;
+use mirl.pass.analysis.read;
 use mirl.pass.refusal;
+use mirl.pass.refusal.refused;
 use mirl.target.basis;
 use mirl.target.basis.Basis;
 use mirl.target.folding.Folds;
@@ -56,34 +72,125 @@ pub val TEST: usize = 2;
 val PASS:  usize = 64;
 val LEAST: usize = 3;
 
-# the most trips one copy each may pay for (`pays`), where they leave nothing of the loop's body
+# the most trips a loop may run and have a copy for each. the share such copies save tells nothing of this, as it does
+# not change with their number (`whole`), so how large one loop may make its function is a judgement too: as many trips as
+# copies that run on each pass could pay for if they saved all they stand for
 pub val TRIPS: u64 = (PASS / LEAST)::u64 + 1;
 
+# a trip of a loop, as its copies are weighed
+# ---
+# size: the instructions of its blocks, which a copy adds
+# work: those and the ones the calls every trip makes run (`behind`), a share of which is saved, none where the unit
+#       does not hold what they run
+pub rec Trip {
+    size: usize;
+    work: opt[usize];
+}
+
 # whether copies pay for the code they add: whether the share of a trip's work they save is at least `LEAST` in `PASS` of
-# the loop's relative growth. one rule for every form, as the saving is made on each trip and the growth is held once
+# the loop's relative growth. one rule for every form whose copies run on each pass, as the saving is made on each pass
+# and the growth is held once
 # ---
 # saved:  the instructions a pass of the copies takes fewer than what they replace, over as many trips
 # trips:  the trips a pass runs
 # growth: how many times the loop's own length the code grows by
-# length: the instructions of the loop
-# ret:    whether they do, never where they save nothing
-pub fun pays(saved: usize, trips: usize, growth: usize, length: usize) bool {
-    ret saved * PASS >= trips * length * growth * LEAST && saved > 0;
+# trip:   a trip of the loop
+# ret:    whether they do, never where they save nothing or no share of the work is known to be saved
+pub fun pays(saved: usize, trips: usize, growth: usize, trip: Trip) bool {
+    if (sel trip.work.none) { ret false; }
+    ret saved * PASS >= trips * trip.work.some * growth * LEAST && saved > 0;
 }
 
-# the instructions of a loop's blocks as the rules that run once the code is legal leave them
+# whether one copy per trip pays over the loop, which goes. a copy of a pass form runs as often as a pass does, while
+# each of these runs once an entry, so the trips cancel out of what an added instruction earns: the share of the work
+# saved has to be that of the pair form over as many trips, however many copies there are. copies that leave the code no
+# longer than the loop was pay whatever the work
+# ---
+# saved: the instructions an entry takes fewer
+# trips: the loop's trips
+# trip:  one of them
+# ret:   whether they do, never where they save nothing
+pub fun whole(saved: usize, trips: usize, trip: Trip) bool {
+    var added: usize = 0;
+    if (trips > 1)                               { added = trips - 1; }
+    if (saved > 0 && saved >= added * trip.size) { ret true; }
+    ret pays(saved, added, 2, trip);
+}
+
+# measure a trip of a loop, its blocks as the rules that run once the code is legal leave them
 # (`mirl.opt.algebraic.shortened`)
 # ---
-# x:      the run over the function
-# blocks: the loop's blocks
-# ret:    how many, none for a loop that holds a slot or an inline assembly item, or whose two copies pass `BUDGET`, or
-#         why the target could not be read
-pub fun length(x: *region.Run, blocks: Slice[u32]) res[opt[usize], refusal.Error] {
+# x:   the run over the function
+# l:   the function's loops
+# n:   the loop
+# ret: the trip, none for a loop that holds a slot or an inline assembly item or whose two copies pass `BUDGET`, or why
+#      the target could not be read
+pub fun measured(x: *region.Run, l: *Loops, n: u32) res[opt[Trip], refusal.Error] {
+    val blocks:    Slice[u32] = loops.body(l, n);
     val opt_count: opt[usize] = region.count(x, blocks, BUDGET / 2);
-    if (sel opt_count.none) { ret res[opt[usize], refusal.Error].ok{opt_count}; }
+    if (sel opt_count.none) { ret res[opt[Trip], refusal.Error].ok{opt[Trip].none{}}; }
     val res_fewer: res[usize, refusal.Error] = algebraic.shortened(x.c, x.f, x.scratch, blocks);
-    if (sel res_fewer.err) { ret res[opt[usize], refusal.Error].err{res_fewer.err}; }
-    ret res[opt[usize], refusal.Error].ok{opt[usize].some{opt_count.some - res_fewer.ok}};
+    if (sel res_fewer.err) { ret res[opt[Trip], refusal.Error].err{res_fewer.err}; }
+    val res_dominance: res[*Dominance, refusal.Error] = analysis.dominance_of(x.c.cache, x.f);
+    if (sel res_dominance.err) { ret res[opt[Trip], refusal.Error].err{res_dominance.err}; }
+    var trip:       Trip       = Trip{size: opt_count.some - res_fewer.ok, work: opt[usize].none{}};
+    val opt_behind: opt[usize] = behind(x, l, n, res_dominance.ok);
+    if (sel opt_behind.some) { trip.work = opt[usize].some{trip.size + opt_behind.some}; }
+    ret res[opt[Trip], refusal.Error].ok{opt[Trip].some{trip}};
+}
+
+# the instructions of the bodies the calls every trip of a loop makes run, each instruction of a body once, which a body
+# that loops or calls on runs more than. a call some trips go past adds nothing to the work of those
+# ---
+# x:   the run over the function
+# l:   the function's loops
+# n:   the loop
+# dom: the function's dominance
+# ret: how many, none where the callee of such a call is reached through a value or has no body the unit follows
+fun behind(x: *region.Run, l: *Loops, n: u32, dom: *Dominance) opt[usize] {
+    val b:       *Body      = region.body_of(x);
+    val blocks:  Slice[u32] = loops.body(l, n);
+    val latches: Slice[u32] = loops.latches(l, n);
+    var total:   usize      = 0;
+    var k:       usize      = 0;
+    for (k < blocks.size) {
+        var every: bool  = true;
+        var t:     usize = 0;
+        for (t < latches.size) {
+            every = every && dominance.dominates(dom, blocks.data[k], latches.data[t]);
+            t     = t + 1;
+        }
+
+        var i: Instruction = b.blocks.data[blocks.data[k]].first;
+        for (every && i != NO_INSTRUCTION) {
+            val d: *InstructionData = ?b.instructions.data[i];
+            if (read.calls(d)) {
+                val opt_callee: opt[Function] = calls.direct(x.c.m, b, i);
+                if (sel opt_callee.none) { ret opt[usize].none{}; }
+                total = total + held(?x.c.m.functions.data[opt_callee.some].body);
+            }
+            i = d.next;
+        }
+        k = k + 1;
+    }
+    ret opt[usize].some{total};
+}
+
+# the instructions of a body, counted no further than `BUDGET`
+fun held(b: *Body) usize {
+    var total: usize = 0;
+    var k:     usize = 0;
+    for (k < b.blocks.len && total < BUDGET) {
+        if (!b.blocks.data[k].erased) {
+            var i: Instruction = b.blocks.data[k].first;
+            for (i != NO_INSTRUCTION) {
+                total = total + 1;
+                i     = b.instructions.data[i].next;
+            }
+        }
+        k = k + 1;
+    }
+    ret total;
 }
 
 # the instructions each copy but the first of a counted loop saves where its trip's test is known: the test, the step of
@@ -158,7 +265,7 @@ fun passed_by(x: *region.Run, from: Source, k: u32) Value {
 
 # the instructions of a loop that need not run where some values are constants: those without effect that read nothing
 # else but constants, each adding its result to the list, the loads of a fixed global at a constant place (`reads_fixed`)
-# and the branches on a constant
+# and the branches and selects on a constant
 # ---
 # x:      the run over the function
 # blocks: the loop's blocks
@@ -183,6 +290,11 @@ fun settled(x: *region.Run, blocks: Slice[u32], head: Block, entry: Source, know
                 i = d.next;
                 if (d.opcode == table.CBR || d.opcode == table.SWITCH) {
                     if (is_known(x, known, d.operands.data[0])) { count = count + 1; }
+                    cnt;
+                }
+                # a select whose condition is a constant is the operand it picks, whatever that is
+                if (d.opcode == table.SELECT && is_known(x, known, d.operands.data[0])) {
+                    count = count + 1;
                     cnt;
                 }
                 val opt_row: opt[*Row] = table.at(d.opcode);
@@ -230,49 +342,232 @@ fun is_known(x: *region.Run, known: *vector.Vector[Value], v: Value) bool {
     ret constant(x, v) || place_of(Slice[Value]{data: known.data, size: known.len}, v) < known.len;
 }
 
-# the moves a pass of copies saves that hand one parameter of a loop's header another's value, as `b = a` does in a loop
-# that shifts its state along: a trip moves each, while a copy reads the values under the names the trip before gave
-# them and only the pass's end moves those still held as another parameter
+# the values a loop holds past the registers, found once a loop hands a value along
 # ---
-# x:    the run over the function
+# read:      whether the registers were counted
+# registers: those of each bank a value may be held in (`mirl.opt.hoist.registers`)
+pub rec Room {
+    read:      bool;
+    registers: [2]u32;
+}
+
+# a copy of a loop that knows its stepping parameter
+# ---
+# value: the parameter
+# known: what the copy knows of it
+pub rec At {
+    value: Value;
+    known: Known;
+}
+
+# what the parameters of a loop's header hold after a trip
+# ---
+# params: the parameters
+# from:   by parameter, the place among them of the one whose value it took, the count of them for a value the trip
+#         made or read from outside
+rec Handed {
+    params: Slice[Value];
+    from:   *usize;
+}
+
+# a block parameter of the loop a walk of a trip passed, and the place among the header's parameters of the one whose
+# value it holds there
+rec Passed {
+    value: Value;
+    from:  usize;
+}
+
+# what a loop's moves cost it: one that hands one parameter of its header another's value, as `b = a` does in a loop that
+# shifts its state along, is an instruction, and a load and a store for as many of them as the loop holds values past
+# the registers
+# ---
+# x:     the run over the function, the loop marked
+# room:  the registers
+# l:     the function's loops
+# n:     the loop
+# moves: how many values of each bank are handed
+# ret:   the instructions, or why the liveness could not be read
+fun priced(x: *region.Run, room: *Room, l: *Loops, n: u32, moves: [2]usize) res[usize, refusal.Error] {
+    var total: usize = moves[0] + moves[1];
+    if (total == 0) { ret res[usize, refusal.Error].ok{0}; }
+    if (!room.read) {
+        val err_counted: err[refusal.Error] = hoist.registers(x.c, x.scratch, ?room.registers[0]);
+        if (sel err_counted.err) { ret res[usize, refusal.Error].err{err_counted.err}; }
+        room.read = true;
+    }
+    val res_live: res[*Liveness, refusal.Error] = analysis.liveness_of(x.c.cache, x.f);
+    if (sel res_live.err) { ret res[usize, refusal.Error].err{res_live.err}; }
+    var most:     [2]u32             = [2]u32{0, 0};
+    val err_peak: err[refusal.Error] = hoist.peak(x.c.m, region.body_of(x), res_live.ok, loops.body(l, n), x.scratch, ?most[0]);
+    if (sel err_peak.err) { ret res[usize, refusal.Error].err{err_peak.err}; }
+    var bank: usize = 0;
+    for (bank < 2) {
+        if (room.registers[bank] != 0 && most[bank] > room.registers[bank]) {
+            val past: usize = (most[bank] - room.registers[bank])::usize;
+            if (past < moves[bank]) { total = total + past; }
+            or                      { total = total + moves[bank]; }
+        }
+        bank = bank + 1;
+    }
+    ret res[usize, refusal.Error].ok{total};
+}
+
+# the moves a pass of copies saves, as a copy reads the values handed along under the names the trip before gave them and
+# only the pass's end moves those still held as another parameter
+# ---
+# x:    the run over the function, the loop marked
+# room: the registers
 # l:    the function's loops
 # n:    the loop
 # ways: the copies of a pass
-# ret:  how many, none for a loop of several latches
-pub fun moved(x: *region.Run, l: *Loops, n: u32, ways: usize) usize {
-    if (loops.latches(l, n).size != 1) { ret 0; }
-    val one:  usize = shifted(x, l, n, 1);
-    val pass: usize = shifted(x, l, n, ways);
-    if (pass >= one * ways) { ret 0; }
-    ret one * ways - pass;
+# ret:  what they cost, none for a loop of several latches, or why it could not be told
+pub fun moved(x: *region.Run, room: *Room, l: *Loops, n: u32, ways: usize) res[usize, refusal.Error] {
+    val res_handed: res[opt[Handed], refusal.Error] = handed(x, l, n, opt[At].none{});
+    if (sel res_handed.err)     { ret res[usize, refusal.Error].err{res_handed.err}; }
+    if (sel res_handed.ok.none) { ret res[usize, refusal.Error].ok{0}; }
+    val res_one:  res[usize, refusal.Error] = priced(x, room, l, n, shifted(x, ?res_handed.ok.some, 1));
+    val res_pass: res[usize, refusal.Error] = priced(x, room, l, n, shifted(x, ?res_handed.ok.some, ways));
+    if (sel res_one.err)                  { ret res_one; }
+    if (sel res_pass.err)                 { ret res_pass; }
+    if (res_pass.ok >= res_one.ok * ways) { ret res[usize, refusal.Error].ok{0}; }
+    ret res[usize, refusal.Error].ok{res_one.ok * ways - res_pass.ok};
 }
 
-# how many parameters of a loop's header hold, after a number of trips, what another held ahead of them
-fun shifted(x: *region.Run, l: *Loops, n: u32, trips: usize) usize {
-    val b:      *Body            = region.body_of(x);
-    val head:   Block            = loops.loop(l, n).header;
-    val branch: *InstructionData = ?b.instructions.data[b.blocks.data[loops.latches(l, n).data[0]].last];
-    var e:      usize            = 0;
-    for (e < branch.edges.len && branch.edges.data[e].block != head) { e = e + 1; }
-    val params: Slice[Value] = Slice[Value]{data: b.blocks.data[head].parameters.data, size: b.blocks.data[head].parameters.len};
-    val passed: *Value       = branch.edges.data[e].arguments.data;
-    var count:  usize        = 0;
-    var k:      usize        = 0;
-    for (k < params.size) {
+# the moves every trip of a loop makes that runs as one copy per trip, which makes none of them: each copy reads what it
+# is handed under the names the copy before gave them, where the branches its trip's number decides lead
+# ---
+# x:    the run over the function, the loop marked
+# room: the registers
+# l:    the function's loops
+# p:    the plan
+# ret:  what they cost together, none for a loop of several latches, or why it could not be told
+pub fun handed_over(x: *region.Run, room: *Room, l: *Loops, p: *Spread) res[usize, refusal.Error] {
+    var total: usize = 0;
+    var j:     u64   = 0;
+    for (j < p.copies) {
+        var at: opt[At] = opt[At].none{};
+        if (p.indexes.len != 0) { at = opt[At].some{At{value: p.st.value, known: held_in(p, j)}}; }
+        val res_handed: res[opt[Handed], refusal.Error] = handed(x, l, p.loop, at);
+        if (sel res_handed.err)     { ret res[usize, refusal.Error].err{res_handed.err}; }
+        if (sel res_handed.ok.none) { ret res[usize, refusal.Error].ok{0}; }
+        val res_trip: res[usize, refusal.Error] = priced(x, room, l, p.loop, shifted(x, ?res_handed.ok.some, 1));
+        if (sel res_trip.err) { ret res_trip; }
+        total = total + res_trip.ok;
+        j     = j + 1;
+    }
+    ret res[usize, refusal.Error].ok{total};
+}
+
+# what a trip of a loop hands the parameters of its header, read along the way it takes: through each jump, each branch
+# whose other way leaves the loop and each one whose condition the copy knows, up to the first it does not. it ends too
+# where it comes back to a block it passed, as a loop may hold a cycle of several entries, which is no loop of the
+# analysis and which the trip's number may keep a trip in. a value handed past the walk's end is still read where the
+# latch passes it under its own name
+# ---
+# x:   the run over the function, the loop marked
+# l:   the function's loops
+# n:   the loop
+# at:  what the copy knows of a stepping parameter, none for a trip of any number
+# ret: what each parameter takes, none for a loop of several latches, or the allocator's refusal
+fun handed(x: *region.Run, l: *Loops, n: u32, at: opt[At]) res[opt[Handed], refusal.Error] {
+    if (loops.latches(l, n).size != 1) { ret res[opt[Handed], refusal.Error].ok{opt[Handed].none{}}; }
+    val b:        *Body                        = region.body_of(x);
+    val head:     Block                        = loops.loop(l, n).header;
+    val latch:    Block                        = loops.latches(l, n).data[0];
+    val params:   Slice[Value]                 = Slice[Value]{data: b.blocks.data[head].parameters.data, size: b.blocks.data[head].parameters.len};
+    val res_from: res[*usize, allocator.Error] = allocator.zallocate[usize](x.scratch, params.size + 1);
+    if (sel res_from.err) { ret refused[opt[Handed]](res_from.err); }
+    val h:    Handed                = Handed{params: params, from: res_from.ok};
+    var seen: vector.Vector[Passed] = vector.init[Passed](x.scratch);
+    var been: vector.Vector[Block]  = vector.init[Block](x.scratch);
+    var k:    Block                 = head;
+    for (k != latch && place_of(Slice[Block]{data: been.data, size: been.len}, k) == been.len) {
+        val res_been: res[usize, allocator.Error] = vector.push[Block](?been, k);
+        if (sel res_been.err) { ret refused[opt[Handed]](res_been.err); }
+
+        val d:       *InstructionData          = ?b.instructions.data[b.blocks.data[k].last];
+        val res_way: res[usize, refusal.Error] = way(x, d, at);
+        if (sel res_way.err)           { ret res[opt[Handed], refusal.Error].err{res_way.err}; }
+        if (res_way.ok == d.edges.len) { brk; }
+        val e: *Edge = ?d.edges.data[res_way.ok];
+        var q: usize = 0;
+        for (q < e.arguments.len) {
+            val from: usize = source(?h, ?seen, e.arguments.data[q]);
+            if (from < params.size) {
+                val res_passed: res[usize, allocator.Error] = vector.push[Passed](?seen, Passed{value: b.blocks.data[e.block].parameters.data[q], from: from});
+                if (sel res_passed.err) { ret refused[opt[Handed]](res_passed.err); }
+            }
+            q = q + 1;
+        }
+        k = e.block;
+    }
+    val last: *InstructionData = ?b.instructions.data[b.blocks.data[latch].last];
+    var back: usize            = 0;
+    for (back < last.edges.len && last.edges.data[back].block != head) { back = back + 1; }
+    var p: usize = 0;
+    for (p < params.size) {
+        h.from[p] = source(?h, ?seen, last.edges.data[back].arguments.data[p]);
+        p         = p + 1;
+    }
+    ret res[opt[Handed], refusal.Error].ok{opt[Handed].some{h}};
+}
+
+# the edge a trip that stays in the loop takes out of a block, the count of them where the copy does not know it or the
+# trip leaves
+fun way(x: *region.Run, d: *InstructionData, at: opt[At]) res[usize, refusal.Error] {
+    val b:    *Body                     = region.body_of(x);
+    val none: res[usize, refusal.Error] = res[usize, refusal.Error].ok{d.edges.len};
+    if (d.opcode == table.BR)  { ret res[usize, refusal.Error].ok{0}; }
+    if (d.opcode != table.CBR) { ret none; }
+    val first:  bool = x.inside.data[d.edges.data[0].block];
+    val second: bool = x.inside.data[d.edges.data[1].block];
+    if (first != second) {
+        if (first) { ret res[usize, refusal.Error].ok{0}; }
+        ret res[usize, refusal.Error].ok{1};
+    }
+    if (sel at.none) { ret none; }
+    if (!first)      { ret none; }
+    val res_holds: res[opt[bool], refusal.Error] = decided(x, d.operands.data[0], at.some.value, at.some.known);
+    if (sel res_holds.err)     { ret res[usize, refusal.Error].err{res_holds.err}; }
+    if (sel res_holds.ok.none) { ret none; }
+    if (res_holds.ok.some)     { ret res[usize, refusal.Error].ok{0}; }
+    ret res[usize, refusal.Error].ok{1};
+}
+
+# the place among the header's parameters of the one whose value `v` is, the count of them where it is none
+fun source(h: *Handed, seen: *vector.Vector[Passed], v: Value) usize {
+    val own: usize = place_of(h.params, v);
+    if (own < h.params.size) { ret own; }
+    var k: usize = 0;
+    for (k < seen.len) {
+        if (seen.data[k].value == v) { ret seen.data[k].from; }
+        k = k + 1;
+    }
+    ret h.params.size;
+}
+
+# how many parameters of a loop's header hold, after a number of trips alike, what another held ahead of them, by bank
+fun shifted(x: *region.Run, h: *Handed, trips: usize) [2]usize {
+    var count: [2]usize = [2]usize{0, 0};
+    var k:     usize    = 0;
+    for (k < h.params.size) {
         # back through the trips, from the parameter read after the last one
         var at:   usize = k;
         var trip: usize = 0;
-        for (trip < trips && at < params.size) {
-            at   = place_of(params, passed[at]);
+        for (trip < trips && at < h.params.size) {
+            at   = h.from[at];
             trip = trip + 1;
         }
-        if (at < params.size && at != k) { count = count + 1; }
+        if (at < h.params.size && at != k) {
+            val bank: usize = hoist.bank_of(x.c.m, region.body_of(x).values.data[h.params.data[k]].type);
+            count[bank] = count[bank] + 1;
+        }
         k = k + 1;
     }
     ret count;
 }
 
-# where a list first holds a value, its length where it holds none
+# where a list first holds a value or a block, its length where it holds none
 fun place_of(list: Slice[Value], v: Value) usize {
     var k: usize = 0;
     for (k < list.size && list.data[k] != v) { k = k + 1; }
@@ -351,7 +646,7 @@ fun takes(x: *region.Run, head: Block, next: Value, v: Value, by: i64, deep: u32
 
     # the step itself, and the test a copy drops, which a branch alone reads
     if (r == next) { ret true; }
-    if (d.opcode == table.EQ || d.opcode == table.NE || d.opcode == table.LT_U || d.opcode == table.LT_S || d.opcode == table.LE_U || d.opcode == table.LE_S) {
+    if (compares(d.opcode)) {
         ret b.values.data[r].uses.len == 1 && b.instructions.data[b.values.data[r].uses.data[0].instruction].edges.len != 0;
     }
 

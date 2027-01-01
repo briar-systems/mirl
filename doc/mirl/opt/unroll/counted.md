@@ -17,6 +17,8 @@ Uses types from [`mirl.transform.region`](../../transform/region.md).
 | Functions | |
 | :--- | :--- |
 | [`stay_of`](#stay_of) | the relation a loop stays under at a test: its compare read with the stepping parameter on the left, and negated when the loop leaves on it |
+| [`compares`](#compares) | whether an opcode compares two integers |
+| [`holds`](#holds) | whether integer compare `op` holds of `a` and `b`, both of `w` bits |
 | [`leaves`](#leaves) | whether a test leaves its loop where the stepping operand and the bound are these numbers |
 | [`standing`](#standing) | a loop's count with its bound read off the compare its header branches on as the loop stands |
 | [`steps`](#steps) | a constant step taken a number of times, as one constant of the step's type |
@@ -59,6 +61,22 @@ the loop leaves on it
 | :--- | :--- |
 | `t` | the test |
 | **returns** | the relation, none for a compare that states none of them |
+
+### compares
+
+```mach
+pub fun compares(op: u32) bool
+```
+
+whether an opcode compares two integers
+
+### holds
+
+```mach
+pub fun holds(op: u32, a: u64, b: u64, w: u32) bool
+```
+
+whether integer compare `op` holds of `a` and `b`, both of `w` bits
 
 ### leaves
 
