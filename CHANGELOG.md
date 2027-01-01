@@ -9,6 +9,30 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.21] - 2027-01-01
+
+### Changed
+
+- The inliner copies a callee where the runs its call is expected to have, at most 4, times the 12 instructions one run gives back, are at least the instructions the copy adds (#1707). It copied by fixed sizes. `doc/analysis/inlining.md` states the rule.
+- Code after a loop is weighed by what entered the loop, and no longer as four times as hot (#1707). The estimate is `mirl.ir.cfg.frequency`.
+- The full unrolling of a loop is weighed by the share of its work the copies save (#1705).
+- A loop is versioned on the fields of its record only where the test lets something leave the loop (#1709).
+- Accesses that share a pointer are told apart by their offsets from it also where its allocation is unknown, as behind an address of two varying terms (#1706).
+- If-conversion counts the selects a join needs beside the instructions of both arms, and keeps the branch where they come to more than 12 (#1714).
+- Splitting carries the cuts of a slot over a copy to the other slot, so a record copied between two slots comes apart in both (#1716).
+- The text form writes the proof of a promise in a lowered body as `param(k, n)`, where the entry's parameter `n` is parameter `k` of the signature (#1722).
+
+### Fixed
+
+- A compare joined with its load from memory on x86-64 stays ahead of what may change that memory. An optimised build could compare with a later value (#1719).
+- A volatile load of a constant global is no longer cleared, shared or moved out of a loop (#1719).
+- An address whose offset is not known keeps its allocation. A caller could keep an old value of a local that a callee had changed (#1713).
+- A `ref` parameter is held unwritten for the bytes it promises and not past them, in the optimiser and in the run-time check (#1721).
+- The run-time check lets a copy or a fill of 0 bytes run (#1721).
+- A promise stays with its own parameter once the ABI lowering has added or split parameters. It was read as another parameter's (#1722).
+- A slot whose own bits are stored back at another type is promoted, where the pass failed (#1724).
+- The allocator's value map marks the values of a place once, so a function with many records in a loop no longer takes minutes to compile (#1725).
+
 ## [0.35.20] - 2027-01-01
 
 ### Changed
