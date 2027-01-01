@@ -17,7 +17,6 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.transform.r
 | Functions | |
 | :--- | :--- |
 | [`chains_of`](#chains_of) | the chains a loop the pair form takes carries (`Chain`), each read after the loop |
-| [`join_held`](#join_held) | take off the chains a pass keeps as one: those a register holds across a call every trip makes |
 | [`split_chains`](#split_chains) | split each chain of a pass loop into one per copy (`Chain`): every copy's header takes a parameter per chain but the first, copy j's operation reads chain j in place of the parameter, and its branch on passes chain j its result and every other chain on as it found it |
 | [`combine_chains`](#combine_chains) | move each edge leaving the pass loop from the kept copy that passes a value of a chain through a block of its own that combines the chains and passes the whole reduction on (`combined`) |
 
@@ -86,25 +85,6 @@ the chains a loop the pair form takes carries (`Chain`), each read after the loo
 | `n` | the loop, which has one latch |
 | `out` | the list the chains go on |
 | **returns** | ok, or the allocator's refusal |
-
-### join_held
-
-```mach
-pub fun join_held(x: *mirl.transform.region.Run, l: *Loops, n: u32, chains: *std.collections.vector.Vector[Chain]) err[mirl.pass.refusal.Error]
-```
-
-take off the chains a pass keeps as one: those a register holds across a call every trip makes. a trip that calls and
-returns takes longer than one operation on registers, so no copy waits for the chain and one of its own is only more to
-hold across the call. a chain no register is preserved for goes through memory on every trip, which is what the next one
-waits for, and stays split
-
-| Parameter | |
-| :--- | :--- |
-| `x` | the run over the function, the loop marked |
-| `l` | the function's loops |
-| `n` | the loop |
-| `chains` | the chains it carries |
-| **returns** | ok, or why what a call preserves could not be read |
 
 ### split_chains
 

@@ -17,6 +17,7 @@ The parts sit under `mirl.opt.unroll`, one module per form and one per kind of k
 | `mirl.opt.unroll.scan` | the full form's plan for a scan of fixed bytes (`scan_of`) |
 | `mirl.opt.unroll.pair` | the pair form's plan (`paired_of`) and its run (`run_paired`) |
 | `mirl.opt.unroll.chain` | the reduction ring: the chains a pass of the pair form keeps one per copy |
+| `mirl.opt.unroll.across` | what a pass holds across the calls its trips make, against the registers they preserve |
 | `mirl.opt.unroll.few` | whether every way into a counted loop leaves fewer trips than a pass of the pair form runs |
 | `mirl.opt.unroll.once` | the once form (`run_once`) |
 | `mirl.opt.unroll.spread` | the plan of a loop run as copies at known trips (`Spread`), which the full and lane forms make, and its run (`run_spread`) |
@@ -148,14 +149,23 @@ passed the one. the chains keep exactly the result of the one where the operatio
 relaxation grants a float sum. a debug record of the pass loop that read the one reads nothing, as no value there
 holds the reduction whole.
 
-a loop whose every trip makes a call runs as many copies, and keeps one chain for a reduction a register holds across the
-call (`join_held`, by `mirl.opt.hoist.preserved`, the registers of the chain's bank the call's convention preserves over
-its width). a chain per copy buys time where the next operation waits for the last one's result. a trip that calls and
-returns takes longer than one operation on registers, so nothing waits, and every further chain is one more value to hold
-across every call. where the convention preserves no register the chain could take, as sysv64 preserves no float or
-vector one, the chain is stored and loaded again on every trip, which takes longer than the trip does, and each copy
-keeps a chain of its own. the other chain costs no instruction there, as each copy stores and loads one either way. no
-target states a latency, so this rests on measurements (mirl#1737) and not on a figure.
+## Calls
+
+a call keeps the values the code after it reads only in the registers its convention preserves, six integer ones and no
+other on sysv64 and ten and eight on aapcs64, so copies of a loop that calls on every trip are weighed against those and
+not against all the target has (`mirl.opt.unroll.across`). a trip holds the most values live across one of its calls
+(`mirl.opt.hoist.peak`) and the constants the loop keeps in registers (`made_again`). a pass holds more for each
+reduction:
+
+- with a chain per copy, as many more chains as it has copies but one. where the registers run out, the chains of that
+  bank stay one (`join_crowded`), and the loop runs as many copies.
+- in a pass of two copies, one value more either way, as what the first copy adds waits while the second runs, in a
+  chain of its own or to be added with the second's. each value past the registers is stored and loaded once a pass,
+  and the two instructions count against what the pass saves (`spilled`).
+
+a reduction the convention preserves no register for, as a float sum on sysv64, is stored and loaded on every trip as
+the loop stands. a chain per copy costs no instruction more there, and the copies no longer wait for one another's
+store, so it keeps its chains.
 
 ## The once form
 
