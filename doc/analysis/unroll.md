@@ -50,8 +50,10 @@ more than that has always stopped being copied. A loop that saves more is copied
 Each form asks it of its own pass. The pair form asks it of two copies. The ring asks it of what it saves over two
 passes of the pair form, since those are what it would replace. The once form drops no test, so it saves only moves, and
 a loop that hands nothing along is left as it is. The full form for a loop with other exits drops each trip's test. A
-scan drops its whole header. `BUDGET` bounds the growth, the instructions all the copies hold together, for compile
-time's sake alone, and a loop the pair form copies reaches it only where a pass saves 24.
+scan drops its whole header. `BUDGET` bounds the instructions all the copies hold
+together. A loop the pair form copies reaches it only where a pass saves 24. The full form is different: `pays` weighs a
+trip's saving against a trip's length, which says nothing of the trips, so a loop of a few long trips can pass it and be
+left by `BUDGET` alone. Six loops of mach 8.28.0 are, and none of LangBench.
 
 The count does not ask what the copies hold in registers. A pass holds two trips' values at once only where a later pass
 moves them together, which is that pass's to price, as packing does (`mirl.opt.pack.held`).
