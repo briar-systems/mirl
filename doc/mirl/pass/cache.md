@@ -143,7 +143,7 @@ one analysis of the registry
 | `release` | `Release` | how it is given back |
 | `update` | `Update` | how it is brought up to date, nil for a row computed again after any change |
 | `same` | `Same` | how an update is checked against a new compute, nil for a row whose updates hold nothing to compare |
-| `stamp` | `Stamped` | the stamp of an analysis of the row, nil for a row that holds no fact of the body past a query and reads only analyses that carry one |
+| `stamp` | `Stamped` | the stamp of an analysis of the row, nil for a row that holds no fact of the body past a query, or follows the body's edits itself at each, and reads only analyses that carry one |
 
 ### Activity
 
