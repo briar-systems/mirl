@@ -47,6 +47,7 @@ Source: [`src/ir/type/table.mach`](../../../../src/ir/type/table.mach)
 | [`extension`](#extension-1) | the extension at a position of a list, none past a list that states none |
 | [`cases`](#cases) | the cases an extension states its value is a tag of, none where it states none |
 | [`legal_width`](#legal_width) | whether a width is a legal integer width |
+| [`narrower_width`](#narrower_width) | the widest legal integer width below `width`, zero where none is |
 | [`intern`](#intern) | the id of a type, interning it when the table has not seen its structure |
 | [`sheet`](#sheet-1) | the sheet of a table at an index below `SHEETS` |
 | [`name`](#name) | give a structure or union a name and its members names, replacing any it had |
@@ -582,6 +583,15 @@ pub fun legal_width(width: u32) bool
 ```
 
 whether a width is a legal integer width
+
+### narrower_width
+
+```mach
+pub fun narrower_width(width: u32) u32
+```
+
+the widest legal integer width below `width`, zero where none is. half of a legal width need not be one, as half of 8 is
+not, so a walk down the widths of integers steps by this
 
 ### intern
 
