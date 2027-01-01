@@ -15,16 +15,12 @@ Let the step be an odd multiple of `d`, a power of two. The numbers of `w` bits 
 | test | it ends where |
 |---|---|
 | stays while the two are equal | always, as the next trip's number is another |
-| stays while the two differ | `d` is 1, or every start lies a multiple of `d` from the bound |
-| stays while strictly below or above the bound | `d` is 1, or every start lies a multiple of `d` from the bound, or the bound is a constant and the test leaves at the number `d - 1` short of an end of the order |
+| stays while the two differ | `d` is 1, or the bound and every start are constants that agree modulo `d` |
+| stays while strictly below or above the bound | `d` is 1, or the bound is a constant and the test leaves at the number `d - 1` short of an end of the order |
 | stays at the bound too | the bound is a constant and the test leaves at such a number |
 
-The last two rows hold since a test for order leaves at every number from some one on to an end of the order, and any `d` numbers next to each other hold one the operand takes. A strict test leaves at the bound itself, which the operand takes where the start lies a multiple of `d` from it. A loop that stays while `i <= n` for an `n` nothing is known of never ends where `n` is the greatest number.
+The last two rows hold since a test for order leaves at every number from some one on to an end of the order, and any `d` numbers next to each other hold one the operand takes. A loop that stays while `i <= n` for an `n` nothing is known of never ends where `n` is the greatest number.
 
-## Starts a multiple of the step from the bound
+## Loops that step by two
 
-A loop that runs two trips of another in one, as the pair form of the unroller makes ([unroll](unroll.md)), steps by two toward the other's bound, past a test that runs the odd trip alone. That test is what shows each start is as even or odd as the bound.
-
-The start and the bound are taken apart as sums modulo `d`, and the edge that passes the start is good where their difference comes to zero. Where values are left in it, a compare that takes the edge or dominates its source may fix them: one of its operands is the same sum but for a constant, or its negative, and the ranges give that operand one number on the edge. So `n & 1 != 0` fixes `n` modulo 2 on both of its edges. Where the start is the parameter of a block several edges enter, each of them is asked in turn.
-
-The walk reads at most 32 edges ahead of a loop and 32 blocks above each, and takes a sum apart 8 operations deep. Past any of these the loop is one that may not end.
+The pair form of the unroller ([unroll](unroll.md)) runs two trips of a loop in one and steps by two toward the other's bound, past a test that runs the odd trip alone. Such a loop does end, since that test makes its start as even or odd as the bound. Nothing here reads that, so it is one that may not end. A store it makes on every trip stays in it, unless the place is known to be writable.

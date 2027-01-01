@@ -10,11 +10,10 @@ meets, whatever a start or bound that is no constant is (`met`). a trap or a cal
 and a reader that must know the program does not stop inside the loop asks that itself (`mirl.opt.instance.may_stop`).
 
 the test may stand anywhere every trip passes: at the loop's top, or at its bottom as rotation leaves it. a loop that
-steps by more than one, as the pair form of the unroller leaves it (doc/analysis/unroll.md), ends where every way into
-it starts a whole number of steps from the bound, which is read off the tests that send each way there (`lands`).
+steps by more than one toward a bound that is no constant, as the pair form of the unroller leaves it
+(doc/analysis/unroll.md), may pass that bound by for all that is read here, so it is not shown to end.
 
-it costs a loop its edges, and one that steps by an even number toward a bound that is no constant the tests that
-dominate each way into it as well. it edits nothing.
+it costs a loop its edges and those into it. it edits nothing.
 
 Source: [`src/opt/ends.mach`](../../../src/opt/ends.mach)
 
@@ -30,7 +29,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `NEEDS` | `u64` | `analysis.OF_LOOPS \| analysis.OF_DOMINANCE \| analysis.OF_RANGES` | the analyses the question reads, which a pass that asks it states among its needs |
+| `NEEDS` | `u64` | `analysis.OF_LOOPS \| analysis.OF_DOMINANCE` | the analyses the question reads, which a pass that asks it states among its needs |
 
 ## Functions
 

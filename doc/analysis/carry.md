@@ -117,7 +117,7 @@ carried one walk of the loop's blocks per round of the fixed point, and per plac
 per instruction of the loop and one block per exit, and per loop one question whether it ends where a place of no
 known storage asks. a moving place adds a comparison with each other place for its chain, and for its entry a walk
 back over each block that enters the loop and a copy of what forms its address. it reads the loops, their inductions
-and the memory analysis, and the dominance and ranges that show a loop ends. it removes loads, which changes when a
+and the memory analysis, and the dominance that shows a loop ends. it removes loads, which changes when a
 function's memory traffic happens, so it breaks constant time and every function that requires it is skipped.
 
 where the build asks for remarks, a place a store of the loop may overlap keeps its first load a remark naming that
