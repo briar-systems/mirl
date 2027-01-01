@@ -1,8 +1,9 @@
 # Field load versioning
 
 The pass is `mirl.opt.fields` (`FIELDS`), which versions each loop it takes. `mirl.opt.fields.shape` reads whether a
-loop is one it takes and what its accesses are, `mirl.opt.fields.guard` judges whether the test is worth it and forms
-the values the guard compares, and the pass module makes the guard and the copy and moves the loads the guard proved.
+loop is one it takes and what its accesses are, `mirl.opt.fields.gain` counts what the test takes out of each trip,
+`mirl.opt.fields.guard` judges whether the test is worth it and forms the values the guard compares, and the pass
+module makes the guard and the copy and moves the loads the guard proved.
 
 loop versioning on the records a loop reads its pointers, bound and fields from: a loop that stores through a buffer
 it reaches through a record, or into a record, and reloads what the record holds on every trip, since a store might
@@ -32,9 +33,28 @@ a store may touch (`mirl.pass.analysis.memory.alias`) are of three kinds: a load
 stays in the loop, a field of a record no fixed store has and no loop around defines the root of, and a held load,
 one the guard forms a run from whose root a loop around defines. no run is formed from a load of a fixed store's own
 record. the loads the loop moves that may touch a fixed store are near, each split as a moving store is, so the
-guard runs them too. a loop is taken where it has a field or a near access, no value of it is read after it, and the pairs it tests cost no more than
-GROWTH allows. two places the call already holds apart (`memory.owned`, a place inside a `mut` or `ref` parameter's
+guard runs them too. a loop is taken where its test frees an access (below), no value of it is read after it, and the
+pairs it tests cost no more than GROWTH allows. two places the call already holds apart (`memory.owned`, a place inside a `mut` or `ref` parameter's
 bytes) need no test.
+
+a test buys only the accesses it takes out of a trip, and a loop it frees none of is left alone. what may touch an
+access is not all that holds it in the loop, so each is asked about:
+
+- a field leaves where it may run ahead of the loop: where the first trip runs it ahead of any write or other trap, or
+  where its bytes are readable there whatever the trip does (`memory.contained_at`). a field read in an arm of the
+  loop, or past a store that may fault, stays. a load a run is formed from leaves, as the guard ran it.
+- a load of a fixed store's own record leaves on the same terms where a store the loop moves is all that may write its
+  bytes, or the store that writes them writes exactly them, so carrying holds them (doc/analysis/carry.md).
+- a fixed store leaves for the exits where carrying would take it there once the accesses the test covers are held
+  apart (`mirl.opt.leave`). a position a scan keeps in memory and stops ahead of storing, as
+  `for (p.pos < p.len) { if (p.buf[p.pos] != ' ') { brk; } p.pos = p.pos + 1; }` does, never leaves, whatever the scan
+  reads, as the way out through the `brk` would store where the program did not.
+
+a near load stays in the loop whatever it is held apart from, so it is tested only where a fixed store it may touch
+leaves, and a near store where a fixed load or store does. whether a fixed store leaves is asked ahead of rotation,
+so the header's own way out counts as the end of a trip, and of the loop as the guard enters it, which surely ends.
+unrolling stands between the two passes and may leave a loop carrying cannot show to end, which then keeps its store
+where the store's memory is not known to be writable.
 
 the guard stands ahead of the header, entered from every edge into it from outside the loop, in two blocks. the
 first forms the bound and enters an unchanged copy of the loop where the trips are fewer than the test is worth. the
