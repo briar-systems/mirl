@@ -335,6 +335,7 @@ pub rec Allocated {
     effects:    Effects;
     facts:      Facts;
     given:      *Given;
+    withheld:   Withheld;
     allocation: Allocation;
 }
 ```
@@ -347,6 +348,7 @@ a function allocated, with what its allocation read
 | `effects` | `Effects` | the effects of the selected function's instructions, which an allocation made again reads |
 | `facts` | `Facts` | what the frame reads of the selected function, which it reads of the allocation too |
 | `given` | `*Given` | the locations the allocator was allowed and their pool, which the frame and the lowering of copies read again, the build's or its set's |
+| `withheld` | `Withheld` | the registers of the frame's that those locations leave out |
 | `allocation` | `Allocation` | the allocated function |
 
 ### Framing
