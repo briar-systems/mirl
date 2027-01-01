@@ -12,6 +12,7 @@
 | [`contract`](contract.md) | float contraction: a float add or subtract of a product becomes one fused multiply-add where the visited function permits float contraction |
 | [`cse`](cse.md) | common subexpression elimination: a computation that repeats an earlier one is replaced by the earlier result |
 | [`dce`](dce.md) | dead code removal: blocks the entry cannot reach, then every instruction and block parameter nothing live reads |
+| [`defer`](defer.md) | load deferral: a load only one way out of a branch reads runs on that way alone |
 | [`demanded`](demanded.md) | demanded bits: an operation that changes no bit any reader of its result reads becomes its operand |
 | [`dse`](dse.md) | dead store elimination: a store whose bytes a later store of its block writes again, with nothing between that may read them, is removed, and so is one into a slot whose address never escapes that nothing reads on any path before a loop overwrites it in full, the slot's storage ends or the function returns |
 | [`effects`](effects.md) | infer call effects from bodies and their direct call graph |
@@ -27,7 +28,7 @@
 | [`inline`](inline.md) | call selection and expansion |
 | [`instance`](instance.md) | what a pass may ask of an instance and its row before it merges or moves it |
 | [`jam`](jam.md) | unroll an outer loop and fuse the resulting inner loops (doc/analysis/jam.md) |
-| [`lanes`](lanes.md) | the lane form, the pass `LANES`: a counted loop that reaches a slot (`alloca`) at an offset its stepping parameter moves is copied as many times as make each such offset a constant, so the slot can leave memory, which splitting and promotion over the functions it changed then do (`mirl.opt.split`, `mirl.transform.promote`) |
+| [`lanes`](lanes.md) | the lane form, the pass `LANES`: a counted loop that reaches a slot (`alloca`) at an offset its stepping parameter moves, itself or through a table of constants it indexes, is copied as many times as make each such offset a constant, so the slot can leave memory, which splitting and promotion over the functions it changed then do (`mirl.opt.split`, `mirl.transform.promote`) |
 | [`licm`](licm.md) | loop invariant code motion: a computation whose operands all stand outside a loop runs once before it instead of once per trip |
 | [`logic`](logic.md) | three-input logic: a tree of and, or, xor and not over at most three distinct values becomes one `logic` whose truth immediate is the tree's truth table, where a vector unit the function's code meets packs `logic` at the tree's type |
 | [`merge`](merge.md) | the merging of narrow stores: adjacent stores of integer constants a block makes one after another become the fewest stores of the widest integers that hold them |

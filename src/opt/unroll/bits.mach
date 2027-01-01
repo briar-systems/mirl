@@ -1,18 +1,29 @@
 # what a copy of a loop knows of an integer's low bits, read from what it knows of the stepping parameter: the pair
-# form reads it to fix a trip's parity, the lane form to make an index a constant (doc/analysis/unroll.md)
+# form reads it to fix a trip's parity, the lane form to make an index a constant, through a table of constants the
+# index is read from too (doc/analysis/unroll.md)
 
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
 use std.types.option.opt;
+use std.types.result.res;
 
 use constants: mirl.ct.global;
+use mirl.fold.record;
 use mirl.ir.function.Body;
+use mirl.ir.id.Instruction;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.InstructionData;
 use mirl.ir.opcode.table;
+use mirl.ir.type.table.Type;
 use mirl.ir.type.table.integer_bits;
+use mirl.opt.fixed;
 use mirl.pass.analysis.read;
+use mirl.pass.refusal;
+use mirl.target.basis;
+use mirl.target.layout;
+use address_steps: mirl.target.steps;
+use mirl.target.steps.Index;
 use mirl.transform.region;
 
 # how deep the walk for clear low bits goes
@@ -97,57 +108,133 @@ fun masked(a: Known, m: Known, w: u32) Known {
     ret low(least(least(a.bits, m.bits), w), a.x & m.x);
 }
 
+# what is known of a widening or narrowing to `w` bits of a value of `from` bits known as `a`
+fun resized(code: u32, a: Known, from: u32, w: u32) Known {
+    if (from == 0)                              { ret low(0, 0); }
+    if (code == table.TRUNC || !whole(a, from)) { ret low(least(a.bits, w), a.x); }
+    var wide: u64 = low(from, a.x).x;
+    if (code == table.EXT_S && from < 64 && ((wide >> (from - 1)::u64) & 1) != 0) { wide = wide | ~((1::u64 << from::u64) - 1); }
+    ret low(w, wide);
+}
+
+# what is known of operation `code` on two values known as `a` and `c`, its result and first operand of `w` bits and its
+# second of `cw`, nothing of an operation whose low bits its operands' do not tell
+fun combined(code: u32, a: Known, c: Known, w: u32, cw: u32) Known {
+    val both: u32 = least(least(a.bits, c.bits), w);
+    if (code == table.ADD) { ret low(both, a.x + c.x); }
+    if (code == table.SUB) { ret low(both, a.x - c.x); }
+    if (code == table.MUL) { ret low(both, a.x * c.x); }
+    if (code == table.SHL) {
+        if (cw == 0 || !whole(c, cw) || c.x >= w::u64) { ret low(0, 0); }
+        ret low(least(a.bits + c.x::u32, w), a.x << c.x);
+    }
+    if (code == table.REM_U) {
+        if (!whole(c, w) || c.x == 0 || (c.x & (c.x - 1)) != 0) { ret low(0, 0); }
+        ret masked(a, low(w, c.x - 1), w);
+    }
+    if (code == table.AND) {
+        val r: Known = masked(a, c, w);
+        if (whole(r, w)) { ret r; }
+        ret masked(c, a, w);
+    }
+    ret low(0, 0);
+}
+
+# where the address of a load lands in a fixed global in a copy that knows the low bits of its stepping parameter: the
+# address steps from the global's own, each step by a constant or by an index the copy knows whole
+# ---
+# x:     the run over the function
+# r:     the reader of fixed globals
+# v:     the address
+# p:     the loop's stepping parameter
+# at:    what the copy knows of `p`
+# depth: how many more operations the walk of each index follows
+# ret:   where it lands there, none where it is no such address, or why a read on the way failed
+fun landed(x: *region.Run, r: *fixed.Reader, v: Value, p: Value, at: Known, depth: u32) res[opt[fixed.At], refusal.Error] {
+    val b:        *Body         = r.b;
+    val opt_base: opt[fixed.At] = fixed.at(r, address_steps.root_of(b, v));
+    if (sel opt_base.none) { ret res[opt[fixed.At], refusal.Error].ok{opt_base}; }
+
+    var there: fixed.At = opt_base.some;
+    var sum:   u64      = there.offset::u64;
+    var to:    Value    = v;
+    for {
+        val opt_step: opt[Instruction] = address_steps.former(b, to);
+        if (sel opt_step.none) { brk; }
+        val d: *InstructionData = ?b.instructions.data[opt_step.some];
+
+        var index: opt[Index] = opt[Index].none{};
+        if (d.operands.len == 2) {
+            val by:     Value                     = d.operands.data[1];
+            val width:  u32                       = integer_bits(?r.m.types, b.values.data[by].type);
+            val res_by: res[Known, refusal.Error] = known(x, by, p, at, depth);
+            if (sel res_by.err)                                       { ret res[opt[fixed.At], refusal.Error].err{res_by.err}; }
+            if (width != 0 && width <= 64 && whole(res_by.ok, width)) { index = opt[Index].some{Index{word: res_by.ok.x, width: width}}; }
+        }
+        val opt_by: opt[u64] = address_steps.moved_at(r.m, r.l, b, opt_step.some, index, there.space, there.bits);
+        if (sel opt_by.none) { ret res[opt[fixed.At], refusal.Error].ok{opt[fixed.At].none{}}; }
+        sum = sum + opt_by.some;
+        to  = d.operands.data[0];
+    }
+
+    there.offset = address_steps.signed(address_steps.wrap(sum, there.bits), there.bits);
+    ret res[opt[fixed.At], refusal.Error].ok{opt[fixed.At].some{there}};
+}
+
+# the integer a load of a fixed global reads in a copy, all of it where its address lands in one there (`landed`) and
+# the global's bytes there are known, none of it otherwise
+fun tabled(x: *region.Run, d: *InstructionData, p: Value, at: Known, depth: u32) res[Known, refusal.Error] {
+    val none: res[Known, refusal.Error] = res[Known, refusal.Error].ok{low(0, 0)};
+    val b:    *Body                     = region.body_of(x);
+    val ty:   Type                      = b.values.data[d.results.data[0]].type;
+    val w:    u32                       = integer_bits(?x.c.m.types, ty);
+    if (w > 64 || d.metadata.flags.volatile || d.metadata.flags.kept) { ret none; }
+
+    var lay:    layout.Layout                     = layout.of(x.c.t, ?x.c.m.types, basis.context_of(x.c.basis));
+    var r:      fixed.Reader                      = fixed.Reader{m: x.c.m, f: x.f, b: b, l: ?lay, order: x.c.t.arch.order, scratch: x.scratch};
+    val res_at: res[opt[fixed.At], refusal.Error] = landed(x, ?r, d.operands.data[0], p, at, depth);
+    if (sel res_at.err)     { ret res[Known, refusal.Error].err{res_at.err}; }
+    if (sel res_at.ok.none) { ret none; }
+
+    val res_value: res[opt[record.Value], refusal.Error] = fixed.probe(?r, res_at.ok.some, ty);
+    if (sel res_value.err)     { ret res[Known, refusal.Error].err{res_value.err}; }
+    if (sel res_value.ok.none) { ret none; }
+    ret res[Known, refusal.Error].ok{low(w, res_value.ok.some.lanes.data[0].words.data[0])};
+}
+
 # what is known of a value in a copy that knows the low bits of its stepping parameter, through at most `depth`
 # operations: a constant whole, a sum, difference or product to the bits both operands are known by, a left shift by a
 # known count to that many more, a mask or an unsigned remainder by a power of two whole where the masked bits are
-# known, and a widening or narrowing as its operand
+# known, a widening or narrowing as its operand, and a load of a fixed global whole where its index is (`tabled`), so it
+# may be known in one copy and not in another whose index lies outside the global
 # ---
 # x:     the run over the function
 # v:     the value
 # p:     the loop's stepping parameter
 # at:    what the copy knows of `p`
 # depth: how many more operations the walk follows
-# ret:   what is known of `v` there, no bits of a value that is no integer or the walk cannot follow
-pub fun known(x: *region.Run, v: Value, p: Value, at: Known, depth: u32) Known {
-    val b: *Body = region.body_of(x);
-    val w: u32   = integer_bits(?x.c.m.types, b.values.data[v].type);
-    if (w == 0) { ret low(0, 0); }
-    if (v == p) { ret low(least(at.bits, w), at.x); }
+# ret:   what is known of `v` there, no bits of a value that is no integer or the walk cannot follow, or why a read of a
+#        fixed global failed
+pub fun known(x: *region.Run, v: Value, p: Value, at: Known, depth: u32) res[Known, refusal.Error] {
+    val none: res[Known, refusal.Error] = res[Known, refusal.Error].ok{low(0, 0)};
+    val b:    *Body                     = region.body_of(x);
+    val w:    u32                       = integer_bits(?x.c.m.types, b.values.data[v].type);
+    if (w == 0) { ret none; }
+    if (v == p) { ret res[Known, refusal.Error].ok{low(least(at.bits, w), at.x)}; }
     val opt_k: opt[i64] = constants.constant_of(x.c.m, b, v);
-    if (sel opt_k.some) { ret low(w, opt_k.some::u64); }
-    if (depth == 0)     { ret low(0, 0); }
+    if (sel opt_k.some) { ret res[Known, refusal.Error].ok{low(w, opt_k.some::u64)}; }
+    if (depth == 0)     { ret none; }
     val opt_made: opt[*InstructionData] = read.made(b, v);
-    if (sel opt_made.none) { ret low(0, 0); }
+    if (sel opt_made.none) { ret none; }
     val d: *InstructionData = opt_made.some;
-    if (d.operands.len == 0) { ret low(0, 0); }
-    val a: Known = known(x, d.operands.data[0], p, at, depth - 1);
-    if (d.opcode == table.EXT_U || d.opcode == table.EXT_S || d.opcode == table.TRUNC) {
-        val from: u32 = integer_bits(?x.c.m.types, b.values.data[d.operands.data[0]].type);
-        if (from == 0)                                  { ret low(0, 0); }
-        if (d.opcode == table.TRUNC || !whole(a, from)) { ret low(least(a.bits, w), a.x); }
-        var wide: u64 = low(from, a.x).x;
-        if (d.opcode == table.EXT_S && from < 64 && ((wide >> (from - 1)::u64) & 1) != 0) { wide = wide | ~((1::u64 << from::u64) - 1); }
-        ret low(w, wide);
-    }
-    if (d.operands.len != 2) { ret low(0, 0); }
-    val c:    Known = known(x, d.operands.data[1], p, at, depth - 1);
-    val cw:   u32   = integer_bits(?x.c.m.types, b.values.data[d.operands.data[1]].type);
-    val both: u32   = least(least(a.bits, c.bits), w);
-    if (d.opcode == table.ADD) { ret low(both, a.x + c.x); }
-    if (d.opcode == table.SUB) { ret low(both, a.x - c.x); }
-    if (d.opcode == table.MUL) { ret low(both, a.x * c.x); }
-    if (d.opcode == table.SHL) {
-        if (cw == 0 || !whole(c, cw) || c.x >= w::u64) { ret low(0, 0); }
-        ret low(least(a.bits + c.x::u32, w), a.x << c.x);
-    }
-    if (d.opcode == table.REM_U) {
-        if (!whole(c, w) || c.x == 0 || (c.x & (c.x - 1)) != 0) { ret low(0, 0); }
-        ret masked(a, low(w, c.x - 1), w);
-    }
-    if (d.opcode == table.AND) {
-        val r: Known = masked(a, c, w);
-        if (whole(r, w)) { ret r; }
-        ret masked(c, a, w);
-    }
-    ret low(0, 0);
+    if (d.opcode == table.LOAD) { ret tabled(x, d, p, at, depth - 1); }
+
+    val resizes: bool = d.opcode == table.EXT_U || d.opcode == table.EXT_S || d.opcode == table.TRUNC;
+    if (!resizes && d.operands.len != 2) { ret none; }
+    val res_a: res[Known, refusal.Error] = known(x, d.operands.data[0], p, at, depth - 1);
+    if (sel res_a.err) { ret res_a; }
+    if (resizes)       { ret res[Known, refusal.Error].ok{resized(d.opcode, res_a.ok, integer_bits(?x.c.m.types, b.values.data[d.operands.data[0]].type), w)}; }
+    val res_c: res[Known, refusal.Error] = known(x, d.operands.data[1], p, at, depth - 1);
+    if (sel res_c.err) { ret res_c; }
+    ret res[Known, refusal.Error].ok{combined(d.opcode, res_a.ok, res_c.ok, w, integer_bits(?x.c.m.types, b.values.data[d.operands.data[1]].type))};
 }

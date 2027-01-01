@@ -18,6 +18,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | [`extreme_of`](#extreme_of) | the reduction a conditional update of a value a loop carries keeps, none where it is not one: `select(c, q, p)` of `p`, the value carried, and `q`, an integer, where `c` compares the two by `code`, an integer ordering, and `first_carried` says `p` is the comparison's first operand and `carried_taken` that the select gives `p` where `c` holds |
 | [`combiner`](#combiner) | the scalar operation reduction `code` combines two lanes by, none for a minimum or maximum of integers, which compares and selects (`combine`) unless its lanes are combined packed (`lanewise`) |
 | [`lanewise`](#lanewise) | the operation reduction `code`, a minimum or maximum of integers, combines two vectors by where a unit packs it, none for any other reduction |
+| [`joiner`](#joiner) | the operation reduction `code` joins two vectors of its lanes by, lane with lane, where a unit packs it: the one it combines two lanes by (`combiner`), or the minimum or maximum that stands for a comparison and a select (`lanewise`) |
 | [`extreme_by`](#extreme_by) | the reduction that combines vectors by operation `code` (`lanewise`), none where none does |
 | [`turned`](#turned) | the minimum or maximum of the other signedness that `code` is of its lanes with their sign bits flipped, since flipping the sign bit maps either order onto the other, none for any other reduction |
 | [`extreme`](#extreme) | whether reduction `code` is a minimum or maximum of integers |
@@ -74,6 +75,20 @@ for any other reduction
 | :--- | :--- |
 | `code` | the reduction |
 | **returns** | the operation, or none |
+
+### joiner
+
+```mach
+pub fun joiner(code: Opcode) opt[Opcode]
+```
+
+the operation reduction `code` joins two vectors of its lanes by, lane with lane, where a unit packs it: the one it
+combines two lanes by (`combiner`), or the minimum or maximum that stands for a comparison and a select (`lanewise`)
+
+| Parameter | |
+| :--- | :--- |
+| `code` | the reduction |
+| **returns** | the operation, or none for an opcode that is no reduction |
 
 ### extreme_by
 

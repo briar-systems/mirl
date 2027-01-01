@@ -134,7 +134,10 @@ size` bytes from the start of the source to the start of the destination, or a f
 unless the destination lies past the source by between one byte and the length less one, where the forward element
 loop would read an element an earlier trip wrote and so differs from a copy. after it the header is entered with the
 bound as its stepping parameter, so the loop runs no trip and every reader after it reads what it read before.
-otherwise the header is entered as before. a copy is stated `ascending` (`mirl.ir.metadata.Flags`): with the
+otherwise the header is entered as before. where the start and the bound are constants that run a trip and no test of the
+arrays is made, nothing else enters the header, so the code goes from the copy or fill straight to where the loop leaves
+and the loop goes (`bound.go_on`), as a vector loop of known trips does. a scalar loop left behind there would run no
+trip and still read as an access of its arrays at an offset that moves, which keeps a slot in memory. a copy is stated `ascending` (`mirl.ir.metadata.Flags`): with the
 destination at or below the source, or apart from it, an upward copy gives what the loop gave. a fill over a run whose
 start and bound are constants states its length as the constant they make, so it is a fill of a known length to the
 bulk legalisation, and so is a copy on a target that states no copy instruction. on one that does, a copy's length
