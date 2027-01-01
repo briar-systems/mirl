@@ -29,7 +29,9 @@ run. an erased instruction leaves its run to the instruction after it, and a
 moved one takes its run along. a value's bound list names the pool position
 of every record that reads it, so when the value goes, through an erase, a
 replacement or a removed parameter, its records follow it or become
-unavailable without a walk of the body.
+unavailable without a walk of the body. only an instruction moved down
+(`sink`) walks, over what it reached from its old place and no longer does,
+and only where a record reads its result.
 
 `builder_make` is the builder's own: every other module makes instructions
 through mirl.build, and places, replaces and erases them here.
@@ -86,6 +88,7 @@ Uses types from [`mirl.ir.opcode.row`](opcode/row.md).
 | [`hand`](#hand) | move the records standing before one placed instruction to stand before a later one of its block, ahead of the records already there, as a pass that builds a value at the head of a block makes its variables read it from where it is built |
 | [`store_binding`](#store_binding) | turn a value binding record into the storage form: its variable is bound to the storage an instruction's result addresses, which describes it at every point, and the record stands nowhere from then on, so no point reads it as unavailable |
 | [`relocate`](#relocate) | move a placed instruction to just before another placed one, which must stand where the first one's operands already do: the edit checks no dominance, and the verifier refuses a body where it does not hold |
+| [`sink`](#sink) | move a placed instruction down to just before another placed one, a place that no longer stands at every point the old one did |
 | [`replace`](#replace) | replace every use of a value by another value of the same type |
 | [`substitute`](#substitute) | move one instruction's uses of a value, as operands and as arguments, to another value |
 | [`erase`](#erase) | take an instruction out of its body: out of its block, the use list of every value it uses and the predecessor list of every block it branches to |
@@ -730,7 +733,8 @@ dominance, and the verifier refuses a body where it does not hold. the
 records standing before the moved instruction stay where they were, before
 the instruction after it, and the records standing before the other one stand
 before the moved one from then on. a record that reads a result keeps reading
-it, since the result stands at every point the moved instruction dominated.
+it, which holds where the new place stands at every point the old one did, as
+a place above it does. `sink` is the move to any other.
 
 | Parameter | |
 | :--- | :--- |
@@ -739,6 +743,32 @@ it, since the result stands at every point the moved instruction dominated.
 | `i` | the placed instruction, not kept and not a terminator |
 | `before` | the placed instruction it goes before, another one, and an instruction asked to go before itself stays |
 | **returns** | ok, or why it was refused, the body left as it was |
+
+### sink
+
+```mach
+pub fun sink(m: *Module, f: Function, i: Instruction, before: Instruction) err[Error]
+```
+
+move a placed instruction down to just before another placed one, a place
+that no longer stands at every point the old one did. as for `relocate`, the
+edit checks no dominance, and the records standing before the instruction stay
+where they were. those before the other one stand between the two from then
+on, where they may read the result.
+
+a record the instruction reached without passing the new place is read
+salvaged (`salvage`), since the result no longer stands there. every other
+record keeps reading the result. a salvaged record reads an operand of the
+instruction, which must stand above it still, so of several that go down and
+read each other the last goes first.
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `f` | the function |
+| `i` | the placed instruction, not kept and not a terminator |
+| `before` | the placed instruction it goes before, which its old place stands above wherever a record reads a result of it, and an instruction asked to go before itself stays |
+| **returns** | ok, or why it was refused, the instruction where it was and each record right of its variable |
 
 ### replace
 
