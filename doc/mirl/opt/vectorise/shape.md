@@ -9,7 +9,9 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | Functions | |
 | :--- | :--- |
 | [`frame_of`](#frame_of) | the frame of loop `n` where it passes every test of its shape but the chain of its trip: its count, its step, its one latch, its header and the one edge entering it |
+| [`framed`](#framed) | the frame of loop `n`, whose header counts its trips as `ct` states, whether or not it holds another loop |
 | [`shape_of`](#shape_of) | the shape of loop `n` where it is one the pass may take |
+| [`shaped`](#shaped) | the shape of loop `n` of frame `f`, its trip the blocks and the exits given |
 | [`in_trip`](#in_trip) | whether block `k` is one of the trip's |
 | [`exiting`](#exiting) | whether instruction `i` is one of the trip's exit branches |
 | [`entering_of`](#entering_of) | the edge into loop `n`'s header from outside it, none where there is not exactly one |
@@ -36,6 +38,14 @@ the frame of loop `n` where it passes every test of its shape but the chain of i
 one latch, its header and the one edge entering it. joining the blocks of its trip (`straighten`) changes none of
 them, so a loop failing one is left as it is
 
+### framed
+
+```mach
+pub fun framed(x: *Run, ind: *Inductions, n: u32, ct: Counted) opt[Frame]
+```
+
+the frame of loop `n`, whose header counts its trips as `ct` states, whether or not it holds another loop
+
 ### shape_of
 
 ```mach
@@ -43,6 +53,14 @@ pub fun shape_of(x: *Run, ind: *Inductions, n: u32) opt[Shape]
 ```
 
 the shape of loop `n` where it is one the pass may take
+
+### shaped
+
+```mach
+pub fun shaped(x: *Run, n: u32, f: Frame, trip: std.collections.vector.Vector[Block], exits: std.collections.vector.Vector[Exit]) Shape
+```
+
+the shape of loop `n` of frame `f`, its trip the blocks and the exits given
 
 ### in_trip
 

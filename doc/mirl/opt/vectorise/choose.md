@@ -6,7 +6,7 @@ width selection and cost of guarded vector loops
 
 Source: [`src/opt/vectorise/choose.mach`](../../../../src/opt/vectorise/choose.mach)
 
-Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
+Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.target.remark`](../../target/remark.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -15,9 +15,18 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
+| [`unserved`](#unserved) | why no plan of a loop is computed packed, by the operation of the narrowest plan refused at one, NO_INSTRUCTION where every plan was refused at a splat, a reduction or an access |
+| [`cheaper`](#cheaper) | whether `count` lanes a trip of `length` instructions takes cost less than as many trips' worth of `least` lanes a trip of `than` instructions takes: a level against the scalar loop, one lane a trip, or against a wider level |
 | [`choose`](#choose) | select legal widths and guards before rewriting the loop |
 
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `TESTS` | `usize` | `32` | the most pairs of accesses the pass tests ahead of one loop |
+| `MOST` | `u32` | `64` | the most lanes the pass asks a unit for |
 
 ## Types
 
@@ -60,6 +69,28 @@ vectorisation decisions fixed before the first IR edit
 | `fixed` | `opt[Span]` | exact iteration bounds when known |
 
 ## Functions
+
+### unserved
+
+```mach
+pub fun unserved(x: *Run, refused: Instruction) mirl.target.remark.Cause
+```
+
+why no plan of a loop is computed packed, by the operation of the narrowest plan refused at one, NO_INSTRUCTION where
+every plan was refused at a splat, a reduction or an access
+
+### cheaper
+
+```mach
+pub fun cheaper(length: u64, count: u32, than: u64, least: u32) bool
+```
+
+whether `count` lanes a trip of `length` instructions takes cost less than as many trips' worth of `least` lanes a trip
+of `than` instructions takes: a level against the scalar loop, one lane a trip, or against a wider level. it is asked
+of every level, so of a loop of unknown trips as of one of known trips. the step, the comparison and the branch of
+the loop itself (`STEPPING`) are counted on both sides, once in `COPIED` trips, as the unroller copies either loop.
+what the levels cost ahead of the loop and after it, the splats, the tests, the reductions and the trips left over, is
+spread over the trips, so it is left out here, and `choose_fixed` adds it where the trips are known
 
 ### choose
 

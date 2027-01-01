@@ -140,6 +140,7 @@ pub rec Accesses {
     ops:     std.collections.vector.Vector[Instruction];
     counter: Counter;
     exits:   std.collections.vector.Vector[Exit];
+    given:   bool;
 }
 ```
 
@@ -152,6 +153,7 @@ what the latch's accesses are
 | `ops` | `std.collections.vector.Vector[Instruction]` | each lanewise operation, in the order the latch holds them |
 | `counter` | `Counter` | the stepping parameter as those operations read it |
 | `exits` | `std.collections.vector.Vector[Exit]` | the shape's exits, each condition one of those operations |
+| `given` | `bool` | the operations are one part of a nest's trip (`mirl.opt.vectorise.nest`), and every other value they read has a vector made ahead of them, so a step may read any |
 
 ### Counter
 
