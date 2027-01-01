@@ -59,11 +59,17 @@ Source: [`src/opt/hoist.mach`](../../../src/opt/hoist.mach)
 
 Uses types from [`mirl.ir.module`](../ir/module.md), [`mirl.pass.refusal`](../pass/refusal.md).
 
+| Type | | |
+| :--- | :--- | :--- |
+| [`Points`](#points) | `tag` | the points of a loop's blocks its peak is taken over (`peak`) |
+
 | Functions | |
 | :--- | :--- |
 | [`bank_of`](#bank_of) | the bank a value of a type is held in |
 | [`registers`](#registers) | the registers of each bank a value may take: of the class of single registers of the bank with the most, those the build's selection admits that hold no fixed role and the convention does not reserve |
-| [`peak`](#peak) | the most values of each bank live at once at any point of a loop's blocks, by a walk back through each block from the values live out of it |
+| [`preserved`](#preserved) | the registers a value of a type stays in across a call: those of its bank the build's selection admits that the call's convention preserves over the value's width |
+| [`peak`](#peak) | the most values of each bank live at once at some points of a loop's blocks, by a walk back through each block from the values live out of it |
+| [`made_again`](#made_again) | count the constants some blocks read that the target makes again at each read, each of which the pass holds in a register through their loop where one is free |
 
 ---
 
@@ -74,6 +80,24 @@ Uses types from [`mirl.ir.module`](../ir/module.md), [`mirl.pass.refusal`](../pa
 | `HOIST` | `Pass` | `Pass{...}` | the pass: it adds parameters and arguments and moves no edge |
 | `GENERAL` | `usize` | `0` | the bank of the integers and addresses |
 | `OTHER` | `usize` | `1` | the bank of the floats and vectors |
+
+## Types
+
+### Points
+
+```mach
+pub tag Points: u8 {
+    all;
+    calls;
+}
+```
+
+the points of a loop's blocks its peak is taken over (`peak`)
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `all` |  | every one |
+| `calls` |  | across each call, between its arguments and its results |
 
 ## Functions
 
@@ -107,13 +131,29 @@ build's selection admits that hold no fixed role and the convention does not res
 | `out` | a count for each bank, `GENERAL` and `OTHER` |
 | **returns** | ok, or the allocator's refusal |
 
+### preserved
+
+```mach
+pub fun preserved(c: *Context, call: *InstructionData, ty: Type) res[opt[u32], mirl.pass.refusal.Error]
+```
+
+the registers a value of a type stays in across a call: those of its bank the build's selection admits that the call's
+convention preserves over the value's width
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the run of passes |
+| `call` | the call |
+| `ty` | the type |
+| **returns** | how many, none where the target states no registers, no convention of the call's or no size of the type, or why the call could not be read |
+
 ### peak
 
 ```mach
-pub fun peak(m: *mirl.ir.module.Module, b: *Body, live: *Liveness, blocks: Slice[u32], scratch: *std.allocator.Allocator, out: *u32) err[mirl.pass.refusal.Error]
+pub fun peak(m: *mirl.ir.module.Module, b: *Body, live: *Liveness, blocks: Slice[u32], points: Points, scratch: *std.allocator.Allocator, out: *u32) err[mirl.pass.refusal.Error]
 ```
 
-the most values of each bank live at once at any point of a loop's blocks, by a walk back through each block from
+the most values of each bank live at once at some points of a loop's blocks, by a walk back through each block from
 the values live out of it
 
 | Parameter | |
@@ -122,7 +162,27 @@ the values live out of it
 | `b` | the body |
 | `live` | its liveness |
 | `blocks` | the loop's blocks |
+| `points` | which points |
 | `scratch` | where the walk's set goes |
 | `out` | a count for each bank, `GENERAL` and `OTHER` |
 | **returns** | ok, or why it could not be walked |
+
+### made_again
+
+```mach
+pub fun made_again(c: *Context, f: Function, b: *Body, blocks: Slice[u32], scratch: *std.allocator.Allocator, out: *u32) err[mirl.pass.refusal.Error]
+```
+
+count the constants some blocks read that the target makes again at each read, each of which the pass holds in a
+register through their loop where one is free
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the run of passes |
+| `f` | the function |
+| `b` | its body |
+| `blocks` | the blocks |
+| `scratch` | where the constants go |
+| `out` | a count for each bank, `GENERAL` and `OTHER`, added to |
+| **returns** | ok, or why they could not be read |
 

@@ -17,6 +17,7 @@ The parts sit under `mirl.opt.unroll`, one module per form and one per kind of k
 | `mirl.opt.unroll.scan` | the full form's plan for a scan of fixed bytes (`scan_of`) |
 | `mirl.opt.unroll.pair` | the pair form's plan (`paired_of`) and its run (`run_paired`) |
 | `mirl.opt.unroll.chain` | the reduction ring: the chains a pass of the pair form keeps one per copy |
+| `mirl.opt.unroll.across` | what a pass holds across the calls its trips make, against the registers they preserve |
 | `mirl.opt.unroll.few` | whether every way into a counted loop leaves fewer trips than a pass of the pair form runs |
 | `mirl.opt.unroll.once` | the once form (`run_once`) |
 | `mirl.opt.unroll.spread` | the plan of a loop run as copies at known trips (`Spread`), which the full and lane forms make, and its run (`run_spread`) |
@@ -53,8 +54,12 @@ takes through the branches its number decides is known, so the moves behind such
 
 The work of a trip is its instructions and those of the bodies its calls run, each counted once (`measured`). That is a
 lower bound, as a body may loop. Only the calls every trip makes count, as a trip that goes past a call does not do its
-work. Where the unit does not hold what such a call runs, as with a call that starts a thread, the work is unknown, so no
-share of it is known to be saved and the loop is not copied for a share.
+work. What a call runs is `mirl.pass.analysis.weight`'s to say. A call through a value, as one of a callback, counts as
+the largest of the functions whose address the module takes and whose parameters and results are the call's. Another
+object may hand it a function the module never sees, so this is an estimate. It decides what a copy is worth and never
+whether it is right, so a wrong one costs speed or size and no more. Where the unit does not show what a call runs, as
+with a call that starts a thread or one through a value no such function fits, the work is unknown, so no share of it is
+known to be saved and the loop is not copied for a share.
 
 `pays` weighs the saving against the growth: the share of a trip's work that is saved has to be at least `LEAST` in
 `PASS` of the loop's relative growth. The saving is made on every trip and the growth is held once, so a loop that grows
@@ -143,6 +148,27 @@ one after another are computed side by side, and an edge leaving the pass loop p
 passed the one. the chains keep exactly the result of the one where the operation regroups exactly, which is what the
 relaxation grants a float sum. a debug record of the pass loop that read the one reads nothing, as no value there
 holds the reduction whole.
+
+## Calls
+
+a call keeps the values the code after it reads only in the registers its convention preserves, six integer ones and no
+other on sysv64 and ten and eight on aapcs64, so copies of a loop that calls on every trip are weighed against those and
+not against all the target has (`mirl.opt.unroll.across`). a trip holds the most values live across one of its calls
+(`mirl.opt.hoist.peak`) and the constants the loop keeps in registers (`made_again`). what a pass
+holds beside that, for each reduction, depends on its copies:
+
+- with a chain per copy, as many more chains as it has copies but one. where the registers run out, the chains of that
+  bank stay one (`join_crowded`), and the loop runs as many copies.
+- with one chain for `WAYS` copies, nothing. each copy adds to the chain before the next one's call, as the rule that
+  combines the parameter last (`mirl.opt.algebraic`) reads one sum of two parts and not a longer one. so a ring spills
+  nothing a trip does not, and only the pair form is charged.
+- in a pass of two copies, one value more either way, as what the first copy adds waits while the second runs, in a
+  chain of its own or to be added with the second's. each value past the registers is stored and loaded once a pass,
+  and the two instructions count against what the pass saves (`spilled`).
+
+a reduction the convention preserves no register for, as a float sum on sysv64, is stored and loaded on every trip as
+the loop stands. a chain per copy costs no instruction more there, and the copies no longer wait for one another's
+store, so it keeps its chains.
 
 ## The once form
 

@@ -39,7 +39,8 @@ Uses types from [`mirl.ir.journal`](../ir/journal.md), [`mirl.pass.refusal`](ref
 | [`closed`](#closed) | the rows of `s` and every row they need, through the rows those need, over a registry `check` accepts |
 | [`init`](#init) | an empty cache over a registry that `check` accepts, for a reader that asks for the rows `reads` and the rows they need |
 | [`checks`](#checks) | check every update against a new compute from now on, where the build of mirl is a debug one and `on` holds |
-| [`reader`](#reader) | let the reader that runs next ask for the rows `reads` and the rows they need, and no other |
+| [`reader`](#reader) | let the reader that runs next ask for the rows `reads` and the rows they need, and no other, and forget the weights the last one read, as the unit has moved on from them |
+| [`weighed`](#weighed) | the work of the unit's calls (`mirl.pass.analysis.weight`), found once for a reader, so every function it visits is weighed by the unit as it stood at the first question, whatever the reader has made of the functions before it |
 | [`dnit`](#dnit) | give back every analysis held, and the cache's storage |
 | [`get`](#get) | an analysis of a function as the body stands, computed now unless the cache holds it, and brought up to date where the body changed since it was found |
 | [`pin`](#pin) | pin rows of a function and the rows they need: the reader reads them as of the body as it stands now, through edits it makes after, until it unpins them, and the cache brings none of them up to date meanwhile |
@@ -175,6 +176,7 @@ pub rec Cache {
     rows:      Slice[Row];
     slots:     std.collections.vector.Vector[Held];
     arguments: std.collections.vector.Vector[Footprint];
+    weights:   Weights;
     tracking:  bool;
     activity:  std.collections.vector.Vector[Activity];
     allowed:   Set;
@@ -194,6 +196,7 @@ the analyses of a module's functions
 | `rows` | `Slice[Row]` | the registry |
 | `slots` | `std.collections.vector.Vector[Held]` | each function's analyses, a row's apart, grown by whole rows so a function past the first slot holds none |
 | `arguments` | `std.collections.vector.Vector[Footprint]` | parameter effects from the latest call graph analysis |
+| `weights` | `Weights` | the work of the unit's calls as the unit stood when the reader running now first asked, empty before it asks |
 | `tracking` | `bool` | whether to collect analysis counters |
 | `activity` | `std.collections.vector.Vector[Activity]` | counters in the same order as slots while tracking |
 | `allowed` | `Set` | the rows the reader running now may ask for, closed over what each needs |
@@ -267,7 +270,22 @@ check every update against a new compute from now on, where the build of mirl is
 pub fun reader(c: *Cache, reads: Set)
 ```
 
-let the reader that runs next ask for the rows `reads` and the rows they need, and no other
+let the reader that runs next ask for the rows `reads` and the rows they need, and no other, and forget the weights
+the last one read, as the unit has moved on from them
+
+### weighed
+
+```mach
+pub fun weighed(c: *Cache) res[*Weights, mirl.pass.refusal.Error]
+```
+
+the work of the unit's calls (`mirl.pass.analysis.weight`), found once for a reader, so every function it visits is
+weighed by the unit as it stood at the first question, whatever the reader has made of the functions before it
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the cache |
+| **returns** | the weights, valid until the next reader runs, or why they were refused |
 
 ### dnit
 
