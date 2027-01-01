@@ -12,6 +12,7 @@
 | [`contract`](contract.md) | float contraction: a float add or subtract of a product becomes one fused multiply-add where the visited function permits float contraction |
 | [`cse`](cse.md) | common subexpression elimination: a computation that repeats an earlier one is replaced by the earlier result |
 | [`dce`](dce.md) | dead code removal: blocks the entry cannot reach, then every instruction and block parameter nothing live reads |
+| [`defer`](defer.md) | load deferral: a load only one way out of a branch reads runs on that way alone |
 | [`demanded`](demanded.md) | demanded bits: an operation that changes no bit any reader of its result reads becomes its operand |
 | [`dse`](dse.md) | dead store elimination: a store whose bytes a later store of its block writes again, with nothing between that may read them, is removed, and so is one into a slot whose address never escapes that nothing reads on any path before a loop overwrites it in full, the slot's storage ends or the function returns |
 | [`effects`](effects.md) | infer call effects from bodies and their direct call graph |
