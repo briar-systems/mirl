@@ -27,6 +27,8 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.target.rema
 | :--- | :--- | :--- | :--- |
 | `TESTS` | `usize` | `32` | the most pairs of accesses the pass tests ahead of one loop |
 | `MOST` | `u32` | `64` | the most lanes the pass asks a unit for |
+| `STEPPING` | `u64` | `3` | the instructions a pass of a counted loop takes to step, compare and branch |
+| `COPIED` | `u64` | `2` | the trips a pass of an unrolled loop runs at the least (`mirl.opt.unroll.pair`) |
 
 ## Types
 
