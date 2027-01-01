@@ -90,8 +90,9 @@ header reaches (`memory.live_from`). A load proves nothing here, since it can su
 loop that restores the entry bits may have written on every trip.
 
 It holds of any other place where two things are shown. Every exit is behind a store of its own trip, so the program
-would have stored to the place before it left. And the loop surely ends ([ends](ends.md)), since one that never
-leaves may fault on its first store, which an exit would never come to. Otherwise the stores stay in the loop, even
+would have stored to the place before it left. And no fault is lost where the loop never leaves, whose first store
+may fault and which never comes to an exit: either the place is writable memory, as a mutable global of the module is
+(`memory.writable`), or the loop surely ends ([ends](ends.md)). Otherwise the stores stay in the loop, even
 when the loads are carried.
 
 Any place but a private slot keeps its stores if an instruction of the loop may trap or never return
