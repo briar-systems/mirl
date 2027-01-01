@@ -216,7 +216,7 @@ finds assignable, and every cell of the memory classes the locations number
 | `keeps` | whether the frame keeps its pointer, as `keeps_pointer` answers |
 | `based` | whether it keeps its base register, as `keeps_base` answers |
 | `ctx` | the context the function is made under, the build's or one its extensions past the build's widen it to, whose view admits registers |
-| `convention` | the registers of the row the function is under, whose reserved registers and frame pointer it never assigns |
-| `unsaved` | the registers the function may not take, sorted, as a constant-time function takes no preserved register whose save the target cannot run in constant time. empty for none |
+| `convention` | the registers of the row the function is under, whose reserved registers it never assigns, nor any that shares storage with one |
+| `unsaved` | the registers the function may not take, as a constant-time function takes no preserved register whose save the target cannot run in constant time. empty for none |
 | **returns** | the locations, in register then cell order, or why they were not listed |
 
