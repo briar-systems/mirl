@@ -383,6 +383,7 @@ the blocks, values and instructions of a function, indexed by their ids
 pub rec Proof {
     entry: u32;
     root:  Root;
+    at:    opt[u32];
 }
 ```
 
@@ -411,6 +412,7 @@ it
 | :--- | :--- | :--- |
 | `entry` | `u32` | the block the guard's taken edge enters, the entry block for a promise's or a held result's, NO_PROOF_ENTRY once a pass erased it, which ends the proof |
 | `root` | `Root` | what the proof is rooted at, nothing for a guard's |
+| `at` | `opt[u32]` | for a promise's, which of the entry block's parameters is the one the promise is of: the same position until the abi legalisation makes the entry's parameters their pieces (`Entry.placed`), and from then on the position of the piece it travels whole in, none where no piece holds it whole. a reader of the body goes by it, and by `root` to ask the declaration |
 
 ### Root
 
@@ -427,7 +429,7 @@ what a proof is rooted at
 | Case | Payload | |
 | :--- | :--- | :--- |
 | `guard` |  | nothing: its sides are tags on accesses |
-| `param` | `u32` | the position of the parameter a promise is of |
+| `param` | `u32` | the position in the signature of the parameter a promise is of |
 | `result` | `Held` | the value a callee's result became and the members down to its fresh pointer |
 
 ### Held
