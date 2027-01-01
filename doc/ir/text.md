@@ -263,6 +263,10 @@ decorators
                             object needing it holding a copy and the link
                             keeping one (see ir.md 1). the verifier takes it
                             on a defined global function alone
+  #[shared]                 this object's definition of a merged definition is
+                            the one the objects built with it refer to, which
+                            hold no copy (see ir.md 1). the verifier takes it
+                            beside `merged` alone
   #[naming(name)]           which code may name the symbol: program, only
                             units its front end made, or unit, only its own
                             unit and its offer's pieces. foreign, any code,

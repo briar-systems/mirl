@@ -17,7 +17,8 @@ Source: [`src/ir/linkage.mach`](../../../src/ir/linkage.mach)
 | [`same_naming`](#same_naming) | whether two namings are one |
 | [`naming`](#naming-1) | which code may name a symbol of linkage `l`: its stated naming, but unit for a symbol bound `local`, which no other object can name whatever it states |
 | [`unit`](#unit) | whether only the symbol's own unit and the pieces of its offer name it |
-| [`object_kept`](#object_kept) | whether a definition of linkage `l` serves only the references of its own object, so the object may drop it once none of them names it: a unit symbol, or a merged definition no image exports, which every object naming it holds a copy of (mink.model.merged) |
+| [`object_kept`](#object_kept) | whether a definition of linkage `l` serves only the references of its own object, so the object may drop it once none of them names it: a unit symbol, or a copy of a merged definition no image exports |
+| [`copied`](#copied) | whether a definition of linkage `l` is a copy every object naming it holds one of: a merged definition (mink.model.merged) that no other object refers to this one's for |
 | [`foreign`](#foreign) | whether code the front end did not make may name the symbol, so every reference of its must keep to what foreign code expects of it |
 | [`binding_row`](#binding_row) | whether a binding is one of mink's rows |
 | [`visibility_row`](#visibility_row) | whether a visibility is one of mink's rows |
@@ -40,6 +41,7 @@ pub rec Linkage {
     export:      bool;
     replaceable: bool;
     merged:      opt[u64];
+    shared:      bool;
     naming:      Naming;
 }
 ```
@@ -53,6 +55,7 @@ how far a function or global is seen
 | `export` | `bool` | a shared image built from it exports it by its symbol name |
 | `replaceable` | `bool` | a definition elsewhere with a body or value of its own may stand for this one at link time, so nothing may be assumed of this one. a weak symbol without it is an instance, every definition of its name equivalent |
 | `merged` | `opt[u64]` | the identity of a merged definition (mink.model.merged), every object needing it holding a copy and the link keeping one: what the definition was made from, so every copy of its name and identity is the same function. none for any other symbol |
+| `shared` | `bool` | a merged definition the objects built with this one refer to and hold no copy of, so this object keeps it whether or not it names it, and may offer it (`mirl.opt.offer`) as it does any function others name. false for a copy, which only its own object reads |
 | `naming` | `Naming` | which code may name the symbol (`Naming`), foreign where the front end states nothing |
 
 ### Naming
@@ -109,8 +112,16 @@ pub fun object_kept(l: Linkage) bool
 ```
 
 whether a definition of linkage `l` serves only the references of its own object, so the object may drop it once
-none of them names it: a unit symbol, or a merged definition no image exports, which every object naming it holds a
-copy of (mink.model.merged)
+none of them names it: a unit symbol, or a copy of a merged definition no image exports
+
+### copied
+
+```mach
+pub fun copied(l: Linkage) bool
+```
+
+whether a definition of linkage `l` is a copy every object naming it holds one of: a merged definition
+(mink.model.merged) that no other object refers to this one's for
 
 ### foreign
 

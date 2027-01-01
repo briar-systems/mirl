@@ -21,14 +21,15 @@ another matter: its own references never reach the link, so a body of that name,
 or reach the importer's definition where the link reaches the offerer's.
 
 what an offered body names is one of two kinds. a symbol another object may refer to and that one definition stands
-for (`linked`: a binding other objects see, not merged) is declared, and the importer's reference binds to it at
-link time. a merged definition (mink.model.merged) is never declared: every object naming one holds a copy of its
-own, and the link keeps one copy of each name and identity, so a body naming one carries it whole, through what it
-names in turn (`assembled`). the importer takes a copy carried so as its own merged definition, or keeps the copy it
-holds already, which every copy of the name stands for, since copies of one name and different identities are a
-duplicate the link refuses. it compiles the copy where its code still names it once the inliner has run, and the
-erasure of functions nothing names (`mirl.opt.prune`) takes it where nothing does. a function is offered only where
-every symbol its text names is of one of the two kinds.
+for (`linked`: a binding other objects see, and no copy) is declared, and the importer's reference binds to it at
+link time, a shared merged definition (`mirl.ir.linkage.Linkage.shared`) included. a copy of a merged definition
+(`mirl.ir.linkage.copied`) is never declared: every object naming it holds one, and the link keeps one copy of each
+name and identity, so a body naming one carries it whole, through what it names in turn (`assembled`). the importer
+takes a copy carried so as its own merged definition, or keeps the copy it holds already, which every copy of the
+name stands for, since copies of one name and different identities are a duplicate the link refuses. it compiles
+the copy where its code still names it once the inliner has run, and the erasure of functions nothing names
+(`mirl.opt.prune`) takes it where nothing does. a function is offered only where every symbol its text names is of
+one of the two kinds.
 
 an offer is made of pieces, one per offered function: the function with its body, every merged definition it
 carries, and every typedef, debug entry and declaration their text names, a text the bind mode reads on its own. an
