@@ -56,7 +56,7 @@
 | [`tabulate`](tabulate.md) | tables of constants: a multi-way branch or a chain of tests whose every arm only hands one block constants becomes a load of the constants from a read-only table |
 | [`thread`](thread.md) | jump threading: an edge into a block whose branch the edge's arguments or its facts decide goes straight to the target the branch takes for them |
 | [`truth`](truth.md) | truths: the i1 an integer holds as its widening, read one way by every pass that makes or reads a select of them |
-| [`unroll`](unroll.md) | loop unrolling, the pass `UNROLL`: a small innermost loop is copied, so a trip of the copied loop runs its body two or more times |
+| [`unroll`](unroll.md) | loop unrolling, the pass `UNROLL`: an innermost loop that pays for it is copied, so a trip of the copied loop runs its body two or more times |
 | [`unswitch`](unswitch.md) | loop unswitching: a loop that branches on a value defined outside it is copied once per way the branch can go, a branch ahead of the copies chooses the one that runs, and in each copy the branch becomes a jump along its own way |
 | [`vectorise`](vectorise.md) | loop vectorisation, the pass `VECTORISE`: `visit` sweeps a function's loops, and each loop gets one attempt (`attempt`): the loop taken in a vector form (`mirl.opt.vectorise.loop.take`), or else a search extracted from it and taken (`mirl.opt.vectorise.search.extract`), and its outcome is reported once |
 | [`walk`](walk.md) | pointer walking: accesses whose addresses a target cannot name in their memory operands read them from a pointer the loop steps instead |
@@ -68,6 +68,6 @@
 | [`fields/`](fields/README.md) | loop versioning for invariant field loads, the pass `FIELDS`: a loop that reloads what a record holds on every trip, since a store of it might land there, is entered on a test that the bytes its stores reach share none with the bytes it reads that way, and the loads the test holds apart run once ahead of it |
 | [`ifconvert/`](ifconvert/README.md) | if-conversion: a branch whose arms only compute values for the block they join becomes a `select` of each value |
 | [`pack/`](pack/README.md) | the packing of isomorphic operations of one block into vector operations (doc/analysis/pack.md) |
-| [`unroll/`](unroll/README.md) | loop unrolling, the pass `UNROLL`: a small innermost loop is copied, so a trip of the copied loop runs its body two or more times |
+| [`unroll/`](unroll/README.md) | loop unrolling, the pass `UNROLL`: an innermost loop that pays for it is copied, so a trip of the copied loop runs its body two or more times |
 | [`vectorise/`](vectorise/README.md) | loop vectorisation, the pass `VECTORISE`: `visit` sweeps a function's loops, and each loop gets one attempt (`attempt`): the loop taken in a vector form (`mirl.opt.vectorise.loop.take`), or else a search extracted from it and taken (`mirl.opt.vectorise.search.extract`), and its outcome is reported once |
 
