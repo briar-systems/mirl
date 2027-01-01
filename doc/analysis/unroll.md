@@ -1,6 +1,6 @@
 # Loop unrolling
 
-Unrolling: a small innermost loop is copied, so each trip around the copied loop runs its body twice, or four times
+Unrolling: an innermost loop that pays for it is copied, so each trip around the copied loop runs its body twice, or four times
 where it carries a reduction, or every trip of it runs as a copy of its own. Two passes do it. `mirl.opt.unroll`
 (`UNROLL`) runs each loop it takes in the first of three forms that takes it: the full form, the pair form and the
 once form. `mirl.opt.lanes` (`LANES`) runs the lane form ahead of it, a pass of its own so splitting and promotion run
@@ -11,6 +11,7 @@ The parts sit under `mirl.opt.unroll`, one module per form and one per kind of k
 | module | what it holds |
 |---|---|
 | `mirl.opt.unroll` | the pass, the choice of a form per loop, and the rule by which a loop is left alone |
+| `mirl.opt.unroll.saving` | what the copies of a loop save and whether that pays for the code they add |
 | `mirl.opt.unroll.full` | the full form's plan (`full_of`) and the trips it reads off a constant start and bound |
 | `mirl.opt.unroll.fields` | the price of a full form without early exits and the folds that pay for it |
 | `mirl.opt.unroll.scan` | the full form's plan for a scan of fixed bytes (`scan_of`) |
@@ -27,6 +28,50 @@ The parts sit under `mirl.opt.unroll`, one module per form and one per kind of k
 Each form is a plan read off the loop as it stands, `none` where the form does not take it, and a run that edits the
 function by that plan alone. Every form copies the loop's blocks with `mirl.ir.cfg.copy.region` and reads and routes
 values through `mirl.transform.region`, which `mirl.opt.jam`, `mirl.opt.unswitch` and `mirl.opt.reuse` share.
+
+## What pays
+
+A loop is copied for what a pass of its copies saves, not for its length alone (`mirl.opt.unroll.saving`). What a copy
+saves is read off the loop as it stands:
+
+- the test of a counted loop, a compare and a branch, in each copy whose outcome is known (`steered`).
+- the step of each stepping parameter that only accesses, address steps and the dropped test read, where the target names
+  a trip's steps past an address in the access's own operand (`mirl.target.folding`). A parameter the body computes with
+  needs its sum in each copy, so its step is not saved. A target that names no such address saves none.
+- the moves that hand one parameter another's value (`moved`), as a loop that shifts its state along makes them. They
+  are counted by following the header's arguments back through the trips of a pass: what one trip moves times the trips,
+  less what the whole pass moves.
+
+A loop of known trips that runs as one copy per trip knows more. Each stepping parameter that starts at a constant is a
+constant in each copy, so a trip saves every instruction that reads nothing but constants then, the loads of a fixed
+global at such an address and the branches on one (`spelled`).
+
+`pays` weighs the saving against the growth: the share of a trip's work that is saved has to be at least `LEAST` in
+`PASS` of the loop's relative growth. The saving is made on every trip and the growth is held once, so a loop that grows
+fifteen times over has to save fifteen times the share of one that doubles. `LEAST` is the test and one step, the least
+a copy of a counted loop over arrays saves. The ratio is a judgement, as no target states what a byte of code is worth,
+and it leaves the pair form of such a loop where it has always stopped.
+
+| form | what it stands in place of | growth, in the loop's length |
+|---|---|---|
+| once, pair | the loop | 1 |
+| ring of `WAYS`, where a pass saves more than two of the pair form | the loop | `WAYS` less 1 |
+| full, of a loop with other exits or a scan | the loop, which goes | its trips less 1 |
+
+The once form drops no test, so it saves only moves, and a loop that hands nothing along is left as it is. The pair form
+takes no loop with other exits, so the full form of one is weighed against the loop alone. A trip saves at most its
+whole body, so no loop of more than `TRIPS` trips can pay for a copy of each.
+
+`BUDGET` bounds the instructions all the copies hold together for the sake of the passes after them. It is no part of the
+choice: no loop of mach, LangBench or the corpus that pays reaches it.
+
+The count does not ask what the copies hold in registers. A pass holds two trips' values at once only where a later pass
+moves them together, which is that pass's to price, as packing does (`mirl.opt.pack.held`).
+
+The length is the one the loop will have, so that a source's spelling does not decide. A bit select and a majority are
+shortened once the code is legal and counted as if they were already (`mirl.opt.algebraic.shortened`). Shortening them
+ahead of the copies instead would cost the copies what they share: a majority of a value and the two of the trips before
+keeps an and the next trip also takes, which only shows once the trips stand side by side.
 
 ## The pair form
 
@@ -78,7 +123,7 @@ holds the reduction whole.
 
 ## The once form
 
-any other loop is copied once. every back edge of the loop then enters the copy's header and every back edge of
+any other loop is copied once where that pays. every back edge of the loop then enters the copy's header and every back edge of
 the copy enters the loop's header, so a trip runs the loop's body and then the copy's. each copy keeps every exit
 test of its own, so the loop leaves after exactly the trips it left after before, whatever its trip count: none,
 one, or one past the copies. a value read after it is routed through the exit block in the same way.
@@ -90,9 +135,8 @@ chain of copies, one per trip. each trip's stepping parameter is the start plus 
 is known at the parameter's width and the compare's signedness: the copies whose test stays jump on to the next
 copy, the first whose test leaves only leaves, and the loop itself goes. each copy's stepping parameter is the
 constant its trip reads, and each copy keeps every other exit as a branch out of it, so the chain leaves after
-exactly the trips the loop left after, at the exit it left at. it takes a loop whose trips are at most MOST and whose
-copies hold at most BUDGET instructions together, as the lane form's chain does, so a loop of SIZE instructions runs
-up to its trips in copies only where the bound is small. its exits may leave to several blocks, each entered from the
+exactly the trips the loop left after, at the exit it left at. it takes a loop whose trips are at most TRIPS and whose
+copies hold at most BUDGET instructions together. its exits may leave to several blocks, each entered from the
 loop alone, as a `brk` and the test leave to blocks of their own: a value read after it is read through parameters
 of those blocks and, where paths from several of them join, of the block they join at (`mirl.transform.region.close`).
 
@@ -103,7 +147,7 @@ selected by a stepping index or the byte offset strength reduction made of it. `
 field at every trip as the folder would, and the folder must give a number for one direct sum, difference, product or
 quotient of those reads on every trip, under the build's float rules. the query makes no IR and follows no result.
 
-the copies together may leave at most three times SIZE instructions of the body. charge each read for a possible
+the copies together may leave at most `LEFT` instructions of the body. charge each read for a possible
 constant pool reference and take off only its single-use member address and the one operation proved to fold. the
 original size and copy limits still apply before these deductions. spreading and the following passes make the same
 edits as for other full forms, without changing the order of the remaining float operations.
@@ -112,7 +156,7 @@ a scan can also give the full form its trips. the header alone leaves, when an o
 the one entry starts at a fixed global's address and the latch advances the pointer by one byte, or an index from
 zero by one on an unchanged base. in either case the address on trip `j` is byte `j` of the global. `scan_of` reads
 only a packed byte initializer, stopping at the first match, before any secret byte, at the end of the object or
-after MOST + 1 tests. a match at `j` gives `j` trips and one last header, even for `j` zero. the same copy budget
+after TRIPS + 1 tests. a match at `j` gives `j` trips and one last header, even for `j` zero. the same copy budget
 applies. the copies keep the effects of each trip and the last header, and no parameter is made constant by the plan.
 
 ## The lane form
@@ -152,7 +196,8 @@ through memory at an offset it computes, a chain of store and load forwarding on
 
 ## What is left alone
 
-the rule by which a loop is left alone: it holds another loop, it holds more than SIZE instructions, a slot (`alloca`)
+the rule by which a loop is left alone: it holds another loop, its copies save too little for their
+length (`mirl.opt.unroll.saving`), it holds a slot (`alloca`)
 or an inline assembly item (whose text may define a label once), its exits leave to more than one block and it takes no
 full form, a value of it is read after it while it has no exit, or its header is the function's entry. a loop headed by
 a dispatch, a multi-way branch or the chain of tests one is made from that the target takes through a table
@@ -170,8 +215,8 @@ vectors of four lanes leaves stays the one trip at a time it is. where the loop 
 overlap first, the same loop runs every trip where they do overlap, so that edge enters it with any number of trips and
 it is copied as any other. a loop whose exits all leave to one block that code outside it enters too, as each version of
 a loop a guard chose between does, is first given a block of its own for them to enter (`mirl.ir.cfg.edge.gather`),
-which goes on to that block. a loop with no exit is copied as any other. a counted loop whose start or bound is secret
-is copied once, as the pair form would branch on them.
+which goes on to that block. a counted loop whose start or bound is secret
+takes no pair form, which would branch on them.
 
 a loop that holds an instruction the invocations of a shader run together (`mirl.ir.together`), as a barrier or a group
 operation, takes neither the pair form nor the lane form's ring. both pick the copy a trip runs in by the trips left, so

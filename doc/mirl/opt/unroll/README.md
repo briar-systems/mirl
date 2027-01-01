@@ -2,7 +2,7 @@
 
 # mirl.opt.unroll
 
-loop unrolling, the pass `UNROLL`: a small innermost loop is copied, so a trip of the copied loop runs its body two
+loop unrolling, the pass `UNROLL`: an innermost loop that pays for it is copied, so a trip of the copied loop runs its body two
 or more times. each loop is run in the first form that takes it: the full form (`mirl.opt.unroll.full` and
 `mirl.opt.unroll.scan`), the pair form (`mirl.opt.unroll.pair`, with the reduction ring of `mirl.opt.unroll.chain`),
 or the once form (`mirl.opt.unroll.once`). the lane form is a pass of its own (`mirl.opt.lanes`) that shares the copying
@@ -22,6 +22,7 @@ The directory's root module is [`mirl.opt.unroll`](../unroll.md).
 | [`full`](full.md) | the full form: a counted loop of a few known trips, run as one copy per trip and the loop itself gone (doc/analysis/unroll.md) |
 | [`once`](once.md) | the once form: any loop no other form takes is copied once, so each trip runs the loop's body and then the copy's, each keeping its every exit test (doc/analysis/unroll.md) |
 | [`pair`](pair.md) | the pair form: a counted loop run as passes of two trips, or of `WAYS` where it carries a reduction, with one test per pass (doc/analysis/unroll.md) |
+| [`saving`](saving.md) | what copying a loop saves (doc/analysis/unroll.md): the instructions a pass of its copies takes fewer than the trips it stands for, read off the loop as it stands, and whether that pays for the code the copies add |
 | [`scan`](scan.md) | the full form for a scan that leaves on the first occurrence of a byte in fixed data |
 | [`spread`](spread.md) | a loop run as copies, one per trip: the plan the full form (`mirl.opt.unroll.full`, `mirl.opt.unroll.scan`) and the lane form (`mirl.opt.lanes`) both make, and `run_spread`, which runs either (doc/analysis/unroll.md) |
 
