@@ -60,15 +60,18 @@ it takes the add the joining replaces. its walk reads a register xored with
 itself as public zero, as the write a clearing replaces is public where its
 source is, so clearings stand there too.
 
-an instruction that writes only flags, touches no memory, transfers no
-control and reads none of what it writes, as x86's cmp and test, is dropped
+an instruction that writes only flags, transfers no control, is not
+volatile and reads none of what it writes, as x86's cmp and test, is dropped
 where the same row of the same operands and state stands before it, in its
 block or, from the block's start, in the one block before it, read back from
 the last instruction that branches to the block, with nothing between writing a
-location either reads or writes. a call or a trap between stops the walk,
-since its row does not state what the convention clobbers. the flags then
-hold what it would write, so no location changes, as `if (d < k)` and
-`if (d == k)` on one pair leave one cmp on either side of the branch.
+location either reads or writes. where it reads memory, as `cmp rdx, [rdi]`,
+nothing between may write any, order the accesses around it or be volatile,
+as no address is compared here (`dead.disturbs`). a call or a trap between
+stops the walk, since its row does not state what the convention clobbers.
+the flags then hold what it would write, so no location changes, as
+`if (d < k)` and `if (d == k)` on one pair leave one cmp on either side of
+the branch.
 
 tests go first, so a test that would keep an add's flags live is gone
 before the add is asked of. dropping either instruction writes less, and a

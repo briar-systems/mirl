@@ -47,6 +47,7 @@ Source: [`src/machine/footprints.mach`](../../../src/machine/footprints.mach)
 pub rec Kept {
     decided: bool;
     leaves:  bool;
+    renews:  bool;
     first:   u32;
     reads:   u32;
     touches: u32;
@@ -62,6 +63,7 @@ what one instruction touches
 | :--- | :--- | :--- |
 | `decided` | `bool` | whether masc decides the instruction's footprint, nothing below stated where it does not |
 | `leaves` | `bool` | whether it may transfer control other than by a jump |
+| `renews` | `bool` | whether memory read before it may read otherwise after it: it may write memory, or it orders the accesses around it, past which another agent's writes may be seen |
 | `first` | `u32` | where its rows start in the pool: those it reads, then those it touches |
 | `reads` | `u32` | how many rows it reads, less the flags it only passes on (`read_in`) |
 | `touches` | `u32` | how many rows it writes or leaves unspecified, those it ends without a write of a register (`ends`) first |
@@ -179,7 +181,7 @@ ended: the instruction passes it on, and what reads it further on is still met t
 ### add
 
 ```mach
-pub fun add(s: *Footprints, i: Instruction, count: usize, asked: opt[*masc.core.footprint.Footprint]) res[*Kept, std.allocator.Error]
+pub fun add(s: *Footprints, i: Instruction, count: usize, r: *masc.core.row.Row, asked: opt[*masc.core.footprint.Footprint]) res[*Kept, std.allocator.Error]
 ```
 
 keep the footprint of instruction `i`
@@ -189,6 +191,7 @@ keep the footprint of instruction `i`
 | `s` | the footprints |
 | `i` | the instruction, of which nothing is kept |
 | `count` | how many instructions the function has |
+| `r` | its row |
 | `asked` | its footprint, none where masc leaves it undecided |
 | **returns** | what is kept of it, or the allocator's refusal, nothing then kept of it |
 
