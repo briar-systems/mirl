@@ -16,6 +16,7 @@
 | [`demanded`](demanded.md) | demanded bits: an operation that changes no bit any reader of its result reads becomes its operand |
 | [`dse`](dse.md) | dead store elimination: a store whose bytes a later store of its block writes again, with nothing between that may read them, is removed, and so is one into a slot whose address never escapes that nothing reads on any path before a loop overwrites it in full, the slot's storage ends or the function returns |
 | [`effects`](effects.md) | infer call effects from bodies and their direct call graph |
+| [`ends`](ends.md) | whether a loop surely ends: every time it is entered, it leaves after some number of trips (doc/analysis/ends.md) |
 | [`fields`](fields.md) | loop versioning for invariant field loads, the pass `FIELDS`: a loop that reloads what a record holds on every trip, since a store of it might land there, is entered on a test that the bytes its stores reach share none with the bytes it reads that way, and the loads the test holds apart run once ahead of it |
 | [`fixed`](fixed.md) | reads of fixed globals: where an address lands in a global the program never writes, and the constant its initial value holds there |
 | [`fold`](fold.md) | constant folding: an operation on constants becomes the constant it computes, a branch on a constant condition becomes a jump, and a block parameter every edge passes one value for, or the parameter itself, becomes that value: any constant, and a value that is no constant where two or more edges enter |

@@ -2,7 +2,7 @@
 
 # mirl.opt.unroll.counted
 
-what the forms of the unroller, the lane pass and the removal of idle loops read of a counted loop
+what the forms of the unroller, the lane pass and the proof that a loop ends (`mirl.opt.ends`) read of a counted loop
 (`mirl.pass.analysis.induction`): the relation it stays under, whether its test leaves at a value, its bound as the
 loop stands, and a number at the width of its stepping parameter (doc/analysis/unroll.md)
 
@@ -16,8 +16,8 @@ Uses types from [`mirl.transform.region`](../../transform/region.md).
 
 | Functions | |
 | :--- | :--- |
-| [`stay_of`](#stay_of) | the relation a counted loop stays under: its compare read with the stepping parameter on the left, and negated when the loop leaves on it |
-| [`leaves`](#leaves) | whether a counted loop's test leaves it where the stepping operand and the bound are these numbers |
+| [`stay_of`](#stay_of) | the relation a loop stays under at a test: its compare read with the stepping parameter on the left, and negated when the loop leaves on it |
+| [`leaves`](#leaves) | whether a test leaves its loop where the stepping operand and the bound are these numbers |
 | [`standing`](#standing) | a loop's count with its bound read off the compare its header branches on as the loop stands |
 | [`steps`](#steps) | a constant step taken a number of times, as one constant of the step's type |
 | [`wrapped`](#wrapped) | a number at a width, the bits above it clear |
@@ -49,28 +49,28 @@ the relation a counted loop stays under, read with its stepping parameter on the
 ### stay_of
 
 ```mach
-pub fun stay_of(ct: Counted) opt[Stay]
+pub fun stay_of(t: Test) opt[Stay]
 ```
 
-the relation a counted loop stays under: its compare read with the stepping parameter on the left, and negated when
+the relation a loop stays under at a test: its compare read with the stepping parameter on the left, and negated when
 the loop leaves on it
 
 | Parameter | |
 | :--- | :--- |
-| `ct` | the loop's count |
+| `t` | the test |
 | **returns** | the relation, none for a compare that states none of them |
 
 ### leaves
 
 ```mach
-pub fun leaves(ct: Counted, at: u64, bound: u64, w: u32) bool
+pub fun leaves(t: Test, at: u64, bound: u64, w: u32) bool
 ```
 
-whether a counted loop's test leaves it where the stepping operand and the bound are these numbers
+whether a test leaves its loop where the stepping operand and the bound are these numbers
 
 | Parameter | |
 | :--- | :--- |
-| `ct` | the loop's count |
+| `t` | the test |
 | `at` | the stepping operand |
 | `bound` | the bound |
 | `w` | the width of both, at most 64 |

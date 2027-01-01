@@ -74,20 +74,37 @@ each edge leaves, substituting all the header arguments that form its pointer an
 those that disappear from the final offset.
 
 a carried place that does not move may also leave its stores to the loop's exits, so a trip keeps it in a register
-alone. that needs a load of it on entry to the header, as above, and no instruction of the loop but its own accesses
-may read or write a byte of it, which a call, a fence or an access a proof does not hold apart all may. the place's
-value at the source of each exit edge is then what memory would hold there, and the edge enters a block of its own
-that stores it and goes on to the edge's target. each call the place is lent to is preceded by a store of what the
-place holds there, so the callee reads what the program stored.
+alone. no instruction of the loop but its own accesses may read or write a byte of it, which a call, a fence or an
+access a proof does not hold apart all may, and every exit must have a value to store: a load reads the place on
+entry to the header, as above, or every exit is behind a store of its own trip. the place's value at the source of
+each exit edge is then what memory would hold there, and the edge enters a block of its own that stores it and goes
+on to the edge's target. it is stored by the name it goes by at that source, which is the parameter of a block one edge
+enters where such a block passes it on, as the one that tests a rotated loop does. each call the place is lent to is preceded by a store of what the place holds there, so the
+callee reads what the program stored.
 
-The call must hold the place writable throughout (`memory.owned`), or it must lie in a private slot whose storage
-is its own wherever the header reaches (`memory.live_from`). Otherwise the stores stay in the loop, even when the
-loads are carried. A load can succeed where a store faults. A loop that restores the entry bits may have written
-on every trip, and a loop that never exits may fault on its first store. An exit test cannot preserve those faults.
+a place only stores reach is carried for this alone. there is no load to take the address of, so the stores must all
+state one address value, and the exits store through it at the least alignment any of them states.
 
-Even a writable parameter keeps its stores if an instruction of the loop may trap or never return
+A store added to an exit must not fault where the loop would not have. That holds where the call holds the place
+writable throughout (`memory.owned`), or where it lies in a private slot whose storage is its own wherever the
+header reaches (`memory.live_from`). A load proves nothing here, since it can succeed where a store faults, and a
+loop that restores the entry bits may have written on every trip.
+
+It holds of any other place where two things are shown. Every exit is behind a store of its own trip, so the program
+would have stored to the place before it left. And no fault is lost where the loop never leaves, whose first store
+may fault and which never comes to an exit: either the place is writable memory, as a mutable global of the module is
+(`memory.writable`), or the loop surely ends ([ends](ends.md)). Otherwise the stores stay in the loop, even
+when the loads are carried.
+
+Any place but a private slot keeps its stores if an instruction of the loop may trap or never return
 (`instance.may_stop`). A write before that instruction must be in memory if execution stops there
 ([traps](../ir.md#61-traps)). Only a private slot can delay the write in that case.
+
+The fault of a plain access is the exception the same section states: a pass may move a plain write across another
+plain access, whatever address that one is of. So where a load of the loop faults, memory may hold an older value of
+the place than the last trip stored, and a handler of the fault that reads it sees that. The IR promises nothing else
+to a signal handler or another thread. An order between accesses of two agents needs an atomic or a fence
+([ir.md §6.5](../ir.md)), and one of those in the loop touches every place, so the stores stay.
 
 The pass decides which stores may leave before carrying any place. The header rule above can pass a store that
 will leave the loop. If a store must stay after all, the pass repeats the entry proofs with that store in place
@@ -99,11 +116,11 @@ preheader and is left alone.
 
 it costs, per loop, one memory query per access and one comparison of each writer with each place, then per place
 carried one walk of the loop's blocks per round of the fixed point, and per place whose stores leave one memory query
-per instruction of the loop and one block per exit. a moving place adds a comparison with each other
-place for its chain, and for its entry a walk back over each block that enters the loop and a copy of what forms its
-address. it reads the loops, their inductions and the memory analysis. it
-removes loads, which changes when a function's memory traffic happens, so it breaks constant time and every
-function that requires it is skipped.
+per instruction of the loop and one block per exit, and per loop one question whether it ends where a place of no
+known storage asks. a moving place adds a comparison with each other place for its chain, and for its entry a walk
+back over each block that enters the loop and a copy of what forms its address. it reads the loops, their inductions
+and the memory analysis, and the dominance that shows a loop ends. it removes loads, which changes when a
+function's memory traffic happens, so it breaks constant time and every function that requires it is skipped.
 
 where the build asks for remarks, a place a store of the loop may overlap keeps its first load a remark naming that
 store, when every writer that keeps it is a plain store of bytes that may differ from its own

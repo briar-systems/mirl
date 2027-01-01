@@ -14,6 +14,9 @@ in the loop and the other out of it, and the header leaves the loop by that one 
 compare, the operands' order, the bound and the target that leaves, from which a reader forms the number of trips,
 and whether other blocks of the loop leave it too, so the compare bounds the trips rather than counting them.
 
+a test some other block leaves a loop by, as the bottom one rotation leaves, is no row. `tested` reads it of the body
+as it stands, for a reader that asks whether the loop ends rather than how many trips it runs (`mirl.opt.ends`).
+
 cost: one walk over each loop's header parameters and the edges into the header, and one look at its terminator.
 
 Source: [`src/pass/analysis/induction.mach`](../../../../src/pass/analysis/induction.mach)
@@ -22,6 +25,8 @@ Source: [`src/pass/analysis/induction.mach`](../../../../src/pass/analysis/induc
 | :--- | :--- | :--- |
 | [`Step`](#step) | `rec` | a header parameter that steps by a constant on every trip |
 | [`Counted`](#counted) | `rec` | a loop a compare of a stepping parameter against a bound counts |
+| [`Test`](#test) | `rec` | how a compare of a stepping operand with a bound leaves a loop |
+| [`Tested`](#tested) | `rec` | a test a block of a loop leaves it by, wherever in the loop the block stands |
 | [`Inductions`](#inductions) | `rec` | the inductions of a function |
 
 | Functions | |
@@ -29,8 +34,11 @@ Source: [`src/pass/analysis/induction.mach`](../../../../src/pass/analysis/induc
 | [`dnit`](#dnit) | give back the storage of a function's inductions |
 | [`stepped`](#stepped) | the constant a value adds to a parameter |
 | [`outside`](#outside) | whether a value stands outside a loop: a constant, or a parameter or result of a block the loop does not hold |
+| [`passed_to`](#passed_to) | the value `v` holds where it is a parameter of a block one edge enters, what that edge passes it, followed through every such block, as rotation leaves the block that tests a loop at its bottom |
 | [`step_through`](#step_through) | a parameter of a loop's header as a stepping one of the body as it stands, read past the blocks of one edge its next value came by, which the analysis leaves to the passes that read a loop tested at its bottom |
 | [`comparing`](#comparing) | whether an opcode is an integer compare a counted loop may end on |
+| [`tested`](#tested-1) | the test block `at` of a loop leaves it by, of the body as it stands, each value read past the blocks of one edge it came by (`step_through`), so the test rotation leaves at the bottom of a loop is found as one in its header is |
+| [`test_of`](#test_of) | how the compare that counts a loop leaves it |
 | [`compute`](#compute) | the inductions of body `b` of `m` over its loops |
 | [`steps`](#steps) | the stepping parameters of loop `lp` |
 | [`counted`](#counted-1) | the count of loop `lp`, none when it is not counted |
@@ -90,6 +98,42 @@ a loop a compare of a stepping parameter against a bound counts
 | `leaves` | `bool` | the loop is left when the compare is true, else when it is false |
 | `start` | `opt[Value]` | the value the one edge into the header from outside the loop passes, none when several do |
 | `early` | `bool` | other blocks of the loop leave it too, so the loop runs at most the trips the compare counts |
+
+### Test
+
+```mach
+pub rec Test {
+    compare: u32;
+    left:    bool;
+    leaves:  bool;
+}
+```
+
+how a compare of a stepping operand with a bound leaves a loop
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `compare` | `u32` | the compare's opcode, an integer compare |
+| `left` | `bool` | the stepping operand is the compare's first, the bound its second |
+| `leaves` | `bool` | the loop is left when the compare is true, else when it is false |
+
+### Tested
+
+```mach
+pub rec Tested {
+    step:  Step;
+    bound: Value;
+    test:  Test;
+}
+```
+
+a test a block of a loop leaves it by, wherever in the loop the block stands
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `step` | `Step` | the stepping parameter the test reads, or whose sum it reads |
+| `bound` | `Value` | the value the loop does not define that it is compared with |
+| `test` | `Test` | how the compare leaves the loop |
 
 ### Inductions
 
@@ -155,6 +199,21 @@ whether a value stands outside a loop: a constant, or a parameter or result of a
 | `v` | the value |
 | **returns** | whether it does |
 
+### passed_to
+
+```mach
+pub fun passed_to(b: *Body, v: Value) Value
+```
+
+the value `v` holds where it is a parameter of a block one edge enters, what that edge passes it, followed through
+every such block, as rotation leaves the block that tests a loop at its bottom. any other value is itself
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the function's body |
+| `v` | the value, of a block the entry reaches |
+| **returns** | what it holds |
+
 ### step_through
 
 ```mach
@@ -185,6 +244,32 @@ whether an opcode is an integer compare a counted loop may end on
 | :--- | :--- |
 | `op` | the opcode |
 | **returns** | whether it is one |
+
+### tested
+
+```mach
+pub fun tested(m: *Module, b: *Body, l: *Loops, lp: u32, at: Block) opt[Tested]
+```
+
+the test block `at` of a loop leaves it by, of the body as it stands, each value read past the blocks of one edge it
+came by (`step_through`), so the test rotation leaves at the bottom of a loop is found as one in its header is
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `b` | the function's body |
+| `l` | its loops |
+| `lp` | the loop |
+| `at` | a block of it |
+| **returns** | the test, none where the block does not leave the loop by a compare of a stepping parameter, or of the sum an edge back into the header passes it, with a value the loop does not define |
+
+### test_of
+
+```mach
+pub fun test_of(ct: Counted) Test
+```
+
+how the compare that counts a loop leaves it
 
 ### compute
 
