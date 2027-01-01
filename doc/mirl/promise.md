@@ -20,9 +20,10 @@ since its accesses stand on no side of this body's proofs. the check reads the a
 holds the parameter let out from the first access on, and an optimising build that checks gains nothing from the
 promise. a target whose addresses are not numbers is not checked.
 
-a mut or ref parameter is checked further. on entry the call traps where it is nil. a ref parameter's span is
-tested ahead of every write of the body that reaches past its private slots, whatever the write goes through, its
-own first side included, so a write through the parameter itself traps, since its span is widened ahead of the test.
+a mut or ref parameter is checked further. on entry the call traps where it is nil. the bytes a ref parameter promises
+are tested ahead of every write of the body that reaches past its private slots, whatever the write goes through, the
+parameter itself included, and whether the body has read them yet or not. a write through the parameter past those
+bytes is one the promise allows.
 that the bytes a mut or ref parameter promises are readable or writable is not checked past nil
 
 Source: [`src/promise.mach`](../../src/promise.mach)
