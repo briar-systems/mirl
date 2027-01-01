@@ -1,0 +1,306 @@
+# the registers a group holds (doc/analysis/pack.md): its vector form is made at the last root, so what the first lanes
+# read stays alive down to there and what their results go to waits past it, and each value more than the registers hold
+# is stored and loaded again. the count of those live past each instruction of the block is made once (`count`), and a
+# group is then weighed by a walk over the instructions it changes the order of alone (`spilled`)
+
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.value.Def;
+use mirl.ir.value.ValueData;
+use mirl.opt.hoist;
+use mirl.opt.pack.model.Node;
+use mirl.opt.pack.model.Work;
+use mirl.opt.pack.model.alloc;
+use mirl.opt.pack.order.marked;
+use mirl.opt.pack.order.member;
+use mirl.pass.analysis;
+use mirl.pass.analysis.live;
+use mirl.pass.analysis.live.Liveness;
+use mirl.pass.refusal;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+
+# a walk back through the instructions of a block
+# ---
+# w:    the visit, whose `live` says of each value the walk met whether it is live where the walk stands
+# at:   the block
+# from: the instruction the walk starts just past, NO_INSTRUCTION for the block's end
+# out:  the values live out of the block, as of the visit's start
+# old:  how many values that liveness knows
+# now:  how many floats and vectors are live
+# most: the most that were
+rec Walk {
+    w:    *Work;
+    at:   Block;
+    from: Instruction;
+    out:  Slice[u32];
+    old:  u32;
+    now:  u32;
+    most: u32;
+}
+
+# a walk from just past an instruction of the block
+fun walk(w: *Work, at: Block, from: Instruction) res[Walk, refusal.Error] {
+    val res_live: res[*Liveness, refusal.Error] = analysis.liveness_of(w.c.cache, w.f);
+    if (sel res_live.err) { ret res[Walk, refusal.Error].err{res_live.err}; }
+    val res_grown: res[usize, allocator.Error] = vector.extend_zero[u32](?w.live, w.site.b.values.len - w.live.len);
+    if (sel res_grown.err) { ret res[Walk, refusal.Error].err{alloc(res_grown.err)}; }
+    w.walk = w.walk + 2;
+    ret res[Walk, refusal.Error].ok{Walk{w: w, at: at, from: from, out: live.out_of(res_live.ok, at), old: live.known(res_live.ok), now: 0, most: 0}};
+}
+
+# whether a list of values, the least first, holds one
+fun listed(list: Slice[u32], v: Value) bool {
+    var lo: usize = 0;
+    var hi: usize = list.size;
+    for (lo < hi) {
+        val mid: usize = lo + (hi - lo) / 2;
+        if (list.data[mid] == v) { ret true; }
+        if (list.data[mid] < v)  { lo = mid + 1; }
+        or                       { hi = mid; }
+    }
+    ret false;
+}
+
+# whether a value is read past where the walk starts: in the block, where what the visit made has no rank and stands
+# past every group still to be weighed, or out of it. the liveness is as of the visit's start, so what the visit made
+# since is live out where another block reads it
+fun ahead(x: *Walk, v: Value) bool {
+    if (v < x.old && listed(x.out, v)) { ret true; }
+    val b:    *Body      = x.w.site.b;
+    val held: *ValueData = ?b.values.data[v];
+    var k:    usize      = 0;
+    for (k < held.uses.len) {
+        val i: Instruction      = held.uses.data[k].instruction;
+        val d: *InstructionData = ?b.instructions.data[i];
+        k = k + 1;
+        if (!(sel d.place.placed)) { cnt; }
+        if (d.place.placed != x.at) {
+            if (v >= x.old) { ret true; }
+            cnt;
+        }
+        if (x.from == NO_INSTRUCTION)                                                { cnt; }
+        if (i::usize >= x.w.ranks.len || x.w.ranks.data[i] > x.w.ranks.data[x.from]) { ret true; }
+    }
+    ret false;
+}
+
+# whether a value is live where the walk stands
+fun lives(x: *Walk, v: Value) bool {
+    val stated: u32 = x.w.live.data[v];
+    if (stated == x.w.walk)     { ret false; }
+    if (stated == x.w.walk + 1) { ret true; }
+    ret ahead(x, v);
+}
+
+# whether a value takes a register of the floats and vectors
+fun counted(x: *Walk, v: Value) bool {
+    val def: Def = x.w.site.b.values.data[v].def;
+    if (sel def.constant || sel def.removed) { ret false; }
+    ret hoist.bank_of(x.w.site.m, x.w.site.b.values.data[v].type) == hoist.OTHER;
+}
+
+# a value read where the walk stands, live from here up
+fun read(x: *Walk, v: Value) {
+    if (!counted(x, v)) { ret; }
+    if (!lives(x, v)) {
+        x.now = x.now + 1;
+        if (x.now > x.most) { x.most = x.now; }
+    }
+    x.w.live.data[v] = x.w.walk + 1;
+}
+
+# a value made where the walk stands, live no further up
+fun made(x: *Walk, v: Value) {
+    if (!counted(x, v)) { ret; }
+    if (lives(x, v))    { x.now = x.now - 1; }
+    x.w.live.data[v] = x.w.walk;
+}
+
+# walk back past an instruction
+fun past(x: *Walk, i: Instruction) {
+    val d: *InstructionData = ?x.w.site.b.instructions.data[i];
+    var k: usize            = 0;
+    for (k < d.results.len) {
+        made(x, d.results.data[k]);
+        k = k + 1;
+    }
+    k = 0;
+    for (k < d.operands.len) {
+        read(x, d.operands.data[k]);
+        k = k + 1;
+    }
+    k = 0;
+    for (k < d.edges.len) {
+        var a: usize = 0;
+        for (a < d.edges.data[k].arguments.len) {
+            read(x, d.edges.data[k].arguments.data[a]);
+            a = a + 1;
+        }
+        k = k + 1;
+    }
+}
+
+# walk back past the group's vector form, which gives every lane of its root and reads the scalars its tree ends at
+fun formed(x: *Walk) {
+    var n: usize = 0;
+    for (n < x.w.count::usize) {
+        made(x, x.w.nodes.data[0].lanes[n]);
+        n = n + 1;
+    }
+    n = 0;
+    for (n < x.w.nodes.len) {
+        val node: *Node = ?x.w.nodes.data[n];
+        if (sel node.form.splat) { read(x, node.form.splat); }
+        or (sel node.form.gather) {
+            var k: usize = 0;
+            for (k < x.w.count::usize) {
+                read(x, node.lanes[k]);
+                k = k + 1;
+            }
+        }
+        n = n + 1;
+    }
+}
+
+# whether the vector form holds a scalar it reads down to the last root, or moves something past it
+fun holds(w: *Work, late: *vector.Vector[Instruction]) bool {
+    if (late.len != 0) { ret true; }
+    var n: usize = 0;
+    for (n < w.nodes.len) {
+        val node: *Node = ?w.nodes.data[n];
+        var k:    usize = 0;
+        for (sel node.form.gather && k < w.count::usize) {
+            val def: Def = w.site.b.values.data[node.lanes[k]].def;
+            if (!(sel def.constant)) { ret true; }
+            k = k + 1;
+        }
+        n = n + 1;
+    }
+    ret false;
+}
+
+# count the floats and vectors live just past each instruction of a block, by the rank of each
+# ---
+# w:   the visit, the block numbered
+# at:  the block
+# ret: ok, or why a query was refused
+fun count(w: *Work, at: Block) err[refusal.Error] {
+    val b:        *Body                    = w.site.b;
+    val res_walk: res[Walk, refusal.Error] = walk(w, at, NO_INSTRUCTION);
+    if (sel res_walk.err) { ret err[refusal.Error].err{res_walk.err}; }
+    var x: Walk = res_walk.ok;
+
+    # what is live out of the block, read past its end
+    var k: usize = 0;
+    for (k < x.out.size) {
+        if (b.values.data[x.out.data[k]].uses.len != 0 && counted(?x, x.out.data[k])) {
+            x.now                      = x.now + 1;
+            w.live.data[x.out.data[k]] = w.walk + 1;
+        }
+        k = k + 1;
+    }
+    var i: Instruction = b.blocks.data[at].first;
+    for (i != NO_INSTRUCTION) {
+        val d: *InstructionData = ?b.instructions.data[i];
+        k = 0;
+        for (k < d.results.len) {
+            val v: Value = d.results.data[k];
+            if (v >= x.old && counted(?x, v) && ahead(?x, v)) {
+                x.now          = x.now + 1;
+                w.live.data[v] = w.walk + 1;
+            }
+            k = k + 1;
+        }
+        i = d.next;
+    }
+
+    i = b.blocks.data[at].last;
+    vector.truncate[u32](?w.held, 0);
+    val res_held: res[usize, allocator.Error] = vector.extend_zero[u32](?w.held, w.ranks.data[i]::usize + 1);
+    if (sel res_held.err) { ret err[refusal.Error].err{alloc(res_held.err)}; }
+    for (i != NO_INSTRUCTION) {
+        w.held.data[w.ranks.data[i]] = x.now;
+        past(?x, i);
+        i = b.instructions.data[i].prev;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# the most floats and vectors live at once from just past the group's last root up to the first instruction it stands for
+# ---
+# w:       the visit, holding the tree
+# at:      the block, its floats and vectors counted
+# top:     the first instruction whose order the group changes
+# last:    the root that stands last
+# grouped: count them once the group is made, and else as the block stands
+# late:    what goes past the last root (`mirl.opt.pack.late.mark`)
+# ret:     how many, or why a query was refused
+fun most(w: *Work, at: Block, top: Instruction, last: Instruction, grouped: bool, late: *vector.Vector[Instruction]) res[u32, refusal.Error] {
+    val res_walk: res[Walk, refusal.Error] = walk(w, at, last);
+    if (sel res_walk.err) { ret res[u32, refusal.Error].err{res_walk.err}; }
+    var x: Walk = res_walk.ok;
+    x.now  = w.held.data[w.ranks.data[last]];
+    x.most = x.now;
+    if (grouped) {
+        var k: usize = late.len;
+        for (k > 0) {
+            k = k - 1;
+            past(?x, late.data[k]);
+        }
+        formed(?x);
+    }
+
+    val end: Instruction = w.site.b.instructions.data[top].prev;
+    var i:   Instruction = last;
+    for (i != end) {
+        if (!grouped || (!member(w, i) && !marked(w, i))) { past(?x, i); }
+        i = w.site.b.instructions.data[i].prev;
+    }
+    ret res[u32, refusal.Error].ok{x.most};
+}
+
+# the floats and vectors a group puts out of the registers: how many more than the registers hold are live at once once it
+# is made, over the instructions it changes the order of, less how many more are as the block stands
+# ---
+# w:     the visit, holding the tree, the block numbered
+# at:    the group's block
+# first: the root that stands first
+# last:  the root that stands last
+# late:  what goes past it (`mirl.opt.pack.late.mark`)
+# ret:   how many, none where the build states no registers, or why a query was refused
+pub fun spilled(w: *Work, at: Block, first: Instruction, last: Instruction, late: *vector.Vector[Instruction]) res[u64, refusal.Error] {
+    val none: res[u64, refusal.Error] = res[u64, refusal.Error].ok{0};
+    if (w.room == 0 || !holds(w, late)) { ret none; }
+    if (w.held.len == 0) {
+        val err_counted: err[refusal.Error] = count(w, at);
+        if (sel err_counted.err) { ret res[u64, refusal.Error].err{err_counted.err}; }
+    }
+    var top: Instruction = first;
+    var k:   usize       = 0;
+    for (k < w.taken.len) {
+        if (w.ranks.data[w.taken.data[k]] < w.ranks.data[top]) { top = w.taken.data[k]; }
+        k = k + 1;
+    }
+
+    val res_after: res[u32, refusal.Error] = most(w, at, top, last, true, late);
+    if (sel res_after.err)      { ret res[u64, refusal.Error].err{res_after.err}; }
+    if (res_after.ok <= w.room) { ret none; }
+    val res_before: res[u32, refusal.Error] = most(w, at, top, last, false, late);
+    if (sel res_before.err) { ret res[u64, refusal.Error].err{res_before.err}; }
+    var held: u32 = w.room;
+    if (res_before.ok > held) { held = res_before.ok; }
+    if (res_after.ok <= held) { ret none; }
+    ret res[u64, refusal.Error].ok{(res_after.ok - held)::u64};
+}

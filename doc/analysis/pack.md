@@ -38,11 +38,21 @@ row it states, and every splat and gather by a row of its own (`served_whole`). 
 target with no vector unit packs nothing, and one adding a unit or a row packs more with no change here. the count is
 the most a run of stores holds that the target serves, and a run longer than it is taken again from where it stopped,
 so three floats on sse pack two and leave the third scalar. a tree whose vector form costs no fewer instructions than
-its lanes do alone is left (`served`): each node costs the instructions its row states for it packed, and each lane of
+its lanes do alone is left (`saved`): each node costs the instructions its row states for it packed, and each lane of
 it those the row states for the scalar (`mirl.target.capability.Operation`), a long operation `HELD` times them in a
 loop that holds no other and makes no call, a gather one per lane and each lane of a long root its taking out (`vextract`),
 so a group gathering what it stores is never packed. a tree that computes no operation, a run
 of loads stored as they were, is a move of bytes, which is left to the pass over moves below.
+
+What a group saves is weighed against the registers it holds (`mirl.opt.pack.held`). Its vector form is made at the last
+root, so what the first lanes read stays alive down to there, and what reads their results waits past it. Over the
+instructions whose order changes, the pass counts the floats and vectors alive at once as the block stands and as it
+would be with the group made. Each one more than the build's registers hold (`hoist.registers`), or than were alive
+already where that is more, costs `RELOAD` instructions, the store and the load of a value kept on the stack. A group
+that saves no more than that is left. The count holds for any group, whatever its roots, so a pair of divides with
+registers to spare is made and the same pair in a full block is not. Integers and addresses are not counted, since a
+group changes the place of none but the addresses of its accesses. Every value counts as held in a register, also one
+loaded that its reader could take from memory itself, so a group may be left that would have put nothing on the stack.
 
 The vector form is made just ahead of the group's last root and stands for every load, operation and store of the
 tree, so each load moves down to it, and each store but the last moves down to it too, after the loads. an instruction
