@@ -148,7 +148,7 @@ what a function's declaration states of expanding a call of it in place (`mirl.o
 
 | Case | Payload | |
 | :--- | :--- | :--- |
-| `unstated` |  | nothing, so the inliner's size rule decides |
+| `unstated` |  | nothing, so the inliner's rule decides |
 | `always` |  | every direct call the inliner may expand is expanded, whatever the size |
 | `never` |  | no call is expanded |
 
