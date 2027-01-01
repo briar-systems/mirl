@@ -1,0 +1,560 @@
+# load deferral: a load only one way out of a branch reads runs on that way alone
+#
+# a program that copies a record out of memory and reads some of its fields on one arm of a branch loads every field
+# ahead of the branch, once the copy is split into its fields and those are promoted. a path that takes the other arm
+# then runs loads it never reads. this pass moves each such load to the head of its arm, as doc/ir.md 6.1 lets it: a
+# program may lose the fault of a value it never used, and gains none.
+#
+# the arm of a load of block `b` is the block that dominates every read of its result and runs for the fewest entries
+# of `b`: the nearest common dominator of the reads, taken out of each loop that does not hold `b` to the block ahead
+# of it, so the load never moves into a loop. the load moves where
+#
+# - it is plain: neither atomic, volatile nor kept, and no handle of the target's is its result.
+# - some path from `b` comes back to `b`, or leaves the function, without passing the arm, so it runs less often. an arm
+#   a cycle leads back to without passing `b` again, which only an irreducible graph has, is none.
+# - no instruction between its old place and its arm on any path writes, orders or may touch what it reads
+#   (`mirl.pass.analysis.memory.invariant_load`): the rest of `b` and every block on a path from `b` to the arm.
+# - it holds no more values than it frees. it frees its result from its old place to the arm and holds what its address
+#   is made of instead, so at most one value of those may be none the arm already holds. the steps and products its
+#   address alone is made of move with it, as leaving them would form in a register an address the load names in its
+#   memory operand.
+#
+# an operation that may run anywhere, whose every reader moved, follows by the same rule, as the address several loads
+# of one record step from does. the blocks are taken in postorder and each from its end, so a load whose result only
+# moved loads read, as a pointer to the record is, is asked after them. an edge's argument is read where the branch that
+# passes it stands, so a load a branch passes straight to a join stays ahead of it.
+#
+# it runs after every row that reads a load where it stands: if-conversion, which converts no arm holding a load but one
+# of a pair, invariant motion, the vectoriser and the last common subexpression elimination, which merges a load into
+# one that dominates it. the sinking of address steps follows it (`mirl.opt.sink`) and forms the steps again at the
+# loads. a variable a moved load was bound to is unavailable where the load no longer stands. it changes which loads a
+# path runs, so every function that requires constant time is skipped.
+#
+# it costs a walk of the body, the reads of each load's result with the dominators above them, and for each arm of a
+# block the blocks between the two and their writes.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use std.allocator;
+use std.collections.map;
+use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.base.slice;
+use mirl.ir.body;
+use mirl.ir.cfg.dominance;
+use mirl.ir.cfg.dominance.Dominance;
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.graph.Graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.loops.Loops;
+use mirl.ir.cfg.membership;
+use mirl.ir.contents;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.module;
+use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.table;
+use mirl.ir.point;
+use mirl.ir.point.Reads;
+use runs:       mirl.ir.run;
+use type_table: mirl.ir.type.table;
+use mirl.ir.value.Def;
+use mirl.opt.instance;
+use mirl.pass.analysis;
+use mirl.pass.analysis.live;
+use mirl.pass.analysis.live.Liveness;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Barriers;
+use mirl.pass.analysis.memory.Memory;
+use mirl.pass.cache;
+use mirl.pass.record.Context;
+use mirl.pass.record.Kind;
+use mirl.pass.record.Pass;
+use mirl.pass.record.Scope;
+use mirl.pass.record.Time;
+use mirl.pass.record.Unit;
+use mirl.pass.record.did;
+use mirl.pass.refusal;
+use mirl.pass.refusal.edit;
+use mirl.pass.refusal.lost;
+
+# the pass: it moves instructions down the dominator tree and changes no edge, operand or value
+pub val DEFER: Pass = Pass{name: "defer", kind: Kind.optimise{}, scope: Scope.function{visit}, needs: analysis.OF_GRAPH | analysis.OF_DOMINANCE | analysis.OF_LOOPS | analysis.OF_MEMORY | analysis.OF_LIVENESS, time: Time.breaks{}, counts: "loads deferred"};
+
+# no arm
+val NONE: u32 = 0xffffffff;
+
+# a block that may take loads of the block being walked, and what stands between the two
+# ---
+# block:    the block
+# rarer:    it runs at most once for each run of the walked block, and on some paths from there never
+# barriers: what the blocks between the two write or order, noted only where `rarer`
+rec Arm {
+    block:    Block;
+    rarer:    bool;
+    barriers: Barriers;
+}
+
+# one visit
+# ---
+# c:       the run's context
+# u:       the visited unit
+# b:       its body
+# g:       the body's graph
+# d:       its dominance, ranked
+# l:       its loops
+# mem:     its memory analysis
+# held:    its liveness as of the visit's start
+# moved:   per instruction, whether it moved
+# taken:   the values each arm holds since something that reads them moved there, a key of both (`key_of`)
+# arms:    the arms of the walked block asked of so far
+# named:   per block, its position in `arms`, which stands only where the arm there names the block
+# seen:    per block, the last walk between a block and an arm that met it
+# walk:    the number of that walk
+# between: the blocks it met
+# rest:    what the walked block writes or orders from `noted` to its end
+# noted:   the first instruction `rest` covers, `NO_INSTRUCTION` before it covers any
+# group:   an instruction being asked of and the operations its operands alone are made of, a reader before what it
+#          reads
+rec Work {
+    c:       *Context;
+    u:       *Unit;
+    b:       *Body;
+    g:       *Graph;
+    d:       *Dominance;
+    l:       *Loops;
+    mem:     *Memory;
+    held:    *Liveness;
+    moved:   vector.Vector[bool];
+    taken:   map.Map[u64, bool];
+    arms:    vector.Vector[Arm];
+    named:   vector.Vector[u32];
+    seen:    vector.Vector[u32];
+    walk:    u32;
+    between: vector.Vector[u32];
+    rest:    Barriers;
+    noted:   Instruction;
+    group:   vector.Vector[Instruction];
+}
+
+# forget the arms of the block walked before
+fun disarm(w: *Work) {
+    var k: usize = 0;
+    for (k < w.arms.len) {
+        memory.barriers_dnit(?w.arms.data[k].barriers);
+        k = k + 1;
+    }
+    vector.truncate[Arm](?w.arms, 0);
+    memory.barriers_clear(?w.rest);
+    w.noted = NO_INSTRUCTION;
+}
+
+# give back the storage of a visit
+fun work_dnit(w: *Work) {
+    disarm(w);
+    vector.dnit[bool](?w.moved);
+    map.dnit[u64, bool](?w.taken);
+    vector.dnit[Arm](?w.arms);
+    vector.dnit[u32](?w.named);
+    vector.dnit[u32](?w.seen);
+    vector.dnit[u32](?w.between);
+    memory.barriers_dnit(?w.rest);
+    vector.dnit[Instruction](?w.group);
+}
+
+# the block that would take a value of block `from`: the nearest that dominates every read of it, out of each loop that
+# does not hold `from`. none where that is `from` itself or the entry reaches no read
+fun home_of(w: *Work, from: Block, v: Value) opt[Block] {
+    val none: opt[Block] = opt[Block].none{};
+    var to:   u32        = NONE;
+    var k:    usize      = 0;
+    for (k < w.b.values.data[v].uses.len) {
+        var at: u32 = membership.block_of(w.b, w.b.values.data[v].uses.data[k].instruction);
+        k = k + 1;
+        if (at == from || !dominance.reachable(w.d, at)) { ret none; }
+        if (to == NONE)                                  { to = at; }
+        for (to != at) {
+            # step the deeper of the two up the dominator tree until they meet
+            var low: *u32 = ?to;
+            if (dominance.depth(w.d, at) > dominance.depth(w.d, to)) { low = ?at; }
+            val opt_up: opt[u32] = dominance.idom(w.d, @low);
+            if (sel opt_up.none) { ret none; }
+            @low = opt_up.some;
+        }
+        if (to == from) { ret none; }
+    }
+    if (to == NONE) { ret none; }
+
+    for {
+        val opt_loop: opt[u32] = loops.innermost(w.l, to);
+        if (sel opt_loop.none)                        { brk; }
+        if (loops.contains(w.l, opt_loop.some, from)) { brk; }
+        val opt_up: opt[u32] = dominance.idom(w.d, loops.loop(w.l, opt_loop.some).header);
+        if (sel opt_up.none) { ret none; }
+        to = opt_up.some;
+    }
+    if (to == from) { ret none; }
+    ret opt[Block].some{to};
+}
+
+# block `to` as an arm of the walked block `from`, which dominates it, found once for each arm: a walk back from the arm
+# meets each block between the two and stops at `from`
+# ---
+# w:    the visit
+# from: the walked block
+# to:   the arm
+# ret:  its position in `Work.arms`, or why a query was refused
+fun arm_of(w: *Work, from: Block, to: Block) res[u32, refusal.Error] {
+    val known: u32 = w.named.data[to];
+    if (known::usize < w.arms.len && w.arms.data[known].block == to) { ret res[u32, refusal.Error].ok{known}; }
+
+    # the blocks between the two
+    w.walk            = w.walk + 1;
+    w.seen.data[from] = w.walk;
+    vector.truncate[u32](?w.between, 0);
+    var again: bool  = false;
+    var next:  usize = 0;
+    var at:    u32   = to;
+    for {
+        val preds: Slice[u32] = graph.predecessors(w.g, at);
+        var p:     usize      = 0;
+        for (p < preds.size) {
+            val up: u32 = preds.data[p];
+            p = p + 1;
+            if (up == to)                                                   { again = true; }
+            if (w.seen.data[up] == w.walk || !dominance.reachable(w.d, up)) { cnt; }
+            w.seen.data[up] = w.walk;
+            val res_met: res[usize, allocator.Error] = vector.push[u32](?w.between, up);
+            if (sel res_met.err) { ret res[u32, refusal.Error].err{refusal.Error.alloc{res_met.err}}; }
+        }
+        if (next == w.between.len) { brk; }
+        at   = w.between.data[next];
+        next = next + 1;
+    }
+
+    # a way out of them that is not into the arm passes it by, and so does one back to `from`, which begins another run
+    var made: Arm   = Arm{block: to, barriers: memory.barriers_init(w.c.m.a)};
+    var k:    usize = 0;
+    at = from;
+    for (!again && !made.rarer) {
+        val succs: Slice[u32] = graph.successors(w.g, at);
+        var s:     usize      = 0;
+        for (s < succs.size) {
+            val down: u32 = succs.data[s];
+            if (down == from || (down != to && w.seen.data[down] != w.walk)) { made.rarer = true; }
+            s = s + 1;
+        }
+        if (succs.size == 0)    { made.rarer = true; }
+        if (k == w.between.len) { brk; }
+        at = w.between.data[k];
+        k  = k + 1;
+    }
+    if (made.rarer) {
+        val err_noted: err[refusal.Error] = memory.barriers(w.mem, Slice[u32]{data: w.between.data, size: w.between.len}, ?made.barriers);
+        if (sel err_noted.err) {
+            memory.barriers_dnit(?made.barriers);
+            ret res[u32, refusal.Error].err{err_noted.err};
+        }
+    }
+
+    val res_arm: res[usize, allocator.Error] = vector.push[Arm](?w.arms, made);
+    if (sel res_arm.err) {
+        memory.barriers_dnit(?made.barriers);
+        ret res[u32, refusal.Error].err{refusal.Error.alloc{res_arm.err}};
+    }
+    w.named.data[to] = (w.arms.len - 1)::u32;
+    ret res[u32, refusal.Error].ok{w.named.data[to]};
+}
+
+# whether load `i` of the walked block reads at arm `a` the bytes it reads where it stands
+fun untouched(w: *Work, i: Instruction, a: u32) res[bool, refusal.Error] {
+    # note the rest of the block down from what the loads below asked of
+    val block: Block = membership.block_of(w.b, i);
+    for (w.noted != w.b.instructions.data[i].next) {
+        var next: Instruction = w.b.blocks.data[block].last;
+        if (w.noted != NO_INSTRUCTION) { next = w.b.instructions.data[w.noted].prev; }
+        val err_noted: err[refusal.Error] = memory.barrier(w.mem, next, ?w.rest);
+        if (sel err_noted.err) { ret res[bool, refusal.Error].err{err_noted.err}; }
+        w.noted = next;
+    }
+
+    val res_rest: res[bool, refusal.Error] = memory.invariant_load(w.mem, ?w.rest, i);
+    if (sel res_rest.err) { ret res_rest; }
+    if (!res_rest.ok)     { ret res_rest; }
+    ret memory.invariant_load(w.mem, ?w.arms.data[a].barriers, i);
+}
+
+# value `v` held by block `at`, as one key of `Work.taken`
+fun key_of(at: Block, v: Value) u64 {
+    ret at::u64 << 32 | v::u64;
+}
+
+# whether arm `to` holds value `v` as it is entered already
+fun holds(w: *Work, to: Block, v: Value) bool {
+    var key:       u64        = key_of(to, v);
+    val opt_taken: opt[*bool] = map.get[u64, bool](?w.taken, ?key);
+    if (sel opt_taken.some) { ret true; }
+    val list: Slice[u32] = live.into(w.held, to);
+    var lo:   usize      = 0;
+    var hi:   usize      = list.size;
+    for (lo < hi) {
+        val mid: usize = lo + (hi - lo) / 2;
+        if (list.data[mid] < v) { lo = mid + 1; }
+        or                      { hi = mid; }
+    }
+    ret lo < list.size && list.data[lo] == v;
+}
+
+# whether an instruction is a plain load
+fun loads(w: *Work, d: *InstructionData, r: *Row) bool {
+    ret instance.reads_only(r) && movable(w, d, r);
+}
+
+# whether an instruction touches no memory and may run anywhere
+fun quiet(w: *Work, d: *InstructionData) bool {
+    val opt_row: opt[*Row] = table.at(d.opcode);
+    if (sel opt_row.none) { ret false; }
+    ret opt_row.some.effects.speculatable && movable(w, d, opt_row.some);
+}
+
+# whether an instruction gives one result and may stand in another block. one that makes or reads a handle may not,
+# since the target that declares the handle may confine it to its block (`mirl.target.spirv.image.confined`)
+fun movable(w: *Work, d: *InstructionData, r: *Row) bool {
+    if (d.results.len != 1 || !instance.plain(d, r))                               { ret false; }
+    if (type_table.handled(?w.c.m.types, w.b.values.data[d.results.data[0]].type)) { ret false; }
+    var k: usize = 0;
+    for (k < d.operands.len) {
+        if (type_table.handled(?w.c.m.types, w.b.values.data[d.operands.data[k]].type)) { ret false; }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# whether every reader of instruction `i`, at least one, moved
+fun orphaned(w: *Work, i: Instruction) bool {
+    val v: Value = w.b.instructions.data[i].results.data[0];
+    var k: usize = 0;
+    for (k < w.b.values.data[v].uses.len) {
+        if (!w.moved.data[w.b.values.data[v].uses.data[k].instruction]) { ret false; }
+        k = k + 1;
+    }
+    ret k != 0;
+}
+
+# take into `Work.group` instruction `i` of the walked block and every operation of the block its operands alone are made
+# of, and answer whether arm `to` may take them: at most one value they read is none the arm holds, for the one result
+# it no longer needs held
+fun gathered(w: *Work, from: Block, to: Block, i: Instruction) res[bool, refusal.Error] {
+    vector.truncate[Instruction](?w.group, 0);
+    val res_first: res[usize, allocator.Error] = vector.push[Instruction](?w.group, i);
+    if (sel res_first.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_first.err}}; }
+    var fresh: Value = 0;
+    var spent: bool  = false;
+    var k:     usize = 0;
+    for (k < w.group.len) {
+        val d: *InstructionData = ?w.b.instructions.data[w.group.data[k]];
+        k = k + 1;
+        var o: usize = 0;
+        for (o < d.operands.len) {
+            val v:   Value = d.operands.data[o];
+            val def: Def   = w.b.values.data[v].def;
+            o = o + 1;
+            if (sel def.constant) { cnt; }
+            if (sel def.result) {
+                val made: Instruction = def.result.instruction;
+                if (w.b.values.data[v].uses.len == 1 && membership.block_of(w.b, made) == from && quiet(w, ?w.b.instructions.data[made])) {
+                    val res_made: res[usize, allocator.Error] = vector.push[Instruction](?w.group, made);
+                    if (sel res_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_made.err}}; }
+                    cnt;
+                }
+            }
+            if (holds(w, to, v))     { cnt; }
+            if (spent && fresh == v) { cnt; }
+            if (spent)               { ret res[bool, refusal.Error].ok{false}; }
+            fresh = v;
+            spent = true;
+        }
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# move the group to the head of arm `to`, which holds from then on every value it reads
+fun settle(w: *Work, to: Block) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < w.group.len) {
+        val i:         Instruction        = w.group.data[k];
+        val err_moved: err[refusal.Error] = edit(body.relocate(w.c.m, w.u.f, i, w.b.blocks.data[to].first));
+        if (sel err_moved.err) { ret err_moved; }
+        w.moved.data[i] = true;
+        val ops: Slice[Value] = Slice[Value]{data: w.b.instructions.data[i].operands.data, size: w.b.instructions.data[i].operands.len};
+        var o:   usize        = 0;
+        for (o < ops.size) {
+            val res_taken: res[bool, allocator.Error] = map.insert[u64, bool](?w.taken, key_of(to, ops.data[o]), true);
+            if (sel res_taken.err) { ret lost(res_taken.err); }
+            o = o + 1;
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# move instruction `i` of block `from`, a load or an operation only moved ones read, to the arm that reads it, if one
+# takes it
+fun deferred(w: *Work, from: Block, i: Instruction, load: bool) res[bool, refusal.Error] {
+    val no:       res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    val opt_home: opt[Block]               = home_of(w, from, w.b.instructions.data[i].results.data[0]);
+    if (sel opt_home.none) { ret no; }
+    val res_arm: res[u32, refusal.Error] = arm_of(w, from, opt_home.some);
+    if (sel res_arm.err)                { ret res[bool, refusal.Error].err{res_arm.err}; }
+    if (!w.arms.data[res_arm.ok].rarer) { ret no; }
+    if (load) {
+        val res_same: res[bool, refusal.Error] = untouched(w, i, res_arm.ok);
+        if (sel res_same.err) { ret res_same; }
+        if (!res_same.ok)     { ret res_same; }
+    }
+    val res_group: res[bool, refusal.Error] = gathered(w, from, opt_home.some, i);
+    if (sel res_group.err) { ret res_group; }
+    if (!res_group.ok)     { ret res_group; }
+    val err_moved: err[refusal.Error] = settle(w, opt_home.some);
+    if (sel err_moved.err) { ret res[bool, refusal.Error].err{err_moved.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# defer what it may of block `from`, from its end up, answering how many loads
+fun block(w: *Work, from: Block) res[u64, refusal.Error] {
+    disarm(w);
+    var count: u64         = 0;
+    var below: Instruction = w.b.blocks.data[from].last;
+    for (w.b.instructions.data[below].prev != NO_INSTRUCTION) {
+        val i:       Instruction      = w.b.instructions.data[below].prev;
+        val d:       *InstructionData = ?w.b.instructions.data[i];
+        val opt_row: opt[*Row]        = table.at(d.opcode);
+        if (sel opt_row.none) { ret res[u64, refusal.Error].err{refusal.Error.defect{"an instruction whose opcode has no row"}}; }
+        val load: bool = loads(w, d, opt_row.some);
+        if (load || (quiet(w, d) && orphaned(w, i))) {
+            val res_moved: res[bool, refusal.Error] = deferred(w, from, i, load);
+            if (sel res_moved.err) { ret res[u64, refusal.Error].err{res_moved.err}; }
+            if (res_moved.ok) {
+                if (load) { count = count + 1; }
+                cnt;
+            }
+        }
+        below = i;
+    }
+    ret res[u64, refusal.Error].ok{count};
+}
+
+# make unavailable each value binding record that reads what moved where it no longer stands: in a block its arm does
+# not dominate, or in the arm ahead of it
+fun unbound(w: *Work) err[refusal.Error] {
+    if (w.b.points.len == 0) { ret err[refusal.Error].ok{}; }
+    var k: u32 = 0;
+    for (k::usize < w.b.blocks.len) {
+        var i: Instruction = NO_INSTRUCTION;
+        if (!w.b.blocks.data[k].erased) { i = w.b.blocks.data[k].first; }
+        for (i != NO_INSTRUCTION) {
+            var r: u32 = w.b.instructions.data[i].points.first;
+            for (r != 0) {
+                val opt_read: opt[Value] = point.read(runs.at(?w.b.points, r).reads);
+                if (sel opt_read.some) {
+                    if (gone(w, opt_read.some, k)) {
+                        val err_bound: err[refusal.Error] = edit(body.rebind(w.c.m, w.u.f, r - 1, Reads.unavailable{}));
+                        if (sel err_bound.err) { ret err_bound; }
+                    }
+                }
+                r = runs.at(?w.b.points, r).next;
+            }
+            # from here on in its arm what moved stands
+            w.moved.data[i] = false;
+            i               = w.b.instructions.data[i].next;
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# whether what makes value `v` moved and does not stand at the point of block `at` the walk of the records has come to
+fun gone(w: *Work, v: Value, at: Block) bool {
+    val def: Def = w.b.values.data[v].def;
+    if (!(sel def.result)) { ret false; }
+    val home: Block = membership.block_of(w.b, def.result.instruction);
+    if (home == at) { ret w.moved.data[def.result.instruction]; }
+    ret !dominance.dominates(w.d, home, at) && dominance.reachable(w.d, at);
+}
+
+# defer the loads of one function
+fun visit(u: *Unit) res[bool, refusal.Error] {
+    val c:        *Context                 = u.context;
+    val res_body: res[*Body, module.Error] = module.body(c.m, u.f);
+    if (sel res_body.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{res_body.err}}; }
+    val b: *Body = res_body.ok;
+    if (b.blocks.len < 2 || !contents.has_opcode(?b.contents, table.LOAD)) { ret res[bool, refusal.Error].ok{false}; }
+
+    # a move changes no edge, operand or value, so each analysis answers as of the start. what the arms hold besides is
+    # kept apart (`Work.taken`)
+    val res_was: res[cache.Set, refusal.Error] = cache.pin(c.cache, u.f, DEFER.needs);
+    if (sel res_was.err) { ret res[bool, refusal.Error].err{res_was.err}; }
+    fin { cache.unpin(c.cache, res_was.ok); }
+    val res_graph:     res[*Graph, refusal.Error]     = analysis.graph_of(c.cache, u.f);
+    val res_dominance: res[*Dominance, refusal.Error] = analysis.ordered_of(c.cache, u.f);
+    val res_loops:     res[*Loops, refusal.Error]     = analysis.loops_of(c.cache, u.f);
+    val res_memory:    res[*Memory, refusal.Error]    = analysis.memory_of(c.cache, u.f);
+    val res_held:      res[*Liveness, refusal.Error]  = analysis.liveness_of(c.cache, u.f);
+    if (sel res_graph.err)     { ret res[bool, refusal.Error].err{res_graph.err}; }
+    if (sel res_dominance.err) { ret res[bool, refusal.Error].err{res_dominance.err}; }
+    if (sel res_loops.err)     { ret res[bool, refusal.Error].err{res_loops.err}; }
+    if (sel res_memory.err)    { ret res[bool, refusal.Error].err{res_memory.err}; }
+    if (sel res_held.err)      { ret res[bool, refusal.Error].err{res_held.err}; }
+
+    val a: *allocator.Allocator = c.m.a;
+    var w: Work;
+    w.c       = c;
+    w.u       = u;
+    w.b       = b;
+    w.g       = res_graph.ok;
+    w.d       = res_dominance.ok;
+    w.l       = res_loops.ok;
+    w.mem     = res_memory.ok;
+    w.held    = res_held.ok;
+    w.moved   = vector.init[bool](a);
+    w.taken   = map.init[u64, bool](a);
+    w.arms    = vector.init[Arm](a);
+    w.named   = vector.init[u32](a);
+    w.seen    = vector.init[u32](a);
+    w.between = vector.init[u32](a);
+    w.rest    = memory.barriers_init(a);
+    w.group   = vector.init[Instruction](a);
+    fin { work_dnit(?w); }
+    val err_moved: err[allocator.Error] = slice.fill[bool](?w.moved, b.instructions.len, false);
+    if (sel err_moved.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_moved.err}}; }
+    val err_named: err[allocator.Error] = slice.fill[u32](?w.named, b.blocks.len, NONE);
+    if (sel err_named.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_named.err}}; }
+    val err_seen: err[allocator.Error] = slice.fill[u32](?w.seen, b.blocks.len, 0);
+    if (sel err_seen.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_seen.err}}; }
+
+    val order: Slice[u32] = dominance.order(w.d);
+    var count: u64        = 0;
+    var k:     usize      = order.size;
+    for (k > 0) {
+        k = k - 1;
+        val res_block: res[u64, refusal.Error] = block(?w, order.data[k]);
+        if (sel res_block.err) { ret res[bool, refusal.Error].err{res_block.err}; }
+        count = count + res_block.ok;
+    }
+    if (count == 0) { ret res[bool, refusal.Error].ok{false}; }
+    val err_bound: err[refusal.Error] = unbound(?w);
+    if (sel err_bound.err) { ret res[bool, refusal.Error].err{err_bound.err}; }
+    did(c, u.f, count);
+    ret res[bool, refusal.Error].ok{true};
+}

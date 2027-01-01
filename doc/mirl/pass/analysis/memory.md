@@ -64,6 +64,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`barriers_init`](#barriers_init) | no barriers, taking storage from `a` |
 | [`barriers_clear`](#barriers_clear) | forget every barrier, keeping the storage |
 | [`barriers_dnit`](#barriers_dnit) | give back the storage of barriers |
+| [`barrier`](#barrier) | note instruction `i` of `mem`'s function into `x` where it writes memory or orders an access |
 | [`barriers`](#barriers-1) | note every instruction of the blocks of `mem`'s function that writes memory or orders an access into `x` |
 | [`invariant_load`](#invariant_load) | whether load `i` reads what no barrier of `x` may write: a load of one place, neither ordered nor reaching anywhere, that no barrier conflicts with, a load of a place no group holds asked of every barrier, since it may meet any |
 | [`plain_store`](#plain_store) | whether barrier `at`, of effect `e`, is a plain store: one write through its address alone, neither ordered nor kept |
@@ -867,6 +868,14 @@ pub fun barriers_dnit(x: *Barriers)
 ```
 
 give back the storage of barriers
+
+### barrier
+
+```mach
+pub fun barrier(mem: *Memory, i: Instruction, x: *Barriers) err[mirl.pass.refusal.Error]
+```
+
+note instruction `i` of `mem`'s function into `x` where it writes memory or orders an access
 
 ### barriers
 
