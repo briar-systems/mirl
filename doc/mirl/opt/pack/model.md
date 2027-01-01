@@ -159,6 +159,10 @@ pub rec Work {
     ranks:   std.collections.vector.Vector[u32];
     marks:   std.collections.vector.Vector[u32];
     mark:    u32;
+    held:    std.collections.vector.Vector[u32];
+    live:    std.collections.vector.Vector[u32];
+    walk:    u32;
+    room:    u32;
     paced:   opt[Pace];
     stage:   Stage;
     plan:    Plan;
@@ -186,6 +190,10 @@ one visit
 | `ranks` | `std.collections.vector.Vector[u32]` | by instruction, its place in the order of its block, once `rank` numbered the block. what the visit makes has none |
 | `marks` | `std.collections.vector.Vector[u32]` | by instruction, `mark` for one that goes past the group's last root (`mirl.opt.pack.late`) |
 | `mark` | `u32` | the group's, no other group's |
+| `held` | `std.collections.vector.Vector[u32]` | by rank, the floats and vectors live just past each instruction of the block `rank` numbered (`mirl.opt.pack.held`), empty until a group asks |
+| `live` | `std.collections.vector.Vector[u32]` | by value, `walk` where the walk of a block met it dead last and one more where live |
+| `walk` | `u32` | the walk's, no other walk's |
+| `room` | `u32` | the registers of the build that hold floats and vectors, none where it states none |
 | `paced` | `opt[Pace]` | the loop asked of last, none before any is |
 | `stage` | `Stage` | how it takes groups |
 | `plan` | `Plan` | the groups that store, until they are made |

@@ -57,9 +57,52 @@ skipped.
 
 Source: [`src/opt/hoist.mach`](../../../src/opt/hoist.mach)
 
+Uses types from [`mirl.ir.module`](../ir/module.md), [`mirl.pass.refusal`](../pass/refusal.md).
+
+| Functions | |
+| :--- | :--- |
+| [`bank_of`](#bank_of) | the bank a value of a type is held in |
+| [`registers`](#registers) | the registers of each bank a value may take: of the class of single registers of the bank with the most, those the build's selection admits that hold no fixed role and the convention does not reserve |
+
+---
+
 ## Constants
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `HOIST` | `Pass` | `Pass{...}` | the pass: it adds parameters and arguments and moves no edge |
+| `GENERAL` | `usize` | `0` | the bank of the integers and addresses |
+| `OTHER` | `usize` | `1` | the bank of the floats and vectors |
+
+## Functions
+
+### bank_of
+
+```mach
+pub fun bank_of(m: *mirl.ir.module.Module, ty: Type) usize
+```
+
+the bank a value of a type is held in
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module |
+| `ty` | the type |
+| **returns** | `GENERAL` or `OTHER` |
+
+### registers
+
+```mach
+pub fun registers(c: *Context, scratch: *std.allocator.Allocator, out: *u32) err[mirl.pass.refusal.Error]
+```
+
+the registers of each bank a value may take: of the class of single registers of the bank with the most, those the
+build's selection admits that hold no fixed role and the convention does not reserve. none without a selection
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the run of passes |
+| `scratch` | where the count of each class goes |
+| `out` | a count for each bank, `GENERAL` and `OTHER` |
+| **returns** | ok, or the allocator's refusal |
 

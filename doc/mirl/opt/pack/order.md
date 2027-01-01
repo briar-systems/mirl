@@ -10,6 +10,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
+| [`member`](#member) | whether an instruction is one the group stands for |
 | [`quiet`](#quiet) | whether instruction `i` neither traps nor leaves its block another way, so a store moved past it happens wherever it happened: an operation that may run anywhere, or a plain load, which faults on no address a program reads |
 | [`rank`](#rank) | number the instructions of block `at` in its order, which a group taken of it keeps among those left, the numbers of what it moves with it (`mirl.opt.pack.late.pass`) |
 | [`first_of`](#first_of) | the instruction of the group that stands first in its block of opcode `code`, NO_INSTRUCTION where it holds none |
@@ -20,6 +21,20 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 ---
 
 ## Functions
+
+### member
+
+```mach
+pub fun member(w: *Work, i: Instruction) bool
+```
+
+whether an instruction is one the group stands for
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the visit, holding what the group took |
+| `i` | the instruction |
+| **returns** | whether it is |
 
 ### quiet
 
