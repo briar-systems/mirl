@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.20] - 2027-01-01
+
+### Changed
+
+- The unroller copies a loop where the share of its work the copies save is worth how far the loop grows, and no longer wherever it holds at most 32 instructions (#1683). In LangBench, sha256 takes 12% fewer instructions, fft 7% and raytrace 4%. lz77 is about 3% slower and quicksort 1%.
+- mirl requires mink `^0.12.1` and masc `^0.11.1` (#1704). masc marks `esp`, `sp` and `spl` as the stack pointer, so mirl no longer counts one free register too many on x86 when it moves and packs code (briar-systems/masc#864).
+
 ## [0.35.19] - 2027-01-01
 
 ### Changed
