@@ -19,6 +19,7 @@
 | [`preheader`](preheader.md) | collect incoming edges and form a single loop preheader |
 | [`promote`](promote.md) | shared slot promotion and expansion cost (doc/analysis/promotion.md) |
 | [`ranges`](ranges.md) | memory range ordering |
+| [`reach`](reach.md) | the bytes an access of a nest of two loops may touch over every trip of the outer one, as a run a guard ahead of the nest tests (`mirl.transform.overlap`) |
 | [`readers`](readers.md) | the functions of a module that read a constant |
 | [`reduction`](reduction.md) | the reductions a loop may regroup: an operation combining a value it carries with one other value, whose partial results may be kept apart, each starting at the operation's identity, and combined once the loop is done |
 | [`region`](region.md) | track cloned blocks and route live values through loop exits |
