@@ -9,6 +9,18 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.35.22] - 2027-01-02
+
+### Changed
+
+- A loop that calls through a function value is copied again where the functions it may reach are small (#1735). The work of such a call is that of the largest function of its signature whose address the module takes. Since 0.35.21 it was unknown, and the loop was never copied.
+- Unrolling counts the values a pass holds across its calls against the registers those calls preserve, and keeps one sum where there is no register for one a copy (#1735).
+- A function keeps its frame pointer for a spilled vector only where one is spilled (#1736). Under AVX-512 nearly every function with a vector lost `rbp` to it.
+
+### Fixed
+
+- A loop over `i1` elements no longer fails to compile for processors with AVX-512BW, as `x86-64-v4` selects (#1742).
+
 ## [0.35.21] - 2027-01-01
 
 ### Changed
