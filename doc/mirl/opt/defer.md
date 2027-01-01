@@ -31,7 +31,7 @@ passes it stands, so a load a branch passes straight to a join stays ahead of it
 it runs after every row that reads a load where it stands: if-conversion, which converts no arm holding a load but one
 of a pair, invariant motion, the vectoriser and the last common subexpression elimination, which merges a load into
 one that dominates it. the sinking of address steps follows it (`mirl.opt.sink`) and forms the steps again at the
-loads. a variable a moved load was bound to is unavailable where the load no longer stands. it changes which loads a
+loads. a variable a moved load was bound to is unavailable where the load no longer stands (`mirl.ir.body.sink`). it changes which loads a
 path runs, so every function that requires constant time is skipped.
 
 it costs a walk of the body, the reads of each load's result with the dominators above them, and for each arm of a
