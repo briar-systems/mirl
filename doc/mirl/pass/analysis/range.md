@@ -7,8 +7,10 @@ value ranges: the unsigned bounds of an integer value where a block reads it
 the range of a vector of integers holds every lane of it, and every operation here is one of each lane alone, so
 it is found as a scalar's is.
 
-a range is two numbers of the value's own width, up to 512 bits, with the
-folder's multiword arithmetic doing every bound. ir integers are signless, so
+a range is two numbers of the value's own width, up to 512 bits. every rule
+is written once over the type `N` that holds a bound (`mirl.fold.number`). a
+query counts in one word, and one that meets a value wider than that stops and
+is asked again in the folder's multiword numbers. ir integers are signless, so
 a reader asks its signed questions of the unsigned range. every answer is
 sound alone: a value no rule bounds, a cycle, a chain deeper than the fixed
 bound or a query past the step budget answers the full width of its type. a
@@ -39,16 +41,24 @@ counter between its loops, the loop is counted again assuming the range the
 count before found, and a count within its assumption holds by induction.
 
 the range of a block parameter, and of a value where a block reads it, found
-under no assumption and within the budget is kept for the function's later
-queries: a parameter read again is found once, a loop header is counted once,
-and the guards above a value are walked once, however many queries reach
-them. a range that read a parameter whose own range was still being found,
-which answered its assumption or full, or that a bound cut short, holds only
-within its query and is not kept. every range kept holds of the values taken,
-so one found under it holds alike. each is kept with the revision of the body
-it was found at (`mirl.ir.body.revision`) and answers only for that one, so an
-edit forgets every one without a walk of the table. a kept range costs a query
-none of its steps.
+under no assumption is kept for the function's later queries: a parameter read
+again is found once, a loop header is counted once, and the guards above a
+value are walked once, however many queries reach them. a range that read a
+parameter whose own range was still being found, which answered its assumption
+or full, holds only within its query and is not kept. every range kept holds of
+the values taken, so one found under it holds alike. a kept range costs a query
+none of its steps. one a bound cut short is kept with the steps and the depth
+it had left, and serves a query with no more left than that.
+
+a kept range outlives an edit that changed nothing it was found from
+(`mirl.pass.analysis.edits`). it is a fact of the instructions it read, the
+values they name and the graph, so it is kept with the blocks that placed those
+instructions, those of the kept ranges it was found under among them. an edit
+forgets the ranges that read a block the body's journal names, and every one
+where an edge was added or taken away or a value changed its type or
+definition. so the edits of the body that reach an instruction without naming
+its block break this analysis, and doc/analysis/journal.md lists what each must
+name.
 
 within a query a range may wrap: lo above hi holds the values from lo to the
 greatest and from zero to hi, the numbers from lo - 2^n to hi read signed, as
@@ -69,15 +79,15 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Range`](#range) | `rec` | the unsigned bounds of a value, both inclusive and both within its width |
+| [`Bounds`](#bounds) | `rec` | the unsigned bounds of a value, both inclusive and both within its width |
+| [`Range`](#range) | `def` | the bounds of a value of any width, which every query answers in |
 | [`Ranges`](#ranges) | `rec` | the ranges of one function's values, read from its body, graph, dominance and loops, which the cache brings up to date before it hands this out |
 
 | Functions | |
 | :--- | :--- |
 | [`make`](#make) | an empty set of ranges over a function's analyses, keeping what it finds in the module's allocator until `dnit` |
 | [`dnit`](#dnit) | give back the ranges a set kept |
-| [`full`](#full) | every value of a width |
-| [`exactly`](#exactly) | the one value |
+| [`update`](#update) | bring a set to the body as it stands, its graph, dominance and loops brought there already |
 | [`single`](#single) | whether a range holds one value alone |
 | [`holds`](#holds) | whether a range holds a value |
 | [`range_at`](#range_at) | the unsigned range of an integer value where a block reads it |
@@ -86,17 +96,18 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`compared`](#compared) | what an integer comparison of `a` with `b` answers where block `at` reads them, or on the edge from `at` into block `to` where `to` is some, none where the facts there leave it open |
 | [`range_on`](#range_on) | the range of a value on the edge from block `at` into block `to`, for a reader that asks many comparisons of it there (`between`) |
 | [`between`](#between) | what an integer comparison answers of any value of one range and any of another |
+| [`agrees`](#agrees) | whether every range a set kept that holds of the body is the one a new set finds, for a check of the edits it followed (doc/analysis/journal.md) |
 
 ---
 
 ## Types
 
-### Range
+### Bounds
 
 ```mach
-pub rec Range {
-    lo: Wide;
-    hi: Wide;
+pub rec Bounds[N] {
+    lo: N;
+    hi: N;
 }
 ```
 
@@ -104,8 +115,17 @@ the unsigned bounds of a value, both inclusive and both within its width
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `lo` | `Wide` | the least value it takes |
-| `hi` | `Wide` | the greatest value it takes |
+| `[N]` |  | what holds a bound (`mirl.fold.number`) |
+| `lo` | `N` | the least value it takes |
+| `hi` | `N` | the greatest value it takes |
+
+### Range
+
+```mach
+pub def Range: Bounds[Wide]
+```
+
+the bounds of a value of any width, which every query answers in
 
 ### Ranges
 
@@ -116,17 +136,19 @@ pub rec Ranges {
     g:     *Graph;
     d:     *Dominance;
     l:     *Loops;
-    known: std.collections.map.Map[u64, Kept];
     lay:   Layout;
+    rows:  u64;
+    edits: Edits;
+    near:  std.collections.map.Map[u64, Kept[u64]];
+    far:   std.collections.map.Map[u64, Kept[Wide]];
 }
 ```
 
 the ranges of one function's values, read from its body, graph, dominance and
-loops, which the cache brings up to date before it hands this out. the facts
-of the body it keeps between queries are ranges, each answering only while
-the body's revision stands where it was found, so an edit anywhere forgets
-them all, and the cache keeps it across any edit on that ground
-(doc/analysis/journal.md)
+loops, which the cache brings up to date before it hands this out. the ranges
+it keeps between queries are facts of the body, and it follows the body's
+edits itself at the start of each query, so a reader may hold it across its
+own edits (doc/analysis/journal.md)
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -135,15 +157,18 @@ them all, and the cache keeps it across any edit on that ground
 | `g` | `*Graph` | its graph |
 | `d` | `*Dominance` | its dominance |
 | `l` | `*Loops` | its loops |
-| `known` | `std.collections.map.Map[u64, Kept]` | by value and reading block (`where_read`), each range found under no assumption and within the budget |
 | `lay` | `Layout` | the target's layout, which states the width of an address |
+| `rows` | `u64` | the revision of the body the graph, dominance and loops answer for |
+| `edits` | `Edits` | the edits of the body, which say what is kept still holds |
+| `near` | `std.collections.map.Map[u64, Kept[u64]]` | the ranges kept in one word, by value and reading block (`where_read`) |
+| `far` | `std.collections.map.Map[u64, Kept[Wide]]` | those kept in any width, by queries that met a value one word does not hold |
 
 ## Functions
 
 ### make
 
 ```mach
-pub fun make(m: *Module, f: Function, g: *Graph, d: *Dominance, l: *Loops, lay: Layout) Ranges
+pub fun make(m: *Module, f: Function, b: *Body, g: *Graph, d: *Dominance, l: *Loops, lay: Layout) Ranges
 ```
 
 an empty set of ranges over a function's analyses, keeping what it finds in the module's allocator until `dnit`
@@ -152,6 +177,7 @@ an empty set of ranges over a function's analyses, keeping what it finds in the 
 | :--- | :--- |
 | `m` | the module |
 | `f` | the function |
+| `b` | its body |
 | `g` | its graph |
 | `d` | its dominance |
 | `l` | its loops |
@@ -166,21 +192,21 @@ pub fun dnit(r: *Ranges) err[std.allocator.Error]
 
 give back the ranges a set kept
 
-### full
+### update
 
 ```mach
-pub fun full(width: u32) Range
+pub fun update(r: *Ranges, b: *Body, changes: Slice[Entry])
 ```
 
-every value of a width
+bring a set to the body as it stands, its graph, dominance and loops brought there already. a query asked while
+those were pinned read them as they stood before the edits since, so where an edge changed meanwhile nothing found
+then is kept
 
-### exactly
-
-```mach
-pub fun exactly(x: Wide) Range
-```
-
-the one value
+| Parameter | |
+| :--- | :--- |
+| `r` | the ranges |
+| `b` | the function's body |
+| `changes` | its changes since the graph, dominance and loops were last brought up to date |
 
 ### single
 
@@ -301,4 +327,19 @@ the two values together
 | `y` | the range of its second, unsigned |
 | `bits` | the width of both |
 | **returns** | whether it holds, none where the ranges leave it open |
+
+### agrees
+
+```mach
+pub fun agrees(held: *Ranges, fresh: *Ranges) bool
+```
+
+whether every range a set kept that holds of the body is the one a new set finds, for a check of the edits it
+followed (doc/analysis/journal.md)
+
+| Parameter | |
+| :--- | :--- |
+| `held` | the set |
+| `fresh` | one that has found nothing yet, over the body as it stands |
+| **returns** | whether no range kept contradicts it |
 

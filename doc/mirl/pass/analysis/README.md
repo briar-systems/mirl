@@ -18,6 +18,7 @@ The directory's root module is [`mirl.pass.analysis`](../analysis.md).
 | [`arguments`](arguments.md) | inferred argument effects for direct calls before ABI placement |
 | [`calls`](calls.md) | the call graph of a unit: the direct calls its functions make of functions the unit follows, and the strongly connected groups of that graph |
 | [`dependence`](dependence.md) | affine access relations at the induction variable's width |
+| [`edits`](edits.md) | which facts an analysis kept of a body still hold, by the blocks each was found from |
 | [`entered`](entered.md) | the functions of a module an indirect branch may enter, whose entries begin with the target's entry landing under branch target identification (`mirl.machine.select.landing`) |
 | [`fresh`](fresh.md) | fresh objects and parameter origins |
 | [`induction`](induction.md) | inductions: the header parameters of each loop that step by a constant on every trip, and the loops a compare of one against a bound that does not change in the loop counts |
