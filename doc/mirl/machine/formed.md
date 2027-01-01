@@ -14,7 +14,7 @@ states (`mirl.machine.vstate`): a row that touches no register beside its operan
 state is held in, and keeps the state, reads there the state itself, as risc-v's vmv.v.i reads vl and vtype. memory read so is a cell the linker reserves for a symbol's address
 and the loader fills, as x86-64's load of a symbol's address through the global offset table, or a constant global
 the module defines and nothing outside it may replace, as a float or vector constant read from read-only data
-(`mirl.legal.pool`). x86-64's mov of an immediate and movabs, aarch64's movz and risc-v's lui are such rows too. two instructions of one row whose operands but
+(`mirl.legal.pool`), where the read is not volatile. x86-64's mov of an immediate and movabs, aarch64's movz and risc-v's lui are such rows too. two instructions of one row whose operands but
 the written one are the same form the same value, so one register formed once holds what both would (`same`), and an
 instruction like the one that formed a value forms it again where the allocator carries it in pieces
 (`mirl.machine.alloc.remade`). two that state configuration states form one value only under one state, and one

@@ -15,7 +15,7 @@ symbol and no addend, the symbol a global of the module that is constant,
 defined here with an initial value, not replaceable and not seen by another
 image, so no write and no other definition reaches its bytes, and its value
 zero, or bits that are zero, or an aggregate of such lanes, as every
-constant the pool legalisation loads is. the zeroing states that the two
+constant the pool legalisation loads is, and the read is not volatile. the zeroing states that the two
 rows leave every location both leave defined the same. the rewriting is
 made only where every location the two rows leave unlike each other, one
 touching it and the other not or the zeroing row leaving unspecified what
