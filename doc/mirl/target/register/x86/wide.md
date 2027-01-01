@@ -140,6 +140,14 @@ Source: [`src/target/register/x86/wide.mach`](../../../../../src/target/register
 | `E_FLE_O_FD` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FNE_U_FS` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_FNE_U_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_NOT_FEQ_O_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_NOT_FEQ_O_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_NOT_FLT_O_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_NOT_FLT_O_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_NOT_FLE_O_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_NOT_FLE_O_FD` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_NOT_FNE_U_FS` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_NOT_FNE_U_FD` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_SPLAT_FS_AVX2` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_SPLAT_FD_AVX2` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_SPLAT_FS` | `[2]Emit` | `[2]Emit{...}` |  |
