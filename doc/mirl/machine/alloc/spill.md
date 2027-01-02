@@ -97,10 +97,11 @@ Uses types from [`mirl.machine.frame.code`](../frame/code.md), [`mirl.machine.fu
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `ORIGINAL` | `u8` | `0` | a virtual register of the input, at its own number |
-| `PIECE` | `u8` | `1` | a piece one run of reads of a value in pieces shares |
+| `PIECE` | `u8` | `1` | a piece one run of reads of a value in pieces shares, which a reload opens |
 | `OWN` | `u8` | `2` | a value of one operand half's own, which lives from the instruction before its half to its half, or from its half to the instruction after, and is never shortened or carried any other way |
 | `SPLIT` | `u8` | `3` | the value of a loop's own a value in pieces is held in across a loop range the plan has it hold, from the loop's preheader on |
 | `WRITTEN` | `u8` | `4` | a piece a write of a value in pieces opens, stored just after the write, so the value is at home too: it serves the first instruction that reads the value, and spilled it costs only that instruction's reload |
+| `OPENING` | `u8` | `5` | a piece the write of a value with a home opens, which reaches its home only at the input's store after it |
 | `NONE` | `u32` | `0xffffffff` | no instruction of the input |
 
 ## Types
@@ -202,7 +203,7 @@ the virtual form of one round
 | `clobbers` | `std.collections.vector.Vector[Clobber]` | the input's clobbers, at the form's instructions, each naming its set of the input's |
 | `spills` | `std.collections.vector.Vector[Slot]` | the slots made for values in pieces, ascending |
 | `slots` | `std.collections.vector.Vector[u32]` | each input virtual register's slot, NONE for one of none |
-| `opening` | `std.collections.vector.Vector[u32]` | the values a write of a value with a home opens its piece with, which the input's store to the home ends |
+| `opening` | `std.collections.vector.Vector[u32]` | the `OPENING` pieces, which the input's store to the home ends |
 | `written` | `std.collections.vector.Vector[Run]` | the values a write of a value in pieces gives, each a `WRITTEN` piece where a read is served from it |
 
 ### Insert

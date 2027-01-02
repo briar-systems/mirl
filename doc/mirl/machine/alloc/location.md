@@ -46,6 +46,7 @@ Source: [`src/machine/alloc/location.mach`](../../../../src/machine/alloc/locati
 | [`past`](#past) | the location `k` registers of its class past location `at`, which must be below count: the register numbered k after it, NONE when its class has none there or `at` is a cell and k is not 0 |
 | [`before`](#before) | the location `k` registers of its class before location `at`, which must be below count, NONE when its class has none there or `at` is a cell and k is not 0 |
 | [`shares`](#shares) | the locations sharing storage with a location, itself first |
+| [`members`](#members) | the rows a location's value is made of where the location is a tuple, which holds no storage of its own, none for any other location |
 
 ---
 
@@ -247,4 +248,13 @@ pub fun shares(l: *Locations, at: u32) Slice[u32]
 ```
 
 the locations sharing storage with a location, itself first
+
+### members
+
+```mach
+pub fun members(l: *Locations, at: u32) masc.core.register.Rows
+```
+
+the rows a location's value is made of where the location is a tuple, which holds no storage of its own, none for
+any other location
 
