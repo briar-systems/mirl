@@ -320,7 +320,7 @@ next: each empties every table it takes
 | `span` | `std.collections.vector.Vector[u32]` | each bundle's span |
 | `marked` | `std.collections.vector.Vector[bool]` | whether a bundle is listed as a conflict |
 | `pin` | `std.collections.vector.Vector[u32]` | each bundle's pin, NONE for none and CLASH for several |
-| `minimal` | `std.collections.vector.Vector[bool]` | whether a bundle is only values of a half's own |
+| `minimal` | `std.collections.vector.Vector[bool]` | whether a bundle's members each live only beside one instruction, so giving it up frees no location |
 | `mixed` | `std.collections.vector.Vector[bool]` | whether a bundle holds members of more than one class |
 | `order` | `std.collections.vector.Vector[u64]` | the bundles in start order, each its start over its number |
 | `loc` | `std.collections.vector.Vector[u32]` | each bundle's location |
@@ -410,6 +410,7 @@ pub rec Scan {
     at:        *Locations;
     allowed:   *Allowed;
     kinds:     Slice[u8];
+    origin:    Slice[u32];
     remade:    Slice[mirl.machine.alloc.remade.Made];
     stored:    Slice[u32];
     save:      u64;

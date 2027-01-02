@@ -84,7 +84,11 @@ a physical write ends the value of the location it names and of every
 location sharing its storage that the write leaves no bit of, by the storage
 model's kills over masc's footprint: a write of a low part that zeroes the
 rest ends the whole's value, and one that keeps the rest keeps it, which
-masc states as a read as well. a write through a view of a virtual register, an operand naming it at
+masc states as a read as well. a tuple of registers holds no storage of its
+own, so a physical read or write of one, as x86 cmpxchg16b's of rdx:rax, is
+one of each member: the members are as a rule written one at a time, and a
+value of the tuple's own would be ended by none of those writes and hold
+every member back to the entry. a write through a view of a virtual register, an operand naming it at
 a position of a class viewed within its own, ends its value where the
 view's write kills the whole, or where the value is its register's low bits
 alone (`function.virtual`) and the write fills them: the view lies at the

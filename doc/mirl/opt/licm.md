@@ -50,7 +50,10 @@ row says it may:
   analysis shows that nothing in the loop that writes, orders or reaches
   anywhere may touch what it reads, a load whose place has no allocation
   known asked of every such instruction. a call, a fence, an atomic or a
-  volatile access is such an instruction.
+  volatile access is such an instruction. a call is none of a load whose bytes nothing writes during the call
+  (`memory.Place.fixed`), which leaves a loop that calls too, unless it reads an aggregate that is used whole
+  (`mirl.opt.instance.whole`): each such use moves the bytes from memory to memory where it stands, and out of the loop
+  the value would be held in registers over every call.
 
 where the build asks for remarks, a load that stays only because a store of the loop may write what it reads is
 given one (`mirl.target.remark.kept`): every operand stands outside the loop, the trap it states cannot happen

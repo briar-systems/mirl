@@ -125,9 +125,10 @@ a test of ranges instead uses each complete starting index. neither forms a poin
 address need not be valid where no trip runs. the test stands ahead of the outermost loop that fixes its operands,
 including the count for a copy, so a nest need not test again on every entry of its inner loop.
 
-A copy loop loads one element of a source and stores it, itself or declassified, to the same element of a destination.
-a fill loop stores one value the loop does not define whose bytes are all one byte: any byte, or a constant integer or
-float whose encoding is as wide as its type's size and is one byte repeated (a float zero among them), so that its
+A copy loop loads one element of a source and stores the bytes it read, each operation between leaving them as they are
+(`unmoved`: a declassification, and the zero extension of an `i1` to a byte), to the same element of a destination.
+a fill loop stores one value the loop does not define whose bytes are all one byte: any byte, an `i1`, whose byte is
+its zero extension, or a constant integer or float whose encoding is as wide as its type's size and is one byte repeated (a float zero among them), so that its
 store writes that byte to every byte of the element in any byte order. ahead of the header the loop is entered through
 new blocks: where the loop runs at least one trip (its own compare of the start against the bound), a copy of `trip *
 size` bytes from the start of the source to the start of the destination, or a fill of them, stands for the loop,
@@ -159,6 +160,15 @@ blends as patterns of it. an extension of a condition is its mask, or the mask's
 (`spread`), and a sum of zero extended conditions subtracts the mask itself (`tallied`). a loop that loads nothing and
 stores a value it does not define that no fill writes is one too: each vector stores the splat of that value, every
 lane the bytes a trip stored.
+
+An `i1` in memory is a byte that holds 0 or 1, and a load from any other byte is undefined (section 2.1 of
+[the language](../ir.md)). so a lane holds a loaded `i1`, a splat of one and what is stored as one as that byte
+(`held_of`), on a target with registers for masks and on one without, and the loop's accesses are of bytes. its zero
+extension is the byte extended, and to a byte the vector loaded (`converted`). `and`, `or` and `xor` of two are those
+of the bytes, and a `not` is an exclusive or with 1, each again a byte of 0 or 1 (`bitwise`). a reader that needs every
+bit of the lane, a select, a sign extension or a sum under the `i1`, reads the mask of it: zero compared below the byte
+(`mask_by`). only what a comparison of the loop gives stands as its mask from the start. a signed comparison of two
+`i1`s, whose 1 is minus one, and an accumulator of one have no form of bytes here, and such a loop is left alone.
 
 Every vector of the loop holds the trip's lanes, one lane per trip: the most lanes of the loop's narrowest lane type the
 function's code holds on its widest unit (`mirl.target.vector.split_for`), a power of two of at least two, halved until
@@ -346,18 +356,18 @@ relaxation is needed.
   are straightened first (`straighten_loops`), so a chain of blocks is one. either loop's compare is strict, as a closed
   test of a constant already is (`mirl.opt.recount`).
 - Each value differs by outer trip in one of four ways (`nest.way`): the same on every trip, a constant step further on
-  each, a value for each lane, or carried from the trip before. a nest that reads a carried one is refused, so a total over
-  the outer loop stays scalar. one that is the same or steps stays a scalar, the first lane's. one that is the same
+  each, a value for each lane, or carried from the trip before. the lanes read no carried one together, so a total over
+  the outer loop is taken in turns. one that is the same or steps stays a scalar, the first lane's. one that is the same
   becomes a vector where a step reads it as one. the reading refuses a nest whose lanes would read as a vector a value
   that steps, or one no vector holds, as an unspecified value a store writes (`nest.read.unvectored`, `base.unlaned`), so
   none fails once its lanes are made. a step is a number of the width of what takes it, where more is cut off. a level
   moves one that steps by the step times its lanes: an integer wraps in its own type, and an address moves by a number of
   its own width, as the outer counter may be too narrow to hold that many.
-- Each part runs as vectors: it only computes and loads, and the suffix stores. every access is plain, and its address is
-  the same on every outer trip, for a load, or steps by one element, for a vector load or store. any other is refused, as
+- Each part runs as vectors, where each can: it only computes and loads, and the suffix stores. every access is plain, and
+  its address is the same on every outer trip, for a load, or steps by one element, for a vector load or store. any other is refused, as
   lanes that gather their values one at a time cost more than they save on short inner loops.
-- An operation that may stop the program (`instance.may_stop`) runs in lanes only where it reads the same on every outer
-  trip and no store and no load of an element for each lane comes ahead of it in the trip, the trips of the inner loop
+- An operation that may stop the program (`instance.may_stop`) runs for all lanes together only where it reads the same on
+  every outer trip and no store and no load of an element for each lane comes ahead of it in the trip, the trips of the inner loop
   counted in turn (`nest.read.halting`). so it stops in the first lane's trip, the first to run, with what the trips
   before the level stored in memory and nothing more touched than that trip touches. after a store, that trip's own store
   would be missing from memory, and after such a load a later lane may have faulted on an element no trip reaches. the
@@ -369,6 +379,19 @@ relaxation is needed.
   (`mirl.transform.overlap`). a distance counts only between two addresses the inner loop makes nothing of, as there each
   trip has its own, and a run only for an access that does not read the inner counter after its loop, where the counter
   stands past the values the loop's trips take.
+- Where the lanes cannot run what comes after the inner loop together, they take turns at it (`nest.ahead`, `nest.turn`).
+  it may then be any blocks that stay in the nest and hold no loop, asm or slot: branches, calls, traps, volatile and
+  atomic accesses, stores of any address and values carried from trip to trip. the lanes run ahead only what the inner
+  loop needs of the prefix, and the inner loop. then a loop over the lanes runs the whole outer trip of each as the
+  source has it, the prefix again included, with what the inner loop left that lane in the loop's place: a value of each
+  lane's own goes through a slot of the frame, one that steps through a parameter. what the prefix makes for the inner loop
+  alone is dead in a turn. where no vector can be made of what the loop needs of the prefix, as of a conversion the target
+  has no packed form of, a value that steps or a load of any address, each lane makes its own scalars and a vector is built of
+  them (`nest.turn.apiece`). a lane may compute ahead of its turn, go round the inner loop, which always ends, and load
+  what no turn writes. a load that may fault comes ahead of nothing a turn does that is seen from outside: a trap, a call that
+  may not return or that writes, a volatile or ordered access. so beside one of those its bytes and alignment are proved
+  by its storage and its ranges, as by a slot or a global array and a bounded index (`nest.ahead.safe`). a nest a turn
+  may leave is refused, as the loop over the lanes has no way out but its end.
 - The lanes double from two (`nest.width`) for as long as an inner trip's vectors take fewer instructions for each lane than
   at the count before and the vectors it holds at once fit the target's registers, or each fills one. every count that pays
   is a level, the widest first, and each level's block runs its lanes, its inner loop (`nest.emit.inner`) the scalar

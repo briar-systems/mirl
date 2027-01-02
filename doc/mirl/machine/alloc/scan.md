@@ -29,7 +29,7 @@ Uses types from [`mirl.machine.alloc.remade`](remade.md), [`mirl.machine.tie`](.
 ### run
 
 ```mach
-pub fun run(w: *Scratch, out: *Result, f: *Function, ctx: *masc.core.state.Context, l: *Live, at: *Locations, allowed: *Allowed, kinds: Slice[u8], made: Slice[mirl.machine.alloc.remade.Made], stored: Slice[u32], save: u64, trials: Slice[Trial], cuts: Slice[bool], joined: Slice[bool], ties: Slice[mirl.machine.tie.Choice], chosen: Slice[u32]) err[Error]
+pub fun run(w: *Scratch, out: *Result, f: *Function, ctx: *masc.core.state.Context, l: *Live, at: *Locations, allowed: *Allowed, kinds: Slice[u8], origin: Slice[u32], made: Slice[mirl.machine.alloc.remade.Made], stored: Slice[u32], save: u64, trials: Slice[Trial], cuts: Slice[bool], joined: Slice[bool], ties: Slice[mirl.machine.tie.Choice], chosen: Slice[u32]) err[Error]
 ```
 
 one round's scan over a virtual form
@@ -44,6 +44,7 @@ one round's scan over a virtual form
 | `at` | the locations of its target |
 | `allowed` | the locations the target lets the allocator assign |
 | `kinds` | each virtual register's kind, as the form states it |
+| `origin` | the input's virtual register each virtual register carries the value of |
 | `made` | what each virtual register of the input is made again from, as `remade.of` reads it |
 | `stored` | by virtual register of the form, the instruction of the input's store that keeps its home (`stored.homes`), so spilled it costs its reloads alone, NONE for one of none |
 | `save` | the cost of the frame saving and restoring one preserved register (`cost.save`) |
