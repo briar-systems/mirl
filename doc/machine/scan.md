@@ -26,7 +26,8 @@ its density that weight over the positions it covers. a member's weight
 is what giving it up adds: a store at each write and a reload at each
 read, or the making again of a value made again. a piece or a loop's own
 value was entered from its home already, so giving it up adds no store and
-saves the one reload that entered it (`bundle.charge`). a tie whose two
+saves the one reload that entered it. a half's own value stands whatever
+becomes of its bundle, so it weighs nothing (`bundle.charge`). a tie whose two
 halves meet, or a bundle whose members meet, cannot be one location, so
 the round gives the source half of each such tie a value of its own, or the
 destination half when the source is already one, and stops there. so do
