@@ -408,7 +408,8 @@ relaxation is needed.
   no range is known of a lane past its end.
 - The shared loop is left once fewer than two lanes are in, which one sum of the mask tells, or where a way out all take
   holds. each lane then takes its turn, which holds the inner loop too: a lane still in goes round the rest of its trips
-  there as a scalar, and one that is out enters what the way out it took leads to. one lane is the most to leave to scalar
+  there as a scalar, and one that is out enters what the way out it took leads to. what of the trip's start the inner loop
+  alone reads is made again only for a lane still in (`nest.turn.lowered`). one lane is the most to leave to scalar
   code without knowing the data: a scalar trip is never more work than the vectors' trip that holds it, while two lanes
   finished one after the other may take twice what they take together. lanes that are out are not filled again.
 - Nothing tells how uneven the counts are, so a nest whose lanes part is taken where a trip with every lane in takes fewer
