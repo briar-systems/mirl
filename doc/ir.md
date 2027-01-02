@@ -419,25 +419,25 @@ It is a permission, and no nest is read without it. The vectoriser takes a nest 
 - In a loop its lanes may leave on different trips, a load is not of one address for all lanes, or does not stand ahead of every way out a lane takes for itself, a count of its own among them. Such a loop may not divide either.
 - A call that is not known to return, or that may trap, or a division that may, stands around the inner loop where the lanes may leave it on different trips, or ahead of it where they all leave it on one. The lanes would run inner loops the program never comes to, which may take as long as a count that wraps does. A call is known to return and not to trap only where its callee is in the module, holds no loop, divides by nothing that may trap, and neither loads nor stores, as the fault of an access counts as a trap there.
 
-The fault of a plain access around the inner loop holds nothing back (section 6.1), so it may come only once the lanes have run that group's inner loops.
+The fault of a plain access around the inner loop holds nothing back (section 6.1), so it may come only once the lanes have run that group's inner loops. Nothing else of a turn is seen earlier either: a call, or a volatile, atomic or kept write, that a trip makes outside its inner loop may run only once every lane of its group has run its own, so a program that signals another thread from there signals it later.
 
 Nothing the vectoriser reads tells how uneven the counts are, so there it takes the statement as the program's word that lanes pay, and **it can make a nest slower**. It loses where the inner loops run only a few trips, as setting up the lanes and taking turns is paid once for each group of them, so it is to be stated of a loop that was measured with it. An `f64` loop with a limit of each outer trip's own, on a Ryzen 5800X3D and limits that do not repeat, took these parts of the scalar nest's cycles:
 
 | Inner trips | x86-64 | x86-64-v3 |
 |---|---|---|
-| always 2 | 1.61 | 1.33 |
-| random 0 to 3 | 1.43 | 0.75 |
-| random 0 to 15 | 1.27 | 0.87 |
-| random 0 to 255 | 0.53 | 0.36 |
-| one in 4 runs 256, the rest none | 0.80 | 0.66 |
-| one in 8 runs 256, the rest none | 0.91 | 0.84 |
+| always 2 | 1.61 | 1.29 |
+| random 0 to 3 | 1.43 | 0.73 |
+| random 0 to 15 | 1.25 | 0.84 |
+| random 0 to 255 | 0.52 | 0.34 |
+| one in 4 runs 256, the rest none | 0.79 | 0.64 |
+| one in 8 runs 256, the rest none | 0.91 | 0.82 |
 | LangBench's mandelbrot | 0.29 | 0.16 |
 
 So on x86-64 it wins from 6 trips where all run one count, and from a mean of about 12 where they are random. On x86-64-v3 it wins from 4 trips of one count, and at every mean measured, from 0.5 to 16, where they are random, as the scalar nest's branches are then mispredicted. Where the inner loops share one limit, the nest is entered only where lanes that all run to it would pay.
 
 It makes more code, as the nest stays beside its lanes and each lane's turn has a copy of what runs around the inner loop: an escape loop went from 146 to 1367 bytes on x86-64, and 239 random nests grew by a median of 8.6 times and by 27 at the 90th percentile.
 
-A nest it does not take has a remark of why, `Missed.nest`, about its outer loop. A remark that the inner loop stays scalar is about that loop's own trips. No pass infers the statement, and the inliner expands no call of a function that states it, so a body never carries it into a caller that lacks it. Beside `never` it is refused (section 8, `vectorised`), as `never` leaves no loop to the vectoriser. Beside `required` it widens what satisfies the requirement and not what is required: an innermost loop must run in lanes of its own trips, or of the outer trips of the nest that holds it. A nest that is not taken breaks nothing where its inner loop runs in lanes, and where the inner loop is left scalar the run is refused with that loop's remark.
+A build that asks for remarks is told of a nest it takes and of how many outer trips run at once in the widest of its vector forms (`mirl.target.remark.Applied`). A nest it does not take has a remark of why, `Missed.nest`, about its outer loop. A remark that the inner loop stays scalar is about that loop's own trips. No pass infers the statement, and the inliner expands no call of a function that states it, so a body never carries it into a caller that lacks it. Beside `never` it is refused (section 8, `vectorised`), as `never` leaves no loop to the vectoriser. Beside `required` it widens what satisfies the requirement and not what is required: an innermost loop must run in lanes of its own trips, or of the outer trips of the nest that holds it. A nest that is not taken breaks nothing where its inner loop runs in lanes, and where the inner loop is left scalar the run is refused with that loop's remark.
 
 A function's declaration may state that its branches stay, `FunctionData.branching` (a front end's `ifconvert("never")`): if-conversion (`mirl.opt.ifconvert`) converts no branch of it, so each stays a branch where it would otherwise become a `select`, and the inliner expands no call of it, so a body never carries the statement into a caller that lacks it. A call into it is expanded as into any caller, and the copy's branches stay as the function's own do. A module offers no such function. In any function, a branch that chooses the address a table dispatch loads what it branches on from stays a branch too (`mirl.opt.ifconvert.dispatch`), since a `select` there leaves the jump one place to be predicted at for two next cases. The text form writes `#[branching]`.
 
