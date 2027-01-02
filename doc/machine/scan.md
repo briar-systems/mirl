@@ -17,6 +17,7 @@ The scan's parts are modules under it, each working on the records of `scan.mode
 | `scan.candidate` | what is asked of a candidate location: its classes, whether it is free or held, the constraints it stands against, the saves it opens |
 | `scan.prefer` | the locations a bundle prefers: its copies' hint, its preference group's locations and claims, the locations its group is better kept out of |
 | `scan.place` | the walk: each bundle placed, evicting, split or spilled |
+| `scan.earn` | whether each preserved register the round uses earns its save |
 
 ## Bundles
 
@@ -153,3 +154,21 @@ pieces in the next round. a bundle that can be neither placed nor split
 refuses the function. an evicted or spilled bundle holds nothing for the
 rest of the round, and the round's assignment stands only when nothing
 was spilled or given a value of its own.
+
+once the walk has placed everything and spilled nothing, each preserved
+register is weighed against its save and restore (`scan.earn`, #1789). the
+walk cannot ask this, as it places one bundle at a time and a register's save
+is shared by every bundle placed there. what the register earns is the
+weights of its bundles together, less the moves that stay because they are
+kept: a copy to or from a register at another location. a copy whose two ends
+share the location is dropped, and one the fuse stage joins with the row
+beside it costs nothing, so neither counts. a register may be given up only
+where every bundle in it can be carried in pieces that need no register of
+their own, those no pin holds and whose every use is a copy, and where no
+instruction writes it by name. where the frame saves registers two by two and
+its code moves two of the class at once, the saves are counted in twos, with
+the registers the frame saves whatever is allocated, as the link register of a
+function that calls. there one register given up may save nothing and two
+together save an instruction at each end. of each class those that earn least
+are given up first, as many as cost least in all, and the next round carries
+their bundles in pieces.
