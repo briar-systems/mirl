@@ -36,7 +36,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`owned`](#owned-1) | what the call holds of the bytes of place `p` (`Owned`), the one question a pass asks before it tests a place apart from the other accesses of a loop or writes it where the loop may not have |
 | [`alias`](#alias-1) | whether two accesses may touch the same bytes: by their offsets where those are counted from one base, and else by the allocations alone |
 | [`lies_in`](#lies_in) | where access `b` lies in access `a`: the offset of its first byte past `a`'s where every byte `b` touches is one `a` touches, none where that is not known |
-| [`distance`](#distance) | how many bytes past the first byte of access `a` the first byte of access `b` lies, both of one base and one offset form, none where that is not known |
+| [`distance`](#distance) | how many bytes past the first byte of access `a` the first byte of access `b` lies, as a signed number of the pointer's width, both of one base and one offset form, none where that is not known |
 | [`moving`](#moving-1) | how access `b` lies past access `a` whatever the values their offsets read, both of one base, as two loops walk one array of records |
 | [`at_offset`](#at_offset) | whether a place's bytes are the offsets themselves, at a constant offset: two such places of one base and no common byte never alias (`alias`), so a table of accesses may be indexed by offset |
 | [`reached`](#reached) | the bytes access `b` may reach, as offsets from the base it shares with access `a`: the least, and one past the greatest, none where the two are of different bases, no range bounds where `b` starts, or its bytes may wrap |
@@ -141,6 +141,7 @@ pub rec Offset {
     constant: i64;
     bits:     u32;
     unsigned: bool;
+    exact:    bool;
 }
 ```
 
@@ -154,6 +155,7 @@ an offset in bytes: scale times a value, plus a constant
 | `constant` | `i64` | the constant added |
 | `bits` | `u32` | the width of the address space's pointer, which the sum is taken to stay within as a signed number |
 | `unsigned` | `bool` | the value is read as an unsigned number of its own width, which a value narrower than the pointer is when a zero extension widened it |
+| `exact` | `bool` | two offsets of this form differ by a multiple of the scale as numbers and not only at the pointer's width. an address step multiplies as numbers do, since no program may rely on an address outside its space, while a product the program forms itself at the pointer's width may wrap, and a `ptr.add` cuts a value wider than the pointer off |
 
 ### Place
 
@@ -499,8 +501,9 @@ where every byte `b` touches is one `a` touches, none where that is not known
 pub fun distance(a: Place, b: Place) opt[i64]
 ```
 
-how many bytes past the first byte of access `a` the first byte of access `b` lies, both of one base and one offset
-form, none where that is not known
+how many bytes past the first byte of access `a` the first byte of access `b` lies, as a signed number of the
+pointer's width, both of one base and one offset form, none where that is not known. addresses wrap at that width, so
+two offsets near its two ends lie as few bytes apart as the number says
 
 ### moving
 
