@@ -19,17 +19,13 @@ constant run, from a held piece by a shuffle or a lane extract where a unit
 computes one, from smaller packed parts that tile it by a build of them as
 lanes as wide (`joined`), and otherwise through a stack slot of the vector's type: the
 parts covering the run are stored at their lanes' offsets, lanes being packed
-in memory, and the run is loaded back. a held vector is put together from
-parts by a build where a unit computes one, of their lanes or of the parts
-themselves as lanes as wide, and otherwise through a slot the
-same way, the later of two parts that cover a lane writing it. a vector a
-function's boundary keeps whole on the first run, which no unit holds, is
-read by a shuffle or an extract of it as it stands, one of floats through
-its reinterpretation as integers so a lane of a format no unit computes is
-made by a reinterpretation the half precision legalisation reads, and put
-together through a slot, all of which the run after the abi legalisation
-takes apart. a slot
-is read and written at offsets the type alone fixes, so nothing here branches
+in memory, and the run is loaded back. a held vector is put together from parts by a build where a unit computes
+one, of their lanes, of each half of them (`gather`) or of the parts themselves as lanes as wide, and otherwise
+through a slot the same way, the later of two parts that cover a lane writing it. a vector a function's boundary
+keeps whole on the first run, which no unit holds, is read by a shuffle or an extract of it as it stands, one of
+floats through its reinterpretation as integers so a lane of a format no unit computes is made by a reinterpretation
+the half precision legalisation reads, and put together through a slot, all of which the run after the abi
+legalisation takes apart. a slot is read and written at offsets the type alone fixes, so nothing here branches
 or reads a value to decide anything, and every value made reads as the
 instruction or the operand it stands in for, its secrecy included. a slot is
 the rewrite's own, so its pointer is public, each store to it is marked
@@ -97,7 +93,7 @@ Uses types from [`mirl.ir.type.table`](../../ir/type/table.md), [`mirl.pass.refu
 | [`slot_load`](#slot_load) | a load from a slot of `slot`, marked secret where what was stored there is |
 | [`takes_order`](#takes_order) | whether the function being legalised takes a shuffle by a rule that depends on no value it reads (`mirl.target.vector.takes_order`), true of every shuffle for one that requires no constant time |
 | [`run`](#run) | the run of a value's lanes from..from+count, a vector of them or the scalar lane where the run is scalar |
-| [`assemble`](#assemble) | a whole value of a vector type put together from parts that cover its lanes, the later of two covering a lane giving it: the one part where it covers them all, a build of scalar lanes where a unit computes one, a splat of lane 0 with each other lane inserted where a unit computes those, and otherwise through a slot of the type |
+| [`assemble`](#assemble) | a whole value of a vector type put together from parts that cover its lanes, the later of two covering a lane giving it: the one part where it covers them all, a build of scalar lanes where units compute one of the vector or of its halves (`gathers`), a splat of lane 0 with each other lane inserted where a unit computes those, and otherwise through a slot of the type |
 | [`cut`](#cut) | the parts of a value by a type's layout: the runs it holds each read from it |
 
 ---
@@ -657,9 +653,9 @@ pub fun assemble(w: *Work, ty: Type, parts: Slice[Part]) Value
 
 a whole value of a vector type put together from parts that cover its
 lanes, the later of two covering a lane giving it: the one part where it
-covers them all, a build of scalar lanes where a unit computes one, a splat
-of lane 0 with each other lane inserted where a unit computes those, and
-otherwise through a slot of the type
+covers them all, a build of scalar lanes where units compute one of the
+vector or of its halves (`gathers`), a splat of lane 0 with each other lane
+inserted where a unit computes those, and otherwise through a slot of the type
 
 | Parameter | |
 | :--- | :--- |
