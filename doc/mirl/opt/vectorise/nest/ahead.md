@@ -13,15 +13,28 @@ its own, and the program may not tell. so ahead of the turns a lane does three t
 
 - it computes. an operation that reads and writes nothing and cannot stop the program is seen by nobody
   (`mirl.opt.vectorise.nest.read.kept_back`).
-- it goes round the inner loop, which steps by one up to a limit its header tests on every trip, so it ends. one that
-  may not would hide what the turns before it do.
+- it goes round the inner loop, which steps by one up to a limit its header tests on every trip, so it ends, whatever
+  other ways out it has. one that may not would hide what the turns before it do.
 - it makes a plain load that no write of a turn may meet, whichever lane's (`met`). its fault is the one thing of it
   the program can see. the fault may come before or after any other plain access (doc/ir.md 6.1), so it holds no plain
   store of a turn back. anything else a turn does that is seen from outside comes first in the source: a trap, a call
   that may not return or that writes, a volatile, ordered or kept access (`seen`). where a turn holds one, the load
-  must not fault at all, so its bytes are proved readable from their storage (`safe`). a load of one address on
-  every outer trip is an exception, as the first lane makes it at the same point of its own trip as the source does,
-  unless what is seen stands ahead of the inner loop.
+  must not fault at all, so its bytes are proved readable from their storage, and the lanes state no more of its
+  address's alignment than is proved (`safe`). a load of one address on every outer trip is an exception, as the
+  first lane makes it at the same point of its own trip as the source does, unless what is seen stands ahead of the
+  inner loop.
+
+where the lanes part (`mirl.opt.vectorise.nest.parting`) the rule stands and two things it leant on do not: the lanes'
+inner loops end on different trips, and a lane may reach its turn with trips of its inner loop left.
+
+- the loop the lanes share still ends, as it does once every lane has left and each has a limit of its own.
+- a lane past its last trip goes round with the others, doing what its source never does. so it only computes, nothing
+  it computes may stop the program, and nobody reads it (`mirl.opt.vectorise.nest.parting.stray`). a load is made only
+  where a lane still in makes it too, so it is of one address for all.
+- the inner loop is part of the turn. what the lanes ran of it together is not run again, and what is left of it is
+  run in the turn, so a load of it is one of the turn's own besides.
+- the first lane may have left where another loads, so a load of one address in the inner loop is no exception any
+  more. where a turn does what is seen, its bytes are proved as any other's are.
 
 Source: [`src/opt/vectorise/nest/ahead.mach`](../../../../../src/opt/vectorise/nest/ahead.mach)
 
@@ -30,6 +43,7 @@ Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md), [`mirl.target.r
 | Functions | |
 | :--- | :--- |
 | [`turn_of`](#turn_of) | read what each lane of a nest runs in its turn onto `nest.turn` |
+| [`given_of`](#given_of) | list what each turn is given of the inner loop onto `turn.given` |
 | [`turn_ways`](#turn_ways) | say how the values of the blocks the lanes take turns at differ by outer trip, where a store among them moves |
 | [`needed`](#needed) | the instructions of the prefix the inner loop needs: each that gives what the loop is entered with or reads, or what another of them reads |
 | [`ahead`](#ahead) | whether value `v` is made ahead of the inner loop and differs by outer trip, so what reads it as a vector reads one the lanes made of it there |
@@ -55,6 +69,22 @@ read what each lane of a nest runs in its turn onto `nest.turn`
 | `nest` | the nest, its blocks known |
 | **returns** | why the lanes may not take turns at it, none where nothing of its shape stands against it |
 
+### given_of
+
+```mach
+pub fun given_of(x: *Run, nest: *Nest, turn: *Turn) res[opt[mirl.target.remark.Cause], mirl.pass.refusal.Error]
+```
+
+list what each turn is given of the inner loop onto `turn.given`. where the lanes part a turn may go round the rest of
+the loop, so it takes every parameter, and what it needs of the trip its lane left on is the parting's (`Frozen`)
+
+| Parameter | |
+| :--- | :--- |
+| `x` | the run |
+| `nest` | the nest, how its lanes part known |
+| `turn` | what each lane runs in its turn |
+| **returns** | why a turn cannot be given what it reads, none where it can |
+
 ### turn_ways
 
 ```mach
@@ -62,7 +92,8 @@ pub fun turn_ways(x: *Run, nest: *Nest, turn: *Turn) err[mirl.pass.refusal.Error
 ```
 
 say how the values of the blocks the lanes take turns at differ by outer trip, where a store among them moves. one
-read ahead of where it is said is carried, which holds nothing apart
+read ahead of where it is said is carried, which holds nothing apart, and so is what an inner loop the lanes part in
+passes on
 
 ### needed
 

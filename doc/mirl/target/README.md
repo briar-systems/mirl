@@ -14,7 +14,7 @@
 | [`data`](data.md) | the image of a global's initial value: its bytes and the addresses in it |
 | [`families`](families.md) | the family registry: every target family mirl serves, one row each |
 | [`family`](family.md) | a target family: the targets one back end serves, as one registered record |
-| [`folding`](folding.md) | whether a target's selection takes the steps forming an address into the memory operand of the load or store that reads it |
+| [`folding`](folding.md) | what a target's selection takes into a memory operand: the steps forming an address, into that of the load or store that reads it, and the load of a vector, into that of the operation that reads it |
 | [`head`](head.md) | the selection an inline assembly block states, read over the context of the function it stands in |
 | [`layout`](layout.md) | data layout: the size, alignment and member offsets of any ir type |
 | [`lowered`](lowered.md) | how a function's code computes a format the build holds no unit for in a wider one it holds |

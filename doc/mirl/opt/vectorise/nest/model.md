@@ -17,6 +17,9 @@ Uses types from [`mirl.target.remark`](../../../target/remark.md).
 | [`Part`](#part) | `rec` | the instructions of one part of an outer trip, its branches aside |
 | [`Clash`](#clash) | `rec` | a store after the inner loop and another access of the nest that a test ahead of the nest holds apart |
 | [`Turn`](#turn) | `rec` | what each lane of a nest runs in its turn, the lanes one after the other, once the inner loop has run for all of them: the outer trip as it is, with what the inner loop left in that loop's place |
+| [`Departure`](#departure) | `rec` | a way out of the inner loop |
+| [`Frozen`](#frozen) | `rec` | a value of the inner loop that what runs after it reads where a lane left on a trip of its own, so it is kept as it was on that trip |
+| [`Parting`](#parting) | `rec` | how the lanes of a nest part, where one may leave the inner loop on another trip than the next (`nest.mask`) |
 | [`Nest`](#nest) | `rec` | a nest the form may take |
 | [`Reading`](#reading) | `tag` | what reading a loop as a nest found |
 | [`Work`](#work) | `rec` | the instructions of a part of a nest, over `COPIED` trips of it, as the unroller copies either form of the inner loop |
@@ -107,6 +110,72 @@ blocks read of it, and whatever it does that the inner loop needs nothing of is 
 | `blocks` | `std.collections.vector.Vector[Block]` | the blocks after the inner loop, which the lane runs as they are |
 | `given` | `std.collections.vector.Vector[Value]` | the parameters of the inner loop the blocks read |
 
+### Departure
+
+```mach
+pub rec Departure {
+    exit:  Exit;
+    edge:  usize;
+    own:   bool;
+    place: u32;
+}
+```
+
+a way out of the inner loop
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `exit` | `Exit` | the branch, the value it tests and where it leaves |
+| `edge` | `usize` | the edge of the branch that leaves |
+| `own` | `bool` | each lane tests a value of its own, so some may leave where others go on. the others leave all at once |
+| `place` | `u32` | the number of where it leads and what it passes there, alike for two that lead to one block with the same values |
+
+### Frozen
+
+```mach
+pub rec Frozen {
+    value: Value;
+    head:  opt[usize];
+    lanes: bool;
+}
+```
+
+a value of the inner loop that what runs after it reads where a lane left on a trip of its own, so it is kept as it was
+on that trip
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `value` | `Value` | the value |
+| `head` | `opt[usize]` | for a parameter of the inner header, its position |
+| `lanes` | `bool` | a vector stands for it in the loop already |
+
+### Parting
+
+```mach
+pub rec Parting {
+    ways:   std.collections.vector.Vector[Departure];
+    own:    usize;
+    places: u32;
+    mask:   Type;
+    frozen: std.collections.vector.Vector[Frozen];
+}
+```
+
+how the lanes of a nest part, where one may leave the inner loop on another trip than the next (`nest.mask`)
+
+the lanes go round together for as long as two of them are in the loop, and a mask holds which are. then each takes its
+turn: one that had left goes on from where it left with what was frozen, and one still in the loop goes round the rest
+of its trips alone first, in a copy of the loop as it was. so a way out all lanes take at once needs nothing of its
+own, as they all take it in that copy
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `ways` | `std.collections.vector.Vector[Departure]` | the ways out of the inner loop in the order a trip tests them, the header's first |
+| `own` | `usize` | how many of them each lane takes for itself. with none the lanes never part, and no mask is kept |
+| `places` | `u32` | how many places those lead to. where there is more than one each lane keeps the number of its own |
+| `mask` | `Type` | the type of the mask's lanes, integers as wide as the first own way out compares |
+| `frozen` | `std.collections.vector.Vector[Frozen]` | what is kept of the trip a lane left on |
+
 ### Nest
 
 ```mach
@@ -115,6 +184,7 @@ pub rec Nest {
     m:       u32;
     outer:   Shape;
     inner:   Shape;
+    parting: opt[Parting];
     leaving: usize;
     prefix:  Block;
     suffix:  Block;
@@ -127,6 +197,7 @@ pub rec Nest {
     within:  Part;
     after:   Part;
     clashes: std.collections.vector.Vector[Clash];
+    aligned: std.collections.map.Map[Instruction, u64];
 }
 ```
 
@@ -137,7 +208,8 @@ a nest the form may take
 | `n` | `u32` | the outer loop |
 | `m` | `u32` | the inner one |
 | `outer` | `Shape` | the outer loop's shape, its trip left empty |
-| `inner` | `Shape` | the inner loop's, whose start and bound are one for every outer trip |
+| `inner` | `Shape` | the inner loop's, whose start and bound are one for every outer trip where the lanes do not part |
+| `parting` | `opt[Parting]` | how the lanes part, none where all run one count of trips of the inner loop |
 | `leaving` | `usize` | the edge of the inner header's branch that leaves the inner loop |
 | `prefix` | `Block` | the block ahead of the inner loop, which runs on into the inner header |
 | `suffix` | `Block` | the block the inner loop leaves to. it is the outer loop's latch where the lanes run it together |
@@ -150,6 +222,7 @@ a nest the form may take
 | `within` | `Part` | what a trip of the inner loop runs |
 | `after` | `Part` | what the suffix runs |
 | `clashes` | `std.collections.vector.Vector[Clash]` | the accesses a test ahead of the nest holds apart |
+| `aligned` | `std.collections.map.Map[Instruction, u64]` | what the address of each load the lanes make ahead of their turns is proved to be aligned to, where the load states more |
 
 ### Reading
 

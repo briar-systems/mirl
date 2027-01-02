@@ -9,13 +9,16 @@ a level whose lanes take turns runs what its inner loop needs ahead of it, as ve
 values the inner loop left in that loop's place (`taken`). those of one value for each lane go through a slot of the
 frame, which the vector is stored to and each lane loads its own of.
 
+where the lanes part the inner loop stands in that trip too. a lane still in it goes round the rest of its trips there,
+and one that left enters what runs after it where it left to (`resumed`).
+
 Source: [`src/opt/vectorise/nest/turn.mach`](../../../../../src/opt/vectorise/nest/turn.mach)
 
 Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
-| [`kept`](#kept) | make a slot of the frame for each value a turn reads that each lane has one of, with room for `count` of it, in the order of `Turn.given` with none for the rest |
+| [`kept`](#kept) | make a slot of the frame for each value a turn reads that each lane has one of, with room for `count` of it, in the order of `Turn.given`, and past those of `mask.extras` where the lanes part, with none for the rest |
 | [`apiece`](#apiece) | make what the inner loop needs of the prefix where the builder is, a scalar of each lane's own and a vector of those the loop reads as one (`Nest.lent`): what is one value or a step further on each lane is the first lane's scalar, and each lane makes the rest of its own |
 | [`taken`](#taken) | run the turns of a level's lanes, one after the other, from the block the builder is at, past the inner loop, to a block after them, where it leaves the builder |
 
@@ -30,7 +33,8 @@ pub fun kept(x: *Run, st: *Site, nest: *Nest, turn: *Turn, count: u32) res[std.c
 ```
 
 make a slot of the frame for each value a turn reads that each lane has one of, with room for `count` of it, in the
-order of `Turn.given` with none for the rest. they are made at the function's start and the builder is left there
+order of `Turn.given`, and past those of `mask.extras` where the lanes part, with none for the rest. they are made at the
+function's start and the builder is left there
 
 | Parameter | |
 | :--- | :--- |

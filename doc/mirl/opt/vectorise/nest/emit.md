@@ -9,6 +9,8 @@ for all its lanes. a value that is one on every trip or a step further on each s
 its vector is made of it only where a step reads one. each part reads what the parts before it left (`Lanes`), so the
 inner loop is emitted by a function of its own (`inner`) that gives the suffix the inner parameters and nothing else.
 lanes that take turns at what runs after the inner loop do so in a loop of their own (`mirl.opt.vectorise.nest.turn`).
+lanes that part go round for as long as two are in, with the mask of those and what the others left with beside the
+loop's own parameters (`mirl.opt.vectorise.nest.mask`).
 
 Source: [`src/opt/vectorise/nest/emit.mach`](../../../../../src/opt/vectorise/nest/emit.mach)
 

@@ -137,7 +137,8 @@ pub fun steps_made(x: *Run, st: *Site, p: *Plan, c: u32, at: Value, into: *Made)
 ```
 
 the steps of a plan at `c` lanes, made where the builder is, each vector noted for the value it stands for. the vectors
-of the plan's constants and of every value a step reads are in `into`, and a ramp is made at index `at`
+of the plan's constants, of those it carries and of every value a step reads are in `into`, which is given what each
+carried one is on the next trip, and a ramp is made at index `at`
 
 ### lanes_body
 

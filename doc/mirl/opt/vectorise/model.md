@@ -21,6 +21,7 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 | [`Entry`](#entry) | `rec` | the one edge into a loop's header from outside the loop |
 | [`Made`](#made) | `rec` | what the pass made of each scalar value of the latch it carries out on vectors |
 | [`Via`](#via) | `rec` | how a conversion is formed |
+| [`Carried`](#carried) | `rec` | a vector a form carries from trip to trip beside those of the loop's own values (`mirl.opt.vectorise.nest.mask`) |
 | [`Source`](#source) | `tag` | an operand of a step of the vector loop |
 | [`Ramp`](#ramp) | `rec` | the lanes of the stepping parameter plus a constant at a lane type: lane k of a vector trip at index `at` holds `at + k + offset`, wrapped to the lane |
 | [`Step`](#step) | `rec` | one operation of the vector loop, over vectors of the loop's lane count |
@@ -317,6 +318,8 @@ pub rec Made {
     from:      std.collections.vector.Vector[Value];
     to:        std.collections.vector.Vector[Value];
     constants: std.collections.vector.Vector[Value];
+    carried:   std.collections.vector.Vector[Value];
+    passed:    std.collections.vector.Vector[Value];
 }
 ```
 
@@ -327,6 +330,8 @@ what the pass made of each scalar value of the latch it carries out on vectors
 | `from` | `std.collections.vector.Vector[Value]` | the scalar values |
 | `to` | `std.collections.vector.Vector[Value]` | the vector each stands as, in the same order |
 | `constants` | `std.collections.vector.Vector[Value]` | the vector of each constant of the plan, in its order |
+| `carried` | `std.collections.vector.Vector[Value]` | each vector the form carries, as the trip reads it (`Carried`) |
+| `passed` | `std.collections.vector.Vector[Value]` | the same as the next trip reads it, known once the steps are made |
 
 ### Via
 
@@ -346,6 +351,22 @@ how a conversion is formed
 | `last` | `Opcode` | the conversion from that integer |
 | `length` | `u32` | the instructions all of it takes over the lanes it is formed at |
 
+### Carried
+
+```mach
+pub rec Carried {
+    at:   u32;
+    lane: Type;
+}
+```
+
+a vector a form carries from trip to trip beside those of the loop's own values (`mirl.opt.vectorise.nest.mask`)
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `at` | `u32` | its position among them |
+| `lane` | `Type` | the type of its lanes |
+
 ### Source
 
 ```mach
@@ -354,6 +375,7 @@ pub tag Source: u8 {
     step:     u32;
     constant: u32;
     ramp:     Ramp;
+    carried:  Carried;
 }
 ```
 
@@ -365,6 +387,7 @@ an operand of a step of the vector loop
 | `step` | `u32` | the result of an earlier step, by its position |
 | `constant` | `u32` | a constant of the plan, by its position |
 | `ramp` | `Ramp` | the lanes of the stepping parameter or its step (`Counter`) |
+| `carried` | `Carried` | a vector the form carries from trip to trip that stands for no scalar of the loop (`Carried`) |
 
 ### Ramp
 
@@ -419,6 +442,7 @@ pub rec Plan {
     from:      std.collections.vector.Vector[Value];
     to:        std.collections.vector.Vector[Source];
     constants: std.collections.vector.Vector[Constant];
+    passed:    std.collections.vector.Vector[Source];
     refused:   Instruction;
 }
 ```
@@ -431,6 +455,7 @@ the steps of the vector loop in order, what stands for the scalar values of the 
 | `from` | `std.collections.vector.Vector[Value]` | the values of the latch a step or a load's vector stands for |
 | `to` | `std.collections.vector.Vector[Source]` | what stands for each, in the same order, a step or the load |
 | `constants` | `std.collections.vector.Vector[Constant]` | the constants a step reads (`Source.constant`) |
+| `passed` | `std.collections.vector.Vector[Source]` | what each vector the form carries is on the next trip (`Carried`), by its position |
 | `refused` | `Instruction` | the operation of the latch the target computes no vector form of, NO_INSTRUCTION where there is none |
 
 ### Constant

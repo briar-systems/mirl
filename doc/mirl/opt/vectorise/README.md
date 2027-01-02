@@ -23,7 +23,7 @@ The directory's root module is [`mirl.opt.vectorise`](../vectorise.md).
 | [`levels`](levels.md) | width and tail eligibility |
 | [`loop`](loop.md) | apply the chosen vector plan and reconnect the loop |
 | [`model`](model.md) |  |
-| [`nest`](nest.md) | lanes of a loop around another loop: several outer trips run side by side, each with its own inner loop, which runs as many trips for each |
+| [`nest`](nest.md) | lanes of a loop around another loop: several outer trips run side by side, each with its own inner loop, which runs as many trips for each, or as many as each lane's data make (`nest.parting`) |
 | [`pairs`](pairs.md) | the pairs of accesses whose order a vector trip changes |
 | [`pick`](pick.md) | steps that choose lanes by a mask |
 | [`plan`](plan.md) | legality and construction of vector steps |
@@ -38,5 +38,5 @@ The directory's root module is [`mirl.opt.vectorise`](../vectorise.md).
 
 | Directory | |
 | :--- | :--- |
-| [`nest/`](nest/README.md) | lanes of a loop around another loop: several outer trips run side by side, each with its own inner loop, which runs as many trips for each |
+| [`nest/`](nest/README.md) | lanes of a loop around another loop: several outer trips run side by side, each with its own inner loop, which runs as many trips for each, or as many as each lane's data make (`nest.parting`) |
 

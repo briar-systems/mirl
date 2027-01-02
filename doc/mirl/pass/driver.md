@@ -63,6 +63,7 @@ pub rec Options {
     widenings: opt[*Widenings];
     report:    opt[*std.io.writer.Writer];
     folds:     opt[Folds];
+    takes:     opt[Takes];
 }
 ```
 
@@ -80,6 +81,7 @@ how a schedule is run
 | `widenings` | `opt[*Widenings]` | the module's table of the selection each function stands on, which a function visit reads as its basis, none where every function stands on the run's |
 | `report` | `opt[*std.io.writer.Writer]` | where the report of what each optimisation pass did to each function is written once the run is done, none for no report |
 | `folds` | `opt[Folds]` | whether the family's code names an address in the memory operand of its access (`mirl.target.folding`), none where nothing is told |
+| `takes` | `opt[Takes]` | whether it reads a vector from memory in the operation that reads it, told as `folds` is |
 
 ### Driver
 

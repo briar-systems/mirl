@@ -3,8 +3,8 @@
 # mirl.opt.vectorise.nest
 
 lanes of a loop around another loop: several outer trips run side by side, each with its own inner loop, which runs as
-many trips for each. it takes what no lane of the inner loop can, a float sum among it, as each lane adds in the
-source's order. what runs around the inner loop runs for all lanes together where it can, and otherwise for each lane in
+many trips for each, or as many as each lane's data make (`nest.parting`). it takes what no lane of the inner loop can,
+a float sum among it, as each lane adds in the source's order. what runs around the inner loop runs for all lanes together where it can, and otherwise for each lane in
 its turn (`nest.ahead`)
 
 the nest is read (`nest.read`), its lanes chosen (`nest.width`) and each count of them emitted (`nest.emit`), the

@@ -21,7 +21,8 @@ Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md).
 | [`spread`](#spread) | make the lanes of value `v` of its scalar, where the level has one and no vector of it yet: a splat |
 | [`lanes_of`](#lanes_of) | the vector of value `v`, made of its scalar where the level has none |
 | [`twinned`](#twinned) | note that access `to` of the level stands for access `from` of the nest |
-| [`copied`](#copied) | copy instruction `i` of the nest where the builder is, reading and giving the values of `r` |
+| [`stated`](#stated) | what the lanes state of the alignment of load `i`'s address: what it states, or what is proved where that is less (`Nest.aligned`) |
+| [`copied`](#copied) | copy instruction `i` of the nest where the builder is, ahead of the lanes' turns, reading and giving the values of `r` |
 
 ---
 
@@ -93,11 +94,23 @@ pub fun twinned(e: *Lanes, from: Instruction, to: Instruction) err[mirl.pass.ref
 
 note that access `to` of the level stands for access `from` of the nest
 
+### stated
+
+```mach
+pub fun stated(x: *Run, nest: *Nest, i: Instruction) u64
+```
+
+what the lanes state of the alignment of load `i`'s address: what it states, or what is proved where that is less
+(`Nest.aligned`)
+
 ### copied
 
 ```mach
-pub fun copied(x: *Run, st: *Site, e: *Lanes, i: Instruction, r: *Remap) err[mirl.pass.refusal.Error]
+pub fun copied(x: *Run, nest: *Nest, st: *Site, e: *Lanes, i: Instruction, r: *Remap) err[mirl.pass.refusal.Error]
 ```
 
-copy instruction `i` of the nest where the builder is, reading and giving the values of `r`
+copy instruction `i` of the nest where the builder is, ahead of the lanes' turns, reading and giving the values of `r`.
+a copy in an inner loop the lanes part in runs for a lane past its last trip, which need not hold to what the source
+states of its operands. so it states what an access does and nothing its operation alone takes
+(`mirl.transform.emit.access_flags`), as the vectors do (`mirl.build.builder.derive`)
 
