@@ -10,7 +10,8 @@ values the inner loop left in that loop's place (`taken`). those of one value fo
 frame, which the vector is stored to and each lane loads its own of.
 
 where the lanes part the inner loop stands in that trip too. a lane still in it goes round the rest of its trips there,
-and one that left enters what runs after it where it left to (`resumed`).
+and one that left enters what runs after it where it left to (`resumed`). what of the trip's start that loop alone reads
+is made only for a lane still in it (`lowered`).
 
 Source: [`src/opt/vectorise/nest/turn.mach`](../../../../../src/opt/vectorise/nest/turn.mach)
 
