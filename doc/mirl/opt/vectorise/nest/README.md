@@ -26,5 +26,6 @@ The directory's root module is [`mirl.opt.vectorise.nest`](../nest.md).
 | [`read`](read.md) | reading a loop as a nest whose outer trips may run in lanes |
 | [`turn`](turn.md) | the lanes of a nest taking turns, one level at a time (`mirl.opt.vectorise.nest.ahead`) |
 | [`way`](way.md) | how each value of a nest differs from one outer trip to the next |
+| [`why`](why.md) | why the outer trips of a nest run in no lanes: the reasons the nest form gives a remark (`mirl.target.remark.Missed.nest`) |
 | [`width`](width.md) | how many outer trips of a nest run side by side |
 

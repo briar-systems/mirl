@@ -13,8 +13,11 @@ its own, and the program may not tell. so ahead of the turns a lane does three t
 
 - it computes. an operation that reads and writes nothing and cannot stop the program is seen by nobody
   (`mirl.opt.vectorise.nest.read.kept_back`).
-- it goes round the inner loop, which steps by one up to a limit its header tests on every trip, so it ends, whatever
-  other ways out it has. one that may not would hide what the turns before it do.
+- it goes round the inner loop. that loop steps by one up to a limit its header tests on every trip, so it ends,
+  whatever other ways out it has, but it may take more trips than any program lives to see. so the lanes go round it no
+  longer than the program itself does, which holds where the program comes to every outer trip a group of lanes runs
+  (`mirl.opt.vectorise.nest.why.stopping`), so unless a turn ahead of one may stop the program or never come back. the
+  fault of an access is not counted, as it may come before or after what the lanes do (doc/ir.md 6.1).
 - it makes a plain load that no write of a turn may meet, whichever lane's (`met`). its fault is the one thing of it
   the program can see. the fault may come before or after any other plain access (doc/ir.md 6.1), so it holds no plain
   store of a turn back. anything else a turn does that is seen from outside comes first in the source: a trap, a call
@@ -27,7 +30,9 @@ its own, and the program may not tell. so ahead of the turns a lane does three t
 where the lanes part (`mirl.opt.vectorise.nest.parting`) the rule stands and two things it leant on do not: the lanes'
 inner loops end on different trips, and a lane may reach its turn with trips of its inner loop left.
 
-- the loop the lanes share still ends, as it does once every lane has left and each has a limit of its own.
+- the lanes go round until all but one have left, so for a later lane's count where it is the longer one. a turn that
+  may stop the program or never come back is refused wherever it does so. where all lanes run one count it may do so
+  after the inner loop, as the program goes round as often in the first lane's trip before it comes to that.
 - a lane past its last trip goes round with the others, doing what its source never does. so it only computes, nothing
   it computes may stop the program, and nobody reads it (`mirl.opt.vectorise.nest.parting.stray`). a load is made only
   where a lane still in makes it too, so it is of one address for all.

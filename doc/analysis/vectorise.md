@@ -388,11 +388,17 @@ relaxation is needed.
   lane's own goes through a slot of the frame, one that steps through a parameter. what the prefix makes for the inner loop
   alone is dead in a turn. where no vector can be made of what the loop needs of the prefix, as of a conversion the target
   has no packed form of, a value that steps or a load of any address, each lane makes its own scalars and a vector is built of
-  them (`nest.turn.apiece`). a lane may compute ahead of its turn, go round the inner loop, which always ends, and load
+  them (`nest.turn.apiece`). a lane may compute ahead of its turn, go round the inner loop, and load
   what no turn writes. a load that may fault comes ahead of nothing a turn does that is seen from outside: a trap, a call that
   may not return or that writes, a volatile or ordered access. so beside one of those its bytes and alignment are proved
   by its storage and its ranges, as by a slot or a global array and a bounded index (`nest.ahead.safe`). a nest a turn
   may leave is refused, as the loop over the lanes has no way out but its end.
+- The lanes go round an inner loop no longer than the program does (`nest.ahead.crossed`). it always ends, but a limit that
+  wraps makes of it more trips than any program lives to see, and a turn that stops the program or never comes back keeps
+  it from the outer trips after it. so what may do so (`nest.why.stopping`) is refused around an inner loop the lanes may
+  leave on different trips, and ahead of one they all leave on one trip, which the first lane's trip runs in the source too
+  before it comes to what stands after. a call is known to come back where the `effects` pass says so, and one whose callee
+  reads or writes memory counts as one that may trap, as a summary holds the fault of an access and a trap as one fact.
 - Where the inner loops of two lanes may run different counts of trips, by a way out a lane's own data decide or by a start
   or bound of its own, the lanes part (`nest.parting`). the loop they share carries a mask of the lanes still in
   (`nest.mask`), which each such way out clears by its comparison, in the order the source tests them. a lane that is out
@@ -431,9 +437,9 @@ relaxation is needed.
   address's width, or the wider counter's, as a narrow counter holds neither side. the nest also runs the outer
   trips the levels leave.
 
-Where the function asks for it, a nest not taken has a remark of why on its outer loop, beside the inner loop's own: what
-stopped the reading, or that the loop holds another and fits no form. in any other function a loop that holds another has
-none. Where a later pass runs the inner loop out, as the lane form (`mirl.opt.lanes`) and unrolling (`mirl.opt.unroll`) do
+Where the function asks for it, a nest not taken has a remark of its own (`remark.Missed.nest`) about its outer loop: what
+stopped the reading, each reason in `nest.why`, or that no form fits its loops. one that the inner loop stays scalar stands
+beside it and is about that loop's own trips. in any other function a loop that holds another has none. Where a later pass runs the inner loop out, as the lane form (`mirl.opt.lanes`) and unrolling (`mirl.opt.unroll`) do
 one of few trips, the outer loop is left an innermost one, and its remark says that it held a loop when the vectoriser
 read it and names that loop's branch (`remark_nests`). The driver drops it where the inner loop is still there at the
 end of the run. A loop with a vector form inside it has none.
@@ -469,7 +475,7 @@ access statements, the frame's extents, the public ranges of slots and the calle
   of its trips, so the access statements stay true, and with them every public range of a slot the trips wrote.
   the pass makes no slot and no call, so the frame's extents and the callees' declarations do not change.
 
-- a nest is never taken, as its lanes test counts and addresses the scalar loops did not.
+- a nest is never taken, as its lanes test counts and addresses the scalar loops did not. its remark says so.
 
 Cost: per loop one look at its header and latch and their uses, one walk of the memory analysis per stream
 of distinct bases, and a constant number of instructions made per stream of a loop it takes. it reads the loops, the
