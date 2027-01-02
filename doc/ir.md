@@ -431,7 +431,7 @@ Nothing the vectoriser reads tells how uneven the counts are, so there it takes 
 | random 0 to 255 | 0.52 | 0.34 |
 | one in 4 runs 256, the rest none | 0.79 | 0.64 |
 | one in 8 runs 256, the rest none | 0.91 | 0.82 |
-| LangBench's mandelbrot | 0.29 | 0.16 |
+| LangBench's mandelbrot | 0.30 | 0.16 |
 
 So on x86-64 it wins from 6 trips where all run one count, and from a mean of about 12 where they are random. On x86-64-v3 it wins from 4 trips of one count, and at every mean measured, from 0.5 to 16, where they are random, as the scalar nest's branches are then mispredicted. Where the inner loops share one limit, the nest is entered only where lanes that all run to it would pay.
 
