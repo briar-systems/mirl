@@ -332,6 +332,10 @@ decorators
                             or each innermost one must be, `require`; no call
                             of it is expanded, and none into a `never` one
                             (see ir.md 6.8)
+  #[vectorise(uneven)]      the outer trips of a function's loop nests may
+                            run in lanes, and no call of it is expanded. a
+                            statement of its own, which may stand beside
+                            `require` (see ir.md 6.8)
   #[branching]              a function's branches are never if-converted, and
                             no call of it is expanded (see ir.md 6.8)
   #[cold]                   a call of a function is rare: its callers' blocks

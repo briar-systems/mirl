@@ -333,8 +333,9 @@ the choice of a plan (`choose.choose`) at a value no accumulator holds, an opera
 of or a store too close to another access. the remark names that operation, load or store and its place
 (`mirl.target.remark.Stop`), as the loop's own line tells little of which statement is in the way.
 
-A loop around one that stays scalar may have its own trips run side by side (`mirl.opt.vectorise.nest`). the visit asks it
-of a nest once no innermost loop is left to take, so an inner loop that runs in lanes keeps them, and a nest
+A loop around one that stays scalar may have its own trips run side by side (`mirl.opt.vectorise.nest`), only in a
+function that states it may (`FunctionData.uneven`, doc/ir.md 6.8). in any other no nest is read or straightened for it,
+so the form adds nothing to what such a function compiles to or takes to compile. the visit asks it of a nest once no innermost loop is left to take, so an inner loop that runs in lanes keeps them, and a nest
 `mirl.opt.jam` or `mirl.opt.fields` takes is theirs, as both run earlier. it takes what no lane of the inner loop can,
 a float sum above all: lane k runs the whole inner loop for outer trip k, so each sum keeps the source's order and no
 relaxation is needed.
@@ -347,7 +348,9 @@ relaxation is needed.
 - Each value differs by outer trip in one of four ways (`nest.way`): the same on every trip, a constant step further on
   each, a value for each lane, or carried from the trip before. a nest that reads a carried one is refused, so a total over
   the outer loop stays scalar. one that is the same or steps stays a scalar, the first lane's. one that is the same
-  becomes a vector where a step reads it as one, and a nest where a step reads a value that steps so is refused. a level
+  becomes a vector where a step reads it as one. the reading refuses a nest whose lanes would read as a vector a value
+  that steps, or one no vector holds, as an unspecified value a store writes (`nest.read.unvectored`, `base.unlaned`), so
+  none fails once its lanes are made. a step is a number of the width of what takes it, where more is cut off. a level
   moves one that steps by the step times its lanes: an integer wraps in its own type, and an address moves by a number of
   its own width, as the outer counter may be too narrow to hold that many.
 - Each part runs as vectors: it only computes and loads, and the suffix stores. every access is plain, and its address is
@@ -379,8 +382,9 @@ relaxation is needed.
   address's width, or the wider counter's, as a narrow counter holds neither side. the nest also runs the outer
   trips the levels leave.
 
-A nest read and not taken has a remark of why on its outer loop, beside the inner loop's own. an outer loop of another
-shape has none while it holds a loop. Where a later pass runs the inner loop out, as the lane form (`mirl.opt.lanes`) and unrolling (`mirl.opt.unroll`) do
+Where the function asks for it, a nest not taken has a remark of why on its outer loop, beside the inner loop's own: what
+stopped the reading, or that the loop holds another and fits no form. in any other function a loop that holds another has
+none. Where a later pass runs the inner loop out, as the lane form (`mirl.opt.lanes`) and unrolling (`mirl.opt.unroll`) do
 one of few trips, the outer loop is left an innermost one, and its remark says that it held a loop when the vectoriser
 read it and names that loop's branch (`remark_nests`). The driver drops it where the inner loop is still there at the
 end of the run. A loop with a vector form inside it has none.
