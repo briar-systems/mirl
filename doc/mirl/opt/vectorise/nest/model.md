@@ -16,6 +16,7 @@ Uses types from [`mirl.target.remark`](../../../target/remark.md).
 | [`Way`](#way) | `tag` | how a value of a nest differs from one outer trip to the next |
 | [`Part`](#part) | `rec` | the instructions of one part of an outer trip, its branches aside |
 | [`Clash`](#clash) | `rec` | a store after the inner loop and another access of the nest that a test ahead of the nest holds apart |
+| [`Turn`](#turn) | `rec` | what each lane of a nest runs in its turn, the lanes one after the other, once the inner loop has run for all of them: the outer trip as it is, with what the inner loop left in that loop's place |
 | [`Nest`](#nest) | `rec` | a nest the form may take |
 | [`Reading`](#reading) | `tag` | what reading a loop as a nest found |
 | [`Work`](#work) | `rec` | the instructions of a part of a nest, over `COPIED` trips of it, as the unroller copies either form of the inner loop |
@@ -88,6 +89,24 @@ a store after the inner loop and another access of the nest that a test ahead of
 | `wrote` | `Reach` | the bytes the store may reach over the whole nest |
 | `met` | `Reach` | those the other may |
 
+### Turn
+
+```mach
+pub rec Turn {
+    blocks: std.collections.vector.Vector[Block];
+    given:  std.collections.vector.Vector[Value];
+}
+```
+
+what each lane of a nest runs in its turn, the lanes one after the other, once the inner loop has run for all of them: the
+outer trip as it is, with what the inner loop left in that loop's place. so the prefix is run again for what the
+blocks read of it, and whatever it does that the inner loop needs nothing of is done there alone
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `blocks` | `std.collections.vector.Vector[Block]` | the blocks after the inner loop, which the lane runs as they are |
+| `given` | `std.collections.vector.Vector[Value]` | the parameters of the inner loop the blocks read |
+
 ### Nest
 
 ```mach
@@ -99,9 +118,12 @@ pub rec Nest {
     leaving: usize;
     prefix:  Block;
     suffix:  Block;
+    turn:    opt[Turn];
     next:    std.collections.vector.Vector[Way];
     ways:    std.collections.map.Map[Value, Way];
     before:  Part;
+    lent:    std.collections.vector.Vector[Value];
+    apiece:  bool;
     within:  Part;
     after:   Part;
     clashes: std.collections.vector.Vector[Clash];
@@ -118,10 +140,13 @@ a nest the form may take
 | `inner` | `Shape` | the inner loop's, whose start and bound are one for every outer trip |
 | `leaving` | `usize` | the edge of the inner header's branch that leaves the inner loop |
 | `prefix` | `Block` | the block ahead of the inner loop, which runs on into the inner header |
-| `suffix` | `Block` | the block after it, the outer loop's latch |
+| `suffix` | `Block` | the block the inner loop leaves to. it is the outer loop's latch where the lanes run it together |
+| `turn` | `opt[Turn]` | what each lane runs in its turn, none where the lanes run the suffix together |
 | `next` | `std.collections.vector.Vector[Way]` | for each parameter of the outer header, how it moves |
 | `ways` | `std.collections.map.Map[Value, Way]` | how each value of the nest differs by outer trip |
-| `before` | `Part` | what the prefix runs |
+| `before` | `Part` | what the prefix runs ahead of the inner loop: all of it, or where the lanes take turns what that loop needs |
+| `lent` | `std.collections.vector.Vector[Value]` | what the inner loop reads as vectors that is made ahead of it and is not one value on every outer trip, where the lanes take turns |
+| `apiece` | `bool` | the lanes take turns and no vectors can be made of the prefix, so each lane makes its own scalars of it |
 | `within` | `Part` | what a trip of the inner loop runs |
 | `after` | `Part` | what the suffix runs |
 | `clashes` | `std.collections.vector.Vector[Clash]` | the accesses a test ahead of the nest holds apart |
@@ -167,6 +192,7 @@ the instructions of a part of a nest, over `COPIED` trips of it, as the unroller
 ```mach
 pub rec Level {
     count:  u32;
+    apiece: bool;
     before: Plan;
     within: Plan;
     after:  Plan;
@@ -180,6 +206,7 @@ a nest planned at one count of lanes
 | Field | Type | |
 | :--- | :--- | :--- |
 | `count` | `u32` | the lanes, one outer trip each |
+| `apiece` | `bool` | each lane makes its own scalars of the prefix, and `before` is empty |
 | `before` | `Plan` | the plan of the prefix |
 | `within` | `Plan` | the plan of the inner trip |
 | `after` | `Plan` | the plan of the suffix |
