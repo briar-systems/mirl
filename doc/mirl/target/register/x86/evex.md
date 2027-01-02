@@ -50,6 +50,7 @@ Source: [`src/target/register/x86/evex.mach`](../../../../../src/target/register
 | `E_SUB_W32` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_SUB_W64` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_AND` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_AND_NOT` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_OR` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_XOR` | `[1]Emit` | `[1]Emit{...}` |  |
 | `E_NOT` | `[1]Emit` | `[1]Emit{...}` |  |

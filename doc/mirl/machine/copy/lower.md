@@ -78,7 +78,7 @@ Uses types from [`mirl.machine.alloc.live`](../alloc/live.md), [`mirl.machine.al
 pub rec Request {
     at:        *Locations;
     context:   *masc.core.state.Context;
-    clobbered: Slice[masc.core.register.Id];
+    clobbered: Lost;
     allowed:   Slice[Physical];
     pool:      Slice[masc.core.register.Id];
     code:      *Admitted;
@@ -92,7 +92,7 @@ what the lowering reads beside the framed function
 | :--- | :--- | :--- |
 | `at` | `*Locations` | the locations of the target |
 | `context` | `*masc.core.state.Context` | the selection's context, whose view of the registers fixes each location's storage |
-| `clobbered` | `Slice[masc.core.register.Id]` | the registers a call clobbers, which a function writes freely |
+| `clobbered` | `Lost` | what a call leaves undefined, which a function writes freely where the call leaves none of it |
 | `allowed` | `Slice[Physical]` | the locations the allocator was allowed to assign |
 | `pool` | `Slice[masc.core.register.Id]` | the allowed registers of a class holding the stack pointer's values, which the frame code may scavenge and a move between memory may borrow |
 | `code` | `*Admitted` | the target's frame code bound to the selection, which loads and stores a slot |
