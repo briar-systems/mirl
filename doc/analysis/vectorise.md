@@ -125,9 +125,10 @@ a test of ranges instead uses each complete starting index. neither forms a poin
 address need not be valid where no trip runs. the test stands ahead of the outermost loop that fixes its operands,
 including the count for a copy, so a nest need not test again on every entry of its inner loop.
 
-A copy loop loads one element of a source and stores it, itself or declassified, to the same element of a destination.
-a fill loop stores one value the loop does not define whose bytes are all one byte: any byte, or a constant integer or
-float whose encoding is as wide as its type's size and is one byte repeated (a float zero among them), so that its
+A copy loop loads one element of a source and stores the bytes it read, each operation between leaving them as they are
+(`unmoved`: a declassification, and the zero extension of an `i1` to a byte), to the same element of a destination.
+a fill loop stores one value the loop does not define whose bytes are all one byte: any byte, an `i1`, whose byte is
+its zero extension, or a constant integer or float whose encoding is as wide as its type's size and is one byte repeated (a float zero among them), so that its
 store writes that byte to every byte of the element in any byte order. ahead of the header the loop is entered through
 new blocks: where the loop runs at least one trip (its own compare of the start against the bound), a copy of `trip *
 size` bytes from the start of the source to the start of the destination, or a fill of them, stands for the loop,
@@ -159,6 +160,15 @@ blends as patterns of it. an extension of a condition is its mask, or the mask's
 (`spread`), and a sum of zero extended conditions subtracts the mask itself (`tallied`). a loop that loads nothing and
 stores a value it does not define that no fill writes is one too: each vector stores the splat of that value, every
 lane the bytes a trip stored.
+
+An `i1` in memory is a byte that holds 0 or 1, and a load from any other byte is undefined (section 2.1 of
+[the language](../ir.md)). so a lane holds a loaded `i1`, a splat of one and what is stored as one as that byte
+(`held_of`), on a target with registers for masks and on one without, and the loop's accesses are of bytes. its zero
+extension is the byte extended, and to a byte the vector loaded (`converted`). `and`, `or` and `xor` of two are those
+of the bytes, and a `not` is an exclusive or with 1, each again a byte of 0 or 1 (`bitwise`). a reader that needs every
+bit of the lane, a select, a sign extension or a sum under the `i1`, reads the mask of it: zero compared below the byte
+(`mask_by`). only what a comparison of the loop gives stands as its mask from the start. a signed comparison of two
+`i1`s, whose 1 is minus one, and an accumulator of one have no form of bytes here, and such a loop is left alone.
 
 Every vector of the loop holds the trip's lanes, one lane per trip: the most lanes of the loop's narrowest lane type the
 function's code holds on its widest unit (`mirl.target.vector.split_for`), a power of two of at least two, halved until
