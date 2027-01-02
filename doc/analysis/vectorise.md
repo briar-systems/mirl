@@ -343,8 +343,58 @@ the choice of a plan (`choose.choose`) at a value no accumulator holds, an opera
 of or a store too close to another access. the remark names that operation, load or store and its place
 (`mirl.target.remark.Stop`), as the loop's own line tells little of which statement is in the way.
 
-A loop around another is never taken itself, and has no remark while it holds one: the loop inside it has its own.
-Where a later pass runs the inner loop out, as the lane form (`mirl.opt.lanes`) and unrolling (`mirl.opt.unroll`) do
+A loop around one that stays scalar may have its own trips run side by side (`mirl.opt.vectorise.nest`), only in a
+function that states it may (`FunctionData.uneven`, doc/ir.md 6.8). in any other no nest is read or straightened for it,
+so the form adds nothing to what such a function compiles to or takes to compile. the visit asks it of a nest once no innermost loop is left to take, so an inner loop that runs in lanes keeps them, and a nest
+`mirl.opt.jam` or `mirl.opt.fields` takes is theirs, as both run earlier. it takes what no lane of the inner loop can,
+a float sum above all: lane k runs the whole inner loop for outer trip k, so each sum keeps the source's order and no
+relaxation is needed.
+
+- The nest is read (`nest.read`): an outer loop counted by its header, one block up to the inner loop (the prefix), an
+  inner loop with no exit but its header's and a start and a bound the outer loop does not define, so it has one count
+  for every lane, and one block after it (the suffix), entered from the inner header alone. the loops a form may take
+  are straightened first (`straighten_loops`), so a chain of blocks is one. either loop's compare is strict, as a closed
+  test of a constant already is (`mirl.opt.recount`).
+- Each value differs by outer trip in one of four ways (`nest.way`): the same on every trip, a constant step further on
+  each, a value for each lane, or carried from the trip before. a nest that reads a carried one is refused, so a total over
+  the outer loop stays scalar. one that is the same or steps stays a scalar, the first lane's. one that is the same
+  becomes a vector where a step reads it as one. the reading refuses a nest whose lanes would read as a vector a value
+  that steps, or one no vector holds, as an unspecified value a store writes (`nest.read.unvectored`, `base.unlaned`), so
+  none fails once its lanes are made. a step is a number of the width of what takes it, where more is cut off. a level
+  moves one that steps by the step times its lanes: an integer wraps in its own type, and an address moves by a number of
+  its own width, as the outer counter may be too narrow to hold that many.
+- Each part runs as vectors: it only computes and loads, and the suffix stores. every access is plain, and its address is
+  the same on every outer trip, for a load, or steps by one element, for a vector load or store. any other is refused, as
+  lanes that gather their values one at a time cost more than they save on short inner loops.
+- An operation that may stop the program (`instance.may_stop`) runs in lanes only where it reads the same on every outer
+  trip and no store and no load of an element for each lane comes ahead of it in the trip, the trips of the inner loop
+  counted in turn (`nest.read.halting`). so it stops in the first lane's trip, the first to run, with what the trips
+  before the level stored in memory and nothing more touched than that trip touches. after a store, that trip's own store
+  would be missing from memory, and after such a load a later lane may have faulted on an element no trip reaches. the
+  fault of an access alone may come before or after any other access (doc/ir.md 6.1), so it holds none back, and a call, a
+  volatile or atomic access and a kept write are refused outright.
+- The lanes load ahead of the stores of the trips before them, and store in turn, so each store is held apart from each
+  access an outer trip makes ahead of it: by the memory analysis, by a distance that is the same on every trip, or by a
+  test ahead of the nest of the bytes each may reach (`mirl.transform.reach`), one claim for each store
+  (`mirl.transform.overlap`). a distance counts only between two addresses the inner loop makes nothing of, as there each
+  trip has its own, and a run only for an access that does not read the inner counter after its loop, where the counter
+  stands past the values the loop's trips take.
+- The lanes double from two (`nest.width`) for as long as an inner trip's vectors take fewer instructions for each lane than
+  at the count before and the vectors it holds at once fit the target's registers, or each fills one. every count that pays
+  is a level, the widest first, and each level's block runs its lanes, its inner loop (`nest.emit.inner`) the scalar
+  count and compare of the first lane.
+- The nest is entered as it was where its trips fill no level, where a test ahead finds two accesses that may meet, and
+  where the trips save fewer instructions than are ahead of the levels (`nest.width.Chosen`). both sides are counted,
+  none is timed. a level saves what its lanes take as scalar trips less what it takes itself. each side takes its loop's
+  step, compare and branch once, for the inner loop once in two trips, as the unroller copies either form
+  (`choose.cheaper`). what only forms addresses is left out of both, as `mirl.opt.strength` leaves one step of it. ahead
+  of the levels are the counts, the runs and their compares, and the splats and constants. the counts are weighed at an
+  address's width, or the wider counter's, as a narrow counter holds neither side. the nest also runs the outer
+  trips the levels leave.
+
+Where the function asks for it, a nest not taken has a remark of why on its outer loop, beside the inner loop's own: what
+stopped the reading, or that the loop holds another and fits no form. in any other function a loop that holds another has
+none. Where a later pass runs the inner loop out, as the lane form (`mirl.opt.lanes`) and unrolling (`mirl.opt.unroll`) do
 one of few trips, the outer loop is left an innermost one, and its remark says that it held a loop when the vectoriser
 read it and names that loop's branch (`remark_nests`). The driver drops it where the inner loop is still there at the
 end of the run. A loop with a vector form inside it has none.
@@ -379,6 +429,8 @@ access statements, the frame's extents, the public ranges of slots and the calle
 - each vector access states what the scalar access it stands for stated (`as_origin`), covering exactly the bytes
   of its trips, so the access statements stay true, and with them every public range of a slot the trips wrote.
   the pass makes no slot and no call, so the frame's extents and the callees' declarations do not change.
+
+- a nest is never taken, as its lanes test counts and addresses the scalar loops did not.
 
 Cost: per loop one look at its header and latch and their uses, one walk of the memory analysis per stream
 of distinct bases, and a constant number of instructions made per stream of a loop it takes. it reads the loops, the

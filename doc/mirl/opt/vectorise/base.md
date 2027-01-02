@@ -21,6 +21,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.target.rema
 | [`scalar`](#scalar) | whether a type is a scalar integer or float, the types an element of a stream may be |
 | [`held_of`](#held_of) | the type the lanes of scalar `v` are held at: its own, and a byte for an i1, each lane 0 or 1, which is what memory holds of one (doc/ir.md, section 2.1) |
 | [`truth`](#truth) | whether a scalar is an i1 |
+| [`unlaned`](#unlaned) | why value `v`, which an access loads or stores, can be no lane of a vector, none where it can |
 | [`in_ops`](#in_ops) | whether instruction `i` is one of the latch's operations the vector loop carries |
 | [`op_of`](#op_of) | the instruction of the latch whose one result a value is, none for any other value |
 
@@ -131,6 +132,15 @@ pub fun truth(x: *Run, v: Value) bool
 ```
 
 whether a scalar is an i1
+
+### unlaned
+
+```mach
+pub fun unlaned(x: *Run, v: Value) opt[str]
+```
+
+why value `v`, which an access loads or stores, can be no lane of a vector, none where it can. every form the pass makes
+asks this of each value an access moves, so none makes a vector of one that has none
 
 ### in_ops
 

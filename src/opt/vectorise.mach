@@ -1,7 +1,8 @@
 # loop vectorisation, the pass `VECTORISE`: `visit` sweeps a function's loops, and each loop gets one attempt
 # (`attempt`): the loop taken in a vector form (`mirl.opt.vectorise.loop.take`), or else a search extracted from it
-# and taken (`mirl.opt.vectorise.search.extract`), and its outcome is reported once. the forms, their plans and the
-# code they generate sit in the modules under `mirl.opt.vectorise`, and the design is in doc/analysis/vectorise.md
+# and taken (`mirl.opt.vectorise.search.extract`), and its outcome is reported once. a loop around one that stays scalar
+# may run its own trips side by side instead (`take_nest`). the forms, their plans and the code they generate sit in the
+# modules under `mirl.opt.vectorise`, and the design is in doc/analysis/vectorise.md
 
 use mirl.ir.body;
 use mirl.ir.cfg.loops;
@@ -25,10 +26,14 @@ use mirl.opt.vectorise.model.Outcome;
 use mirl.opt.vectorise.model.Run;
 use mirl.opt.vectorise.model.Search;
 use mirl.opt.vectorise.model.Shape;
+use mirl.opt.vectorise.nest;
 use mirl.opt.vectorise.search.extract;
 use mirl.opt.vectorise.shape.frame_of;
+use mirl.opt.vectorise.shape.framed;
 use mirl.opt.vectorise.shape.shape_of;
 use mirl.pass.analysis;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Counted;
 use mirl.pass.analysis.induction.Inductions;
 use mirl.pass.analysis.memory.Memory;
 use mirl.pass.cache;
@@ -51,6 +56,7 @@ use mirl.target.remark;
 use mirl.transform.number;
 use std.allocator;
 use std.allocator.arena;
+use std.collections.map;
 use std.collections.slice.Slice;
 use std.collections.vector;
 use std.types.bool.bool;
@@ -76,6 +82,7 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     val c:      *Context      = u.context;
     val stated: *FunctionData = ?c.m.functions.data[u.f].data;
     if (sel stated.vectorising.never) { ret res[bool, refusal.Error].ok{false}; }
+    val nests:    bool                 = stated.uneven;
     var ar:       arena.Arena;
     val err_made: err[allocator.Error] = arena.init(?ar, c.m.a, 0);
     if (sel err_made.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{err_made.err}}; }
@@ -89,8 +96,12 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
     if (sel res_byte.err) { ret res[bool, refusal.Error].err{refusal.Error.ir{module.Error.types{res_byte.err}}}; }
     var refused: vector.Vector[Block] = vector.init[Block](c.m.a);
     fin { vector.dnit[Block](?refused); }
-    var taken: vector.Vector[Block] = vector.init[Block](c.m.a);
-    fin { vector.dnit[Block](?taken); }
+    var taken: map.Map[Block, bool] = map.init[Block, bool](c.m.a);
+    fin { map.dnit[Block, bool](?taken); }
+    var asked: map.Map[Block, bool] = map.init[Block, bool](c.m.a);
+    fin { map.dnit[Block, bool](?asked); }
+    var lanes: map.Map[Block, bool] = map.init[Block, bool](c.m.a);
+    fin { map.dnit[Block, bool](?lanes); }
     val made:    usize = c.m.functions.data[u.f].body.blocks.len;
     var changed: bool  = false;
     var more:    bool  = true;
@@ -108,7 +119,7 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
         val res_held: res[cache.Set, refusal.Error] = cache.pin(c.cache, u.f, analysis.OF_LOOPS | analysis.OF_INDUCTIONS);
         if (sel res_held.err) { ret res[bool, refusal.Error].err{res_held.err}; }
         var y:          Run                      = Run{c: c, f: u.f, l: lp, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), mem: nil, a: ?scratch, nans: res_nans.ok, search: opt[Search].none{}, byte: res_byte.ok, was: res_held.ok};
-        val res_joined: res[bool, refusal.Error] = straighten_loops(?y, res_ind_first.ok);
+        val res_joined: res[bool, refusal.Error] = straighten_loops(?y, res_ind_first.ok, nests);
         cache.unpin(c.cache, res_held.ok);
         if (sel res_joined.err) { ret res_joined; }
         if (res_joined.ok) {
@@ -130,7 +141,12 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
         var x: Run = Run{c: c, f: u.f, l: lp, layout: layout.of(c.t, ?c.m.types, basis.context_of(c.basis)), mem: res_memory_of.ok, a: ?scratch, nans: res_nans.ok, search: opt[Search].none{}, byte: res_byte.ok, was: res_was.ok};
         var n: u32 = 0;
         for (!more && n < loops.count(x.l)) {
-            val head:         Block              = loops.loop(x.l, n).header;
+            # neither the inner loop of a taken nest's lanes nor the one of the trips they leave is a loop to take
+            val head: Block = loops.loop(x.l, n).header;
+            if (headed(?lanes, head)) {
+                n = n + 1;
+                cnt;
+            }
             val ends:         Instruction        = body_of(?x).blocks.data[head].last;
             val err_remarked: err[refusal.Error] = remark_scalar(?x, res_inductions_of.ok, n, ?taken, made);
             if (sel err_remarked.err) { ret res[bool, refusal.Error].err{err_remarked.err}; }
@@ -148,11 +164,68 @@ fun visit(u: *Unit) res[bool, refusal.Error] {
             n = n + 1;
         }
         if (!more) {
-            val err_nested: err[refusal.Error] = remark_nests(?x, made);
+            val err_nested: err[refusal.Error] = remark_nests(?x, ?taken, ?asked, made, nests);
             if (sel err_nested.err) { ret res[bool, refusal.Error].err{err_nested.err}; }
+            if (!nests)             { brk; }
+            val res_nest: res[bool, refusal.Error] = take_nest(?x, res_inductions_of.ok, ?taken, ?asked, ?lanes, made);
+            if (sel res_nest.err) { ret res_nest; }
+            if (res_nest.ok) {
+                changed = true;
+                more    = true;
+                did(c, u.f, 1);
+            }
         }
     }
     ret res[bool, refusal.Error].ok{changed};
+}
+
+# run the outer trips of the first loop around another that the nest form takes in lanes (`mirl.opt.vectorise.nest`),
+# answering whether there was one. the visit asks it only of a function that lets them (`FunctionData.uneven`), and once
+# no innermost loop is left to take, so a loop whose inner one runs in lanes already keeps them. it asks it of no loop it
+# took or whose inner loop the pass took, nor of one the pass made, whose blocks start at `made`. a loop it does not take
+# is in `asked` from then on and not asked again this visit. the inner loops of the lanes it makes and the one of the nest
+# it leaves, which was asked before, are in `lanes`
+fun take_nest(x: *Run, ind: *Inductions, taken: *map.Map[Block, bool], asked: *map.Map[Block, bool], lanes: *map.Map[Block, bool], made: usize) res[bool, refusal.Error] {
+    val b: *Body = body_of(x);
+    var n: u32   = 0;
+    for (n < loops.count(x.l)) {
+        val inside: Slice[u32] = loops.children(x.l, n);
+        val head:   Block      = loops.loop(x.l, n).header;
+        n = n + 1;
+        if (inside.size != 1 || headed(asked, head) || headed(taken, head) || holds_made(x, n - 1, made)) { cnt; }
+        val inner: Block = loops.loop(x.l, inside.data[0]).header;
+        if (headed(taken, inner)) { cnt; }
+
+        val ends:      Instruction              = b.blocks.data[head].last;
+        val inner_end: Instruction              = b.blocks.data[inner].last;
+        val res_taken: res[bool, refusal.Error] = nest.take(x, ind, n - 1, lanes);
+        if (sel res_taken.err) { ret res_taken; }
+        if (res_taken.ok) {
+            val err_outer: err[refusal.Error] = report_taken(x, head, ends, taken);
+            if (sel err_outer.err) { ret res[bool, refusal.Error].err{err_outer.err}; }
+            val err_inner: err[refusal.Error] = report_taken(x, inner, inner_end, taken);
+            if (sel err_inner.err) { ret res[bool, refusal.Error].err{err_inner.err}; }
+            val err_left: err[refusal.Error] = head_in(lanes, inner);
+            if (sel err_left.err) { ret res[bool, refusal.Error].err{err_left.err}; }
+            ret res_taken;
+        }
+        val err_asked: err[refusal.Error] = head_in(asked, head);
+        if (sel err_asked.err) { ret res[bool, refusal.Error].err{err_asked.err}; }
+    }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# whether a set of loops holds the one headed by `head`
+fun headed(set: *map.Map[Block, bool], head: Block) bool {
+    var key: Block = head;
+    ret map.contains[Block, bool](set, ?key);
+}
+
+# add the loop headed by `head` to a set of loops
+fun head_in(set: *map.Map[Block, bool], head: Block) err[refusal.Error] {
+    val res_kept: res[bool, allocator.Error] = map.insert[Block, bool](set, head, true);
+    if (sel res_kept.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_kept.err}}; }
+    ret err[refusal.Error].ok{};
 }
 
 # one attempt on a loop: the loop taken as it stands, or else a search extracted from it and taken
@@ -172,11 +245,9 @@ fun attempt(x: *Run, ind: *Inductions, n: u32, refused: *vector.Vector[Block]) r
 # report that the loop headed by `head`, which ended in `ends` before it was taken, was taken: its remark is
 # withdrawn, and its header, whose loop now runs only the trips the vector form leaves, is given none again this
 # visit. both are read before the attempt, which may drop the loops the run read
-fun report_taken(x: *Run, head: Block, ends: Instruction, taken: *vector.Vector[Block]) err[refusal.Error] {
+fun report_taken(x: *Run, head: Block, ends: Instruction, taken: *map.Map[Block, bool]) err[refusal.Error] {
     withdrawn(x.c, remark.Missed.vectorise{}, x.f, ends);
-    val res_pushed: res[usize, allocator.Error] = vector.push[Block](taken, head);
-    if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
-    ret err[refusal.Error].ok{};
+    ret head_in(taken, head);
 }
 
 # the loop is not one the pass counts
@@ -193,15 +264,10 @@ val BRANCHED: str = "the loop's body branches or joins within a trip, other than
 # the run is done (`mirl.pass.driver`). a loop the pass took this visit, whose own instructions now run the trips its
 # vector form leaves, has none, and neither has a loop the pass made, whose blocks start at `made`. nothing where the
 # build asks for no remarks
-fun remark_scalar(x: *Run, ind: *Inductions, n: u32, taken: *vector.Vector[Block], made: usize) err[refusal.Error] {
+fun remark_scalar(x: *Run, ind: *Inductions, n: u32, taken: *map.Map[Block, bool], made: usize) err[refusal.Error] {
     if (!remarking(x.c) || loops.children(x.l, n).size != 0) { ret err[refusal.Error].ok{}; }
     val head: Block = loops.loop(x.l, n).header;
-    if (head::usize >= made) { ret err[refusal.Error].ok{}; }
-    var k: usize = 0;
-    for (k < taken.len) {
-        if (taken.data[k] == head) { ret err[refusal.Error].ok{}; }
-        k = k + 1;
-    }
+    if (head::usize >= made || headed(taken, head)) { ret err[refusal.Error].ok{}; }
     var cause:     remark.Cause = remark.whole(UNFORMED);
     val opt_frame: opt[Frame]   = frame_of(x, ind, n);
     val opt_shape: opt[Shape]   = shape_of(x, ind, n);
@@ -215,23 +281,32 @@ fun remark_scalar(x: *Run, ind: *Inductions, n: u32, taken: *vector.Vector[Block
 # the loop held another when the pass read it, whether or not a later pass runs that one out
 val NESTED: str = "the loop holds another loop, and the vectoriser takes innermost loops alone";
 
+# and the function lets the outer trips of its nests run in lanes, but this is no nest they may
+val UNNESTED: str = "the loop holds another loop, and no form the vectoriser makes of a nest fits it";
+
 # give each loop that holds another the remark it keeps where a later pass runs out the loops inside it (`mirl.opt.lanes`,
 # `mirl.opt.unroll`), which leaves it an innermost loop the pass never read as one. it is stopped by the branch of the
 # first loop inside it. the driver drops the remark of one that still holds a loop once the run is done
 # (`mirl.pass.driver`). a loop that holds a block the pass made, so a vector form, has none. nothing where the build
 # asks for no remarks
 # ---
-# x:    the pass's run over the function, whose loops it takes no more of
-# made: the first block the pass made
-fun remark_nests(x: *Run, made: usize) err[refusal.Error] {
+# x:     the pass's run over the function, whose loops it takes no more of
+# taken: the loops the pass took, which have none
+# asked: the loops a nest's own reason was given for, which keep it
+# made:  the first block the pass made
+# nests: whether the function lets the outer trips of a nest run in lanes
+fun remark_nests(x: *Run, taken: *map.Map[Block, bool], asked: *map.Map[Block, bool], made: usize, nests: bool) err[refusal.Error] {
     if (!remarking(x.c)) { ret err[refusal.Error].ok{}; }
+    var why: str = NESTED;
+    if (nests) { why = UNNESTED; }
     val b: *Body = body_of(x);
     var n: u32   = 0;
     for (n < loops.count(x.l)) {
         val inner: Slice[u32] = loops.children(x.l, n);
-        if (inner.size != 0 && !holds_made(x, n, made)) {
+        val head:  Block      = loops.loop(x.l, n).header;
+        if (inner.size != 0 && !headed(taken, head) && !headed(asked, head) && !holds_made(x, n, made)) {
             val stop:      Instruction          = b.blocks.data[loops.loop(x.l, inner.data[0]).header].last;
-            val err_given: err[allocator.Error] = remarked(x.c, remark_of(x, n, remark.stopped(NESTED, b, stop)));
+            val err_given: err[allocator.Error] = remarked(x.c, remark_of(x, n, remark.stopped(why, b, stop)));
             if (sel err_given.err) { ret err[refusal.Error].err{refusal.Error.alloc{err_given.err}}; }
         }
         n = n + 1;
@@ -250,28 +325,36 @@ fun holds_made(x: *Run, n: u32, made: usize) bool {
     ret false;
 }
 
-# straighten every loop a form may take (`straighten`), only those `frame_of` accepts, so a loop the pass can never
-# take keeps its blocks and their order. the loops are read first and the joins made after, as a join leaves the
-# loops read true of the blocks left
+# straighten every loop a form may take (`straighten`), only those `frame_of` accepts and, where a nest may be taken, those
+# of a frame around one it accepts, so a loop the pass can never take keeps its blocks and their order. the loops are read first and the joins
+# made after, as a join leaves the loops read true of the blocks left
 # ---
-# x:   the pass's run over the function, its memory analysis not read
-# ind: the function's inductions
-# ret: whether it joined any block, or why it was refused
-fun straighten_loops(x: *Run, ind: *Inductions) res[bool, refusal.Error] {
-    var framed: vector.Vector[u32] = vector.init[u32](x.a);
-    var j:      u32                = 0;
+# x:     the pass's run over the function, its memory analysis not read
+# ind:   the function's inductions
+# nests: whether the function lets the outer trips of a nest run in lanes
+# ret:   whether it joined any block, or why it was refused
+fun straighten_loops(x: *Run, ind: *Inductions, nests: bool) res[bool, refusal.Error] {
+    var kept: vector.Vector[u32] = vector.init[u32](x.a);
+    var j:    u32                = 0;
     for (j < loops.count(x.l)) {
-        val opt_frame: opt[Frame] = frame_of(x, ind, j);
+        val inside:    Slice[u32] = loops.children(x.l, j);
+        var opt_frame: opt[Frame] = frame_of(x, ind, j);
+        var opt_inner: opt[Frame] = opt[Frame].none{};
+        if (nests && inside.size == 1) { opt_inner = frame_of(x, ind, inside.data[0]); }
+        if (sel opt_inner.some) {
+            val opt_headed: opt[Counted] = induction.headed(ind, body_of(x), x.l, j);
+            if (sel opt_headed.some) { opt_frame = framed(x, ind, j, opt_headed.some); }
+        }
         if (sel opt_frame.some) {
-            val res_pushed: res[usize, allocator.Error] = vector.push[u32](?framed, j);
+            val res_pushed: res[usize, allocator.Error] = vector.push[u32](?kept, j);
             if (sel res_pushed.err) { ret res[bool, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
         }
         j = j + 1;
     }
     var joined: bool  = false;
     var f:      usize = 0;
-    for (f < framed.len) {
-        val res_joined: res[bool, refusal.Error] = straighten(x, framed.data[f]);
+    for (f < kept.len) {
+        val res_joined: res[bool, refusal.Error] = straighten(x, kept.data[f]);
         if (sel res_joined.err) { ret res_joined; }
         joined = joined || res_joined.ok;
         f      = f + 1;

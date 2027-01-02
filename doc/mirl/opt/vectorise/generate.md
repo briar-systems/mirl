@@ -12,10 +12,15 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | :--- | :--- |
 | [`vector_type`](#vector_type) | the vector of a lane type and count |
 | [`as_origin`](#as_origin) | the next instructions read as `origin` and carry its flags |
+| [`filled`](#filled) | `c` lanes of scalar `one`, which stands for value `v`, each held as the vector loop holds `v` (`held_of`), made where the builder is |
+| [`splat`](#splat) | a splat of `v` at `c` lanes where the loop does not define it and none was made, made where the builder is |
+| [`constants`](#constants) | the vector of each constant of a plan at `c` lanes, in its order, made where the builder is |
+| [`splats_read`](#splats_read) | a splat of each value the loop does not define that a step of a plan reads (`splat`), made where the builder is |
 | [`splats`](#splats) | start a level with one splat per invariant operand or stored value and the plan's constants in order |
 | [`vector_align`](#vector_align) | the alignment a vector of `c` lanes of stream `a` states at an index the loop's start plus a whole number of `c` lanes: the stream's safe element alignment (`Stream.align`), raised to what the base's alignment, the index's constant and a constant start prove of the vector's first byte, at most the vector's size |
 | [`load_vector`](#load_vector) | the vector of `c` lanes load `a` reads at index `at`, made where the builder is, `phased` as `lanes_body` reads it |
 | [`slide`](#slide) | the shuffle taking lanes `by` onward of `low` and `high` joined, `c` of them: the slide of `mirl.ir.form` |
+| [`steps_made`](#steps_made) | the steps of a plan at `c` lanes, made where the builder is, each vector noted for the value it stands for |
 | [`lanes_body`](#lanes_body) | the vector form of the trip's loads, the plan's steps and the trip's stores at index `at`, made where the builder is |
 
 ---
@@ -37,6 +42,39 @@ pub fun as_origin(x: *Run, st: *Site, origin: Instruction)
 ```
 
 the next instructions read as `origin` and carry its flags
+
+### filled
+
+```mach
+pub fun filled(x: *Run, st: *Site, v: Value, one: Value, c: u32) res[Value, mirl.pass.refusal.Error]
+```
+
+`c` lanes of scalar `one`, which stands for value `v`, each held as the vector loop holds `v` (`held_of`), made where
+the builder is
+
+### splat
+
+```mach
+pub fun splat(x: *Run, n: u32, st: *Site, v: Value, c: u32, into: *Made) err[mirl.pass.refusal.Error]
+```
+
+a splat of `v` at `c` lanes where the loop does not define it and none was made, made where the builder is
+
+### constants
+
+```mach
+pub fun constants(x: *Run, st: *Site, p: *Plan, c: u32) res[std.collections.vector.Vector[Value], mirl.pass.refusal.Error]
+```
+
+the vector of each constant of a plan at `c` lanes, in its order, made where the builder is
+
+### splats_read
+
+```mach
+pub fun splats_read(x: *Run, n: u32, st: *Site, p: *Plan, c: u32, into: *Made) err[mirl.pass.refusal.Error]
+```
+
+a splat of each value the loop does not define that a step of a plan reads (`splat`), made where the builder is
 
 ### splats
 
@@ -82,6 +120,15 @@ pub fun slide(x: *Run, st: *Site, low: Value, high: Value, c: u32, by: u32) res[
 ```
 
 the shuffle taking lanes `by` onward of `low` and `high` joined, `c` of them: the slide of `mirl.ir.form`
+
+### steps_made
+
+```mach
+pub fun steps_made(x: *Run, st: *Site, p: *Plan, c: u32, at: Value, into: *Made) err[mirl.pass.refusal.Error]
+```
+
+the steps of a plan at `c` lanes, made where the builder is, each vector noted for the value it stands for. the vectors
+of the plan's constants and of every value a step reads are in `into`, and a ramp is made at index `at`
 
 ### lanes_body
 

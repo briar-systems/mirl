@@ -16,6 +16,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | Functions | |
 | :--- | :--- |
 | [`hide`](#hide) | state every variable the loop binds unavailable at the builder's point, from which the vector form runs |
+| [`hide_block`](#hide_block) | the same for the records of block `k` |
 | [`go_on`](#go_on) | go on from the vector form, at the builder's point: past the loop where that form ran every trip and nothing else enters the header, else into the header |
 
 ---
@@ -29,6 +30,14 @@ pub fun hide(st: *Site, s: *Shape)
 ```
 
 state every variable the loop binds unavailable at the builder's point, from which the vector form runs
+
+### hide_block
+
+```mach
+pub fun hide_block(st: *Site, k: Block)
+```
+
+the same for the records of block `k`
 
 ### go_on
 

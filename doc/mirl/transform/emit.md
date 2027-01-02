@@ -40,6 +40,7 @@ Uses types from [`mirl.build.builder`](../build/builder.md), [`mirl.pass.refusal
 | [`constant`](#constant) | the constant of an integer type, or a vector of one, holding x in every lane |
 | [`numbered`](#numbered) | the constant of a vector of integers whose lane k holds k |
 | [`word_constant`](#word_constant) | the constant of a scalar integer type holding x, one value for the site however often it is asked, as an address offset is |
+| [`signed_constant`](#signed_constant) | the constant of an integer type of 64 bits or fewer whose value is `x`, read as signed (`word_constant`) |
 | [`float_constant`](#float_constant) | the constant of a float type whose encoding is x, in every lane of a vector |
 | [`begin`](#begin) | start a rewrite of origin, a placed instruction: what is made goes ahead of it, in order |
 | [`operand`](#operand) | start a rewrite of operand x of origin, a placed instruction: what is made goes ahead of it, in order, and is as secret as x |
@@ -333,6 +334,14 @@ pub fun word_constant(s: *Site, ty: Type, x: u64) res[Value, mirl.pass.refusal.E
 
 the constant of a scalar integer type holding x, one value for the site
 however often it is asked, as an address offset is
+
+### signed_constant
+
+```mach
+pub fun signed_constant(s: *Site, ty: Type, x: i64) res[Value, mirl.pass.refusal.Error]
+```
+
+the constant of an integer type of 64 bits or fewer whose value is `x`, read as signed (`word_constant`)
 
 ### float_constant
 

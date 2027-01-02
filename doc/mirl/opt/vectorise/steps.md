@@ -13,7 +13,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`made_of`](#made_of) | the vector a scalar value stands as, none where none was made |
 | [`note`](#note) | note that value `to` of the vector loop stands for value `from` of the scalar one |
 | [`loaded`](#loaded) | whether a value is a load's result of the latch |
-| [`valid`](#valid) | whether a source is one the vector loop can give: a step, a constant, a ramp, a load's result, whose vector it loads, or a value the loop does not define, which a splat gives every lane |
+| [`valid`](#valid) | whether a source is one the vector loop can give: a step, a constant, a ramp, a load's result, whose vector it loads, a value the loop does not define, which a splat gives every lane, or any where all are given (`Accesses.given`) |
 | [`push_step`](#push_step) | add a step to the plan, answering its position (`vector.push` answers the new length) |
 | [`stand`](#stand) | say that step `k` of the plan stands for value `v` of the latch, answering that it does (true) |
 | [`stand_by`](#stand_by) | say that `s`, a step of the plan or a load's result, stands for value `v` of the latch, answering that it does (true) |
@@ -61,7 +61,7 @@ pub fun valid(x: *Run, n: u32, acc: *Accesses, s: Source) bool
 ```
 
 whether a source is one the vector loop can give: a step, a constant, a ramp, a load's result, whose vector it loads,
-or a value the loop does not define, which a splat gives every lane
+a value the loop does not define, which a splat gives every lane, or any where all are given (`Accesses.given`)
 
 ### push_step
 

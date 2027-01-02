@@ -1,0 +1,287 @@
+# lanes of a loop around another loop: several outer trips run side by side, each with its own inner loop, which runs as
+# many trips for each. it takes what no lane of the inner loop can, a float sum among it, as each lane adds in the
+# source's order
+#
+# the nest is read (`nest.read`), its lanes chosen (`nest.width`) and each count of them emitted (`nest.emit`), the
+# widest first, ahead of the nest as it was, which runs the outer trips left over and every one where a test ahead finds
+# that two accesses may meet.
+
+use mirl.build.builder;
+use mirl.ir.cfg.loops;
+use mirl.ir.function.Body;
+use mirl.ir.function.in_constant_time;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.Branch;
+use mirl.ir.module;
+use mirl.ir.opcode.table;
+use type_table: mirl.ir.type.table;
+use mirl.ir.type.table.Table;
+use mirl.ir.type.table.Type;
+use mirl.ir.type.table.integer_bits;
+use mirl.ir.value.Declaration;
+use mirl.opt.vectorise.access.entry;
+use mirl.opt.vectorise.access.fork;
+use mirl.opt.vectorise.access.jump;
+use mirl.opt.vectorise.access.settle;
+use mirl.opt.vectorise.access.trips;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.declined;
+use mirl.opt.vectorise.base.no_values;
+use mirl.opt.vectorise.bound.hide_block;
+use mirl.opt.vectorise.choose.unserved;
+use mirl.opt.vectorise.levels.rounding_mask;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Shape;
+use mirl.opt.vectorise.nest.emit.level;
+use mirl.opt.vectorise.nest.model.Clash;
+use mirl.opt.vectorise.nest.model.Nest;
+use mirl.opt.vectorise.nest.model.Reading;
+use mirl.opt.vectorise.nest.read.push;
+use mirl.opt.vectorise.nest.read.reached;
+use mirl.opt.vectorise.nest.read.read;
+use mirl.opt.vectorise.nest.width;
+use mirl.opt.vectorise.nest.width.Chosen;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.cache;
+use mirl.pass.refusal;
+use mirl.target.remark;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use mirl.transform.overlap;
+use mirl.transform.packs;
+use mirl.transform.reach;
+use mirl.transform.reach.Box;
+use mirl.transform.reach.Reach;
+use mirl.transform.region.Twin;
+use std.allocator;
+use std.collections.map;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+
+# the last value the stepping parameter of a loop takes on a trip, one less than its limit
+fun last_of(st: *Site, s: *Shape) res[Value, refusal.Error] {
+    val res_one: res[Value, refusal.Error] = emit.word_constant(st, s.word, 1);
+    if (sel res_one.err) { ret res_one; }
+    ret res[Value, refusal.Error].ok{emit.binary(st, table.SUB, s.limit, res_one.ok)};
+}
+
+# the run of access `i` over the nest, standing for every copy of it in the levels
+fun run_of(x: *Run, st: *Site, nest: *Nest, r: *Reach, box: *Box, i: Instruction, twins: *vector.Vector[Twin]) res[overlap.Run, refusal.Error] {
+    var over:    reach.Nest                      = reached(x, nest);
+    var res_run: res[overlap.Run, refusal.Error] = reach.run_of(?over, st, nest.outer.word, r, box);
+    if (sel res_run.err) { ret res_run; }
+    var of: vector.Vector[Instruction] = vector.init[Instruction](x.a);
+    var k:  usize                      = 0;
+    for (k < twins.len) {
+        if (twins.data[k].from == i) {
+            val err_kept: err[refusal.Error] = push[Instruction](?of, twins.data[k].to);
+            if (sel err_kept.err) { ret res[overlap.Run, refusal.Error].err{err_kept.err}; }
+        }
+        k = k + 1;
+    }
+    var run: overlap.Run = res_run.ok;
+    run.of = Slice[Instruction]{data: of.data, size: of.len};
+    ret res[overlap.Run, refusal.Error].ok{run};
+}
+
+# what the test ahead of the nest holds apart, one claim for each store: its run from those of the accesses it clashes
+# with. where the inner loop runs no trip its accesses' runs are of numbers none reaches, which only decides which of
+# two loops of one meaning is entered
+fun claims_of(x: *Run, st: *Site, nest: *Nest, twins: *vector.Vector[Twin]) res[Slice[overlap.Claim], refusal.Error] {
+    val no:        res[Slice[overlap.Claim], refusal.Error] = res[Slice[overlap.Claim], refusal.Error].err{refusal.Error.defect{"a nest's run has no end"}};
+    val res_inner: res[Value, refusal.Error]                = last_of(st, ?nest.inner);
+    val res_outer: res[Value, refusal.Error]                = last_of(st, ?nest.outer);
+    if (sel res_inner.err) { ret no; }
+    if (sel res_outer.err) { ret no; }
+    var box:    Box                          = Box{low: [2]Value{nest.inner.start, nest.outer.start}, high: [2]Value{res_inner.ok, res_outer.ok}};
+    var claims: vector.Vector[overlap.Claim] = vector.init[overlap.Claim](x.a);
+    var k:      usize                        = 0;
+    for (k < nest.clashes.len) {
+        # the store's first clash states its claim
+        val write: Instruction = nest.clashes.data[k].write;
+        var first: bool        = true;
+        var j:     usize       = 0;
+        for (j < k) {
+            first = first && nest.clashes.data[j].write != write;
+            j     = j + 1;
+        }
+        if (first) {
+            var firsts:    vector.Vector[overlap.Run]      = vector.init[overlap.Run](x.a);
+            var seconds:   vector.Vector[overlap.Run]      = vector.init[overlap.Run](x.a);
+            val res_wrote: res[overlap.Run, refusal.Error] = run_of(x, st, nest, ?nest.clashes.data[k].wrote, ?box, write, twins);
+            if (sel res_wrote.err) { ret res[Slice[overlap.Claim], refusal.Error].err{res_wrote.err}; }
+            val err_wrote: err[refusal.Error] = push[overlap.Run](?firsts, res_wrote.ok);
+            if (sel err_wrote.err) { ret res[Slice[overlap.Claim], refusal.Error].err{err_wrote.err}; }
+            j = k;
+            for (j < nest.clashes.len) {
+                val c: *Clash = ?nest.clashes.data[j];
+                if (c.write == write) {
+                    val res_met: res[overlap.Run, refusal.Error] = run_of(x, st, nest, ?c.met, ?box, c.other, twins);
+                    if (sel res_met.err) { ret res[Slice[overlap.Claim], refusal.Error].err{res_met.err}; }
+                    val err_met: err[refusal.Error] = push[overlap.Run](?seconds, res_met.ok);
+                    if (sel err_met.err) { ret res[Slice[overlap.Claim], refusal.Error].err{err_met.err}; }
+                }
+                j = j + 1;
+            }
+            val err_claim: err[refusal.Error] = push[overlap.Claim](?claims, overlap.Claim{firsts: Slice[overlap.Run]{data: firsts.data, size: firsts.len}, seconds: Slice[overlap.Run]{data: seconds.data, size: seconds.len}});
+            if (sel err_claim.err) { ret res[Slice[overlap.Claim], refusal.Error].err{err_claim.err}; }
+        }
+        k = k + 1;
+    }
+    ret res[Slice[overlap.Claim], refusal.Error].ok{Slice[overlap.Claim]{data: claims.data, size: claims.len}};
+}
+
+# a count `v` of trips, of type `from`, as a number of type `to`, which is no narrower
+fun widened(types: *Table, st: *Site, v: Value, from: Type, to: Type) Value {
+    if (integer_bits(types, from) == integer_bits(types, to)) { ret v; }
+    ret emit.convert(st, table.EXT_U, v, to);
+}
+
+# enter the nest as it was where the `filling` outer trips, those that fill the narrowest level, save less at it than
+# the levels take to enter (`Chosen`), from the block the builder is at, which is left at the block for enough, the
+# answer. they are weighed at the width `Chosen` states. a product that wraps, or a count of an inner loop that runs no
+# trip for its start past its limit, only decides which of two loops of one meaning is entered
+fun paid(x: *Run, st: *Site, nest: *Nest, chosen: *Chosen, filling: Value, starts: Slice[Value]) res[Block, refusal.Error] {
+    val types:    *Table                      = ?x.c.m.types;
+    val s:        *Shape                      = ?nest.inner;
+    val res_word: res[Type, type_table.Error] = type_table.intern(types, type_table.Shape.integer{type_table.Integer{width: chosen.bits}});
+    if (sel res_word.err) { ret res[Block, refusal.Error].err{refusal.Error.ir{module.Error.types{res_word.err}}}; }
+    val word:       Type                      = res_word.ok;
+    val outer:      Value                     = widened(types, st, filling, nest.outer.word, word);
+    val res_around: res[Value, refusal.Error] = emit.signed_constant(st, word, chosen.around);
+    val res_entry:  res[Value, refusal.Error] = emit.signed_constant(st, word, chosen.entry);
+    val res_trip:   res[Value, refusal.Error] = emit.signed_constant(st, word, chosen.trip);
+    if (sel res_around.err) { ret res[Block, refusal.Error].err{res_around.err}; }
+    if (sel res_entry.err)  { ret res[Block, refusal.Error].err{res_entry.err}; }
+    if (sel res_trip.err)   { ret res[Block, refusal.Error].err{res_trip.err}; }
+    var each: Value = res_around.ok;
+    if (chosen.trip != 0) {
+        val inner: Value = widened(types, st, emit.binary(st, table.SUB, s.limit, s.start), s.word, word);
+        each = emit.binary(st, table.ADD, emit.binary(st, table.MUL, inner, res_trip.ok), each);
+    }
+    val at: Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    fork(st, emit.binary(st, table.LT_S, emit.binary(st, table.MUL, outer, each), res_entry.ok), nest.outer.head, starts, at, no_values());
+    builder.at_end(?st.bld, at);
+    ret res[Block, refusal.Error].ok{at};
+}
+
+# run the levels of a nest ahead of it. the nest is entered as before where no trip or fewer than the narrowest level's
+# lanes run, where its trips earn back too little (`paid`), or where the test of its clashes finds two accesses that may
+# meet, and otherwise at the outer parameters the levels left. `heads` is given the headers of the levels' inner loops
+fun version(x: *Run, nest: *Nest, chosen: *Chosen, heads: *map.Map[Block, bool]) err[refusal.Error] {
+    val b:      *Body  = body_of(x);
+    val s:      *Shape = ?nest.outer;
+    val params: usize  = b.blocks.data[s.head].parameters.len;
+    val narrow: u32    = chosen.levels.data[chosen.levels.len - 1].count;
+
+    # what the edge from outside passes the header, read before it moves
+    val res_starts: res[*Value, allocator.Error] = allocator.zallocate[Value](x.a, 2 * params + 1);
+    if (sel res_starts.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_starts.err}}; }
+    var k: usize = 0;
+    for (k < params) {
+        res_starts.ok[k]          = b.instructions.data[s.entering].edges.data[s.edge].arguments.data[k];
+        res_starts.ok[params + k] = res_starts.ok[k];
+        k                         = k + 1;
+    }
+    val starts: Slice[Value] = Slice[Value]{data: res_starts.ok, size: params};
+    val at:     Slice[Value] = Slice[Value]{data: ?res_starts.ok[params], size: params};
+
+    # the trips there are, whether they fill a level, and whether they earn back what the levels cost
+    var st: Site = emit.init(x.c.m, x.f, b, x.a);
+    fin { emit.dnit(?st); }
+    val err_settled: err[refusal.Error] = settle(x, ?st, s, nest.n);
+    if (sel err_settled.err) { ret err_settled; }
+    val any:       Block              = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    val err_entry: err[refusal.Error] = entry(x, ?st, s, any, starts, false);
+    if (sel err_entry.err) { ret err_entry; }
+    val bits:     u32                       = integer_bits(?x.c.m.types, s.word);
+    val res_mask: res[Value, refusal.Error] = emit.word_constant(?st, s.word, rounding_mask(bits, narrow));
+    val res_zero: res[Value, refusal.Error] = emit.word_constant(?st, s.word, 0);
+    if (sel res_mask.err) { ret err[refusal.Error].err{res_mask.err}; }
+    if (sel res_zero.err) { ret err[refusal.Error].err{res_zero.err}; }
+    val total:   Value = trips(?st, s);
+    val filling: Value = emit.binary(?st, table.AND, total, res_mask.ok);
+    val full:    Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    val fast:    Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    fork(?st, emit.binary(?st, table.EQ, filling, res_zero.ok), s.head, starts, full, no_values());
+    builder.at_end(?st.bld, full);
+    val res_paid: res[Block, refusal.Error] = paid(x, ?st, nest, chosen, filling, starts);
+    if (sel res_paid.err) { ret err[refusal.Error].err{res_paid.err}; }
+    jump(?st, fast, no_values());
+
+    # the levels, and then the nest for what they leave
+    builder.at_end(?st.bld, fast);
+    val blocks: Slice[u32] = loops.body(x.l, nest.n);
+    k = 0;
+    for (k < blocks.size) {
+        hide_block(?st, blocks.data[k]);
+        k = k + 1;
+    }
+    var twins: vector.Vector[Twin] = vector.init[Twin](x.a);
+    k = 0;
+    for (k < chosen.levels.len) {
+        val res_lanes: res[Value, refusal.Error] = emit.word_constant(?st, s.word, rounding_mask(bits, chosen.levels.data[k].count));
+        if (sel res_lanes.err) { ret err[refusal.Error].err{res_lanes.err}; }
+        val end:       Value              = emit.binary(?st, table.ADD, s.start, emit.binary(?st, table.AND, total, res_lanes.ok));
+        val err_level: err[refusal.Error] = level(x, nest, ?st, ?chosen.levels.data[k], end, at, ?twins, heads);
+        if (sel err_level.err) { ret err_level; }
+        k = k + 1;
+    }
+    jump(?st, s.head, at);
+    val err_built: err[refusal.Error] = emit.done(?st);
+    if (sel err_built.err)     { ret err_built; }
+    if (nest.clashes.len == 0) { ret err[refusal.Error].ok{}; }
+
+    # the test ahead of them, which the analyses are read again for as the graph has changed
+    val tests: Block = builder.block(?st.bld, Slice[Declaration]{data: nil, size: 0});
+    builder.at_end(?st.bld, tests);
+    val res_claims: res[Slice[overlap.Claim], refusal.Error] = claims_of(x, ?st, nest, ?twins);
+    if (sel res_claims.err) { ret err[refusal.Error].err{res_claims.err}; }
+    cache.unpin(x.c.cache, x.was);
+    ret overlap.version(?st, x.c.cache, s.word, b.blocks.data[res_paid.ok].last, tests, tests, Branch{block: s.head, arguments: starts}, Branch{block: fast, arguments: no_values()}, res_claims.ok);
+}
+
+# no count of lanes of the nest can be made, or none costs less than
+# the nest as it is, or the loop is too short for one
+val UNPAID: str = "the loop's trips may run side by side, but the target's vectors hold no count of them that can be made and pays";
+
+# run the outer trips of loop `n` in lanes, where it is a nest the form reads and a count of them pays, answering
+# whether it did. a nest it reads and does not take is given a remark of why
+# ---
+# x:     the run
+# ind:   the function's inductions
+# n:     the loop
+# heads: given the headers of the inner loops made, which step by one and are no loop to take
+# ret:   whether the nest was taken, or why it could not be read or made
+pub fun take(x: *Run, ind: *Inductions, n: u32, heads: *map.Map[Block, bool]) res[bool, refusal.Error] {
+    if (in_constant_time(packs.time_of(x.c, x.f))) { ret res[bool, refusal.Error].ok{false}; }
+    val res_read: res[Reading, refusal.Error] = read(x, ind, n);
+    if (sel res_read.err) { ret res[bool, refusal.Error].err{res_read.err}; }
+    val found: Reading = res_read.ok;
+    if (sel found.other)   { ret res[bool, refusal.Error].ok{false}; }
+    if (sel found.refused) { ret declined(x, n, found.refused); }
+    if (!(sel found.nest)) { ret res[bool, refusal.Error].ok{false}; }
+    var nest: Nest = found.nest;
+
+    val res_chosen: res[Chosen, refusal.Error] = width.choose(x, ?nest);
+    if (sel res_chosen.err) { ret res[bool, refusal.Error].err{res_chosen.err}; }
+    var chosen: Chosen = res_chosen.ok;
+    if (chosen.levels.len == 0) {
+        if (sel chosen.cost.some)             { ret declined(x, n, remark.Cause.cost{chosen.cost.some}); }
+        if (chosen.refused != NO_INSTRUCTION) { ret declined(x, n, unserved(x, chosen.refused)); }
+        ret declined(x, n, remark.whole(UNPAID));
+    }
+    val err_made: err[refusal.Error] = version(x, ?nest, ?chosen, heads);
+    if (sel err_made.err) { ret res[bool, refusal.Error].err{err_made.err}; }
+    ret res[bool, refusal.Error].ok{true};
+}
