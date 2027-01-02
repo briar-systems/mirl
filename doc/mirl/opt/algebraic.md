@@ -179,7 +179,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | Functions | |
 | :--- | :--- |
 | [`shortened`](#shortened) | how many instructions fewer some blocks hold once the code is legal and each bit select and majority in them has taken its shorter form, each of which takes one fewer, so a pass that weighs code by its length ahead of that weighs the code there will be whichever way a source spells one |
-| [`settle`](#settle) | simplify the instructions `seeds` of one function and what their rewrites reach, as common subexpression elimination asks of the operations its merges left with one value for both operands |
+| [`settle`](#settle) | simplify the instructions `seeds` of one function and what their rewrites reach, as common subexpression elimination asks of the operations its merges left with one value for both operands, or a compare or branch under an earlier test of what it reads |
 
 ---
 
@@ -217,7 +217,8 @@ pub fun settle(u: *Unit, seeds: Slice[Instruction]) res[bool, mirl.pass.refusal.
 ```
 
 simplify the instructions `seeds` of one function and what their rewrites reach, as common subexpression elimination
-asks of the operations its merges left with one value for both operands
+asks of the operations its merges left with one value for both operands, or a compare or branch under an earlier test of
+what it reads
 
 | Parameter | |
 | :--- | :--- |

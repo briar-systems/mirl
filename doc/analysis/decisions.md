@@ -11,7 +11,7 @@ A decision is asked at a block, of a compare its instructions make, or on an edg
 Two kinds, both read where the point stands:
 
 - **ranges.** The range of each operand where the point reads it, read signed for a signed compare and unsigned otherwise (equality reads alike in both). Two ranges leave possible the orderings some pair of their values takes.
-- **tests of the same two values.** Each two-way branch whose edge dominates the point, and the edge itself on an edge, that compares the same two operands (in either order) states the orderings its arm allows. A test of the other signedness states only whether the two are equal: a relation without equality states that they differ, and one that is equality alone states that they are equal.
+- **tests of the same two values.** Each two-way branch whose edge dominates the point, and the edge itself on an edge, that compares the same two operands (in either order), a constant being the same as any other of its number, states the orderings its arm allows. A test of the other signedness states only whether the two are equal: a relation without equality states that they differ, and one that is equality alone states that they are equal.
 
 The orderings the facts leave possible are the meet of all of them. The compare holds where every possible ordering meets its relation and fails where none does. Two operands that are one value are equal.
 
@@ -29,7 +29,7 @@ These are facts of the range analysis that the decisions lean on. Each is sound 
 
 ## The readers
 
-- **algebraic simplification** (`mirl.opt.algebraic`) makes a scalar integer compare the facts at its block decide its constant truth, and folding makes a branch on it a jump. A branch whose condition stands above its block has no compare there to decide, as where common subexpression elimination gave a second test the truth of the first, so its condition becomes the constant the facts at the block give that truth.
+- **algebraic simplification** (`mirl.opt.algebraic`) makes a scalar integer compare the facts at its block decide its constant truth, and folding makes a branch on it a jump. A branch whose condition stands above its block has no compare there to decide, as where common subexpression elimination gave a second test the truth of the first, so its condition becomes the constant the facts at the block give that truth. A merge also brings a compare or a branch under the tests of the value it now reads, so common subexpression elimination hands the ones its merges moved to algebraic simplification (`mirl.opt.algebraic.settle`), and no later run has to meet them.
 - **jump threading** (`mirl.opt.thread`) moves an edge into a block that only compares and branches, past it to the target the compare takes, where the facts on the edge decide the compare of the values the edge passes. The compare's operands are the block's parameters, members of them, or values that stand above the block. A block that branches on a truth standing above it, with no compare of its own, is passed alike where a branch on that truth takes the edge or dominates its source, as the condition a loop leaves by is where the code after the loop asks it again. The edge's facts go with it past each further such block it decides, so a run of tests it answers is passed in one move. A truth the edge passes, and a compare of a truth or its widening, are left alone, since if-conversion makes the join of truths a front end passes for `&&` and `||` the logic of its compares.
 
 ## Neighbours
