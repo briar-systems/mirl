@@ -329,6 +329,7 @@ pub rec Index {
     instances:  mirl.machine.select.form.Instances;
     rules:      mirl.machine.select.candidates.Candidates;
     constants:  mirl.machine.select.candidates.Candidates;
+    prices:     Prices;
     judge:      mirl.machine.select.quiet.Judge;
 }
 ```
@@ -346,6 +347,7 @@ build compiles
 | `convention` | `*Registers` | the registers of the target's default convention row, which the table's link, argument and result sources are checked against once, nil for a selection with no convention row |
 | `rules` | `mirl.machine.select.candidates.Candidates` | the rules each instruction can match, by its opcode, the shapes of its operands and the type its rules' tests read, each list by cost, the least first, and rules of one cost in table order |
 | `constants` | `mirl.machine.select.candidates.Candidates` | the constant rules a constant can match, by its type, in the same order |
+| `prices` | `Prices` | what the constant rules state each instruction costs that makes a constant alone, which the allocator weighs making one again by |
 | `judge` | `mirl.machine.select.quiet.Judge` | the timing question of the build, which a rule that would put a secret where its timing depends on it is asked (`quiet`) |
 
 ### Selector

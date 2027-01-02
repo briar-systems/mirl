@@ -414,6 +414,7 @@ pub rec Scan {
     kinds:     Slice[u8];
     origin:    Slice[u32];
     remade:    Slice[mirl.machine.alloc.remade.Made];
+    making:    Slice[u64];
     stored:    Slice[u32];
     save:      u64;
     out:       *Result;

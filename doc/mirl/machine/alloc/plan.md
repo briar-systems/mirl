@@ -146,6 +146,7 @@ pub rec Plan {
     gave:    bool;
     keeps:   bool;
     remade:  std.collections.vector.Vector[Made];
+    making:  std.collections.vector.Vector[u64];
     frames:  mirl.machine.alloc.stored.Frames;
     homes:   std.collections.vector.Vector[Home];
     ranges:  std.collections.vector.Vector[Range];
@@ -167,6 +168,7 @@ the decisions of the rounds
 | `gave` | `bool` | whether any half has been given a value of its own |
 | `keeps` | `bool` | whether a write of a value in pieces keeps it for the first instruction that reads it, in an optimised compilation |
 | `remade` | `std.collections.vector.Vector[Made]` | what each virtual register is made again from, its frame address or the constant every write of it gives (`remade.of`), found once by the first form that is not the input |
+| `making` | `std.collections.vector.Vector[u64]` | what making each such value once costs, found with `remade` |
 | `frames` | `mirl.machine.alloc.stored.Frames` | the input's frame reading, found with `remade` (`stored.frames`) |
 | `homes` | `std.collections.vector.Vector[Home]` | each virtual register's home, the bytes a plain store of the input leaves it in where it is reloaded, found with `remade` in an optimised compilation (`stored.homes`), and refused where no location holds the piece its write opens up to the store (`unhome`) |
 | `ranges` | `std.collections.vector.Vector[Range]` | every candidate loop range, outer loops first |
