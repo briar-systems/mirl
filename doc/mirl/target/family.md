@@ -173,6 +173,7 @@ pub rec Family {
     grain:   Grain;
     widens:  opt[Judge];
     folds:   Folds;
+    takes:   Takes;
 }
 ```
 
@@ -191,4 +192,5 @@ one family
 | `grain` | `Grain` | the span of a program one compile takes |
 | `widens` | `opt[Judge]` | the judge of a basis the module's table opens, where its back end compiles a function under the extensions it names past the build's, none where it compiles none (`mirl.target.widening`) |
 | `folds` | `Folds` | whether its code names an address in the memory operand of the access that reads it (`mirl.target.folding`) |
+| `takes` | `Takes` | whether its code reads a vector from memory in the operation that reads it, as `folds` is told |
 

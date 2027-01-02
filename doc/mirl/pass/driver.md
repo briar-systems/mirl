@@ -60,9 +60,11 @@ pub rec Options {
     stats:     opt[*Stats];
     warnings:  *std.collections.vector.Vector[Warning];
     remarks:   *std.collections.vector.Vector[Remark];
+    applied:   *std.collections.vector.Vector[Applied];
     widenings: opt[*Widenings];
     report:    opt[*std.io.writer.Writer];
     folds:     opt[Folds];
+    takes:     opt[Takes];
 }
 ```
 
@@ -77,9 +79,11 @@ how a schedule is run
 | `stats` | `opt[*Stats]` | where the time of the passes, the lowerings and the verifier runs and the count of verifier runs are added, none for none |
 | `warnings` | `*std.collections.vector.Vector[Warning]` | the list each pass appends the warnings it gives to, of this module alone, a warning of a call left kept only where the call still stands once the run is done (`answer`) |
 | `remarks` | `*std.collections.vector.Vector[Remark]` | the list each pass appends the remarks it gives to, kept to what still holds once the run is done (`settle`), nil for none. a module with a function that requires its loops vectorised is remarked on all the same, into the run's own list where this is nil, since the requirement is checked by them |
+| `applied` | `*std.collections.vector.Vector[Applied]` | the list each pass appends the optimizations it made to, for a build that asks for remarks, nil for none |
 | `widenings` | `opt[*Widenings]` | the module's table of the selection each function stands on, which a function visit reads as its basis, none where every function stands on the run's |
 | `report` | `opt[*std.io.writer.Writer]` | where the report of what each optimisation pass did to each function is written once the run is done, none for no report |
 | `folds` | `opt[Folds]` | whether the family's code names an address in the memory operand of its access (`mirl.target.folding`), none where nothing is told |
+| `takes` | `opt[Takes]` | whether it reads a vector from memory in the operation that reads it, told as `folds` is |
 
 ### Driver
 

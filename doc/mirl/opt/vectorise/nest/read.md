@@ -25,11 +25,20 @@ Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
+| [`bounded_ahead`](#bounded_ahead) | whether the start and the bound of the inner loop are known ahead of the nest, so one of each holds for every outer trip |
 | [`read`](#read) | read loop `n` as a nest whose outer trips may run in lanes |
 
 ---
 
 ## Functions
+
+### bounded_ahead
+
+```mach
+pub fun bounded_ahead(x: *Run, nest: *Nest) bool
+```
+
+whether the start and the bound of the inner loop are known ahead of the nest, so one of each holds for every outer trip
 
 ### read
 

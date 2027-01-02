@@ -30,6 +30,7 @@ Source: [`src/machine/select/form.mach`](../../../../src/machine/select/form.mac
 | [`build`](#build) | the instances of a table's rules |
 | [`rules_of`](#rules_of) | the instances as the table's rules are read |
 | [`folds`](#folds) | whether a load or store rule of table `t` and a form completing it name an address of reach `r` in the access's memory operand (`mirl.target.folding`): the form's nodes take the address as `mirl.legal.address` forms it, a displacement over an index scaled by a shift or a product, and every position of the rule's expansion taking a part of the address holds that part as selection asks of it |
+| [`takes`](#takes) | whether a rule of table `t` covers operation `code` over packed lanes and the load of one of its operands (`mirl.target.folding`) |
 
 ---
 
@@ -151,4 +152,14 @@ memory operand (`mirl.target.folding`): the form's nodes take the address as `mi
 displacement over an index scaled by a shift or a product, and every position of the rule's expansion taking a part
 of the address holds that part as selection asks of it. a rule's type tests are not read, so the answer is the one
 for the access the table names best
+
+### takes
+
+```mach
+pub fun takes(t: *Table, code: Opcode) bool
+```
+
+whether a rule of table `t` covers operation `code` over packed lanes and the load of one of its operands
+(`mirl.target.folding`). as in `folds` a rule's type tests are read for no more than that it takes lanes, so the
+answer is the one for the lanes the table takes best
 

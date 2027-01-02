@@ -3,8 +3,8 @@
 # mirl.opt.vectorise.nest
 
 lanes of a loop around another loop: several outer trips run side by side, each with its own inner loop, which runs as
-many trips for each. it takes what no lane of the inner loop can, a float sum among it, as each lane adds in the
-source's order. what runs around the inner loop runs for all lanes together where it can, and otherwise for each lane in
+many trips for each, or as many as each lane's data make (`nest.parting`). it takes what no lane of the inner loop can,
+a float sum among it, as each lane adds in the source's order. what runs around the inner loop runs for all lanes together where it can, and otherwise for each lane in
 its turn (`nest.ahead`)
 
 the nest is read (`nest.read`), its lanes chosen (`nest.width`) and each count of them emitted (`nest.emit`), the
@@ -31,8 +31,8 @@ pub fun take(x: *Run, ind: *Inductions, n: u32, heads: *std.collections.map.Map[
 
 run the outer trips of loop `n` in lanes, where it is a nest the form reads and a count of them pays, answering
 whether it did. the lanes run what comes after the inner loop together where they can, and take turns at it otherwise,
-which fits whatever the lanes can do together and more. a nest it reads and does not take is given a remark of why
-(`told`)
+which fits whatever the lanes can do together and more. a nest it takes is said to run in lanes, and how many, and one
+it reads and does not take is given a remark of why (`told`)
 
 | Parameter | |
 | :--- | :--- |
