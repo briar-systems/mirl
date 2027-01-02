@@ -36,7 +36,8 @@ a constant every write of it gives (`remade`), is made
 again, never stored: its writes are left out of the form, each run of reads
 starts with a slot address of its slot and displacement, or a copy of the
 instruction that formed it, into its piece where a reload would stand, and
-no slot is made for it. so a frame address never passes through memory, and every access
+no slot is made for it. a constant made from another is made again after that one, which gets a register of its own
+up to there, and a constant nothing reads then but the writes left out is not formed either (`idle`). so a frame address never passes through memory, and every access
 through it stays off a register the frame sets from the stack or frame
 pointer, as a constant-time walk places it. a run of such a value also ends
 at an instruction that leaves registers undefined beyond its row, as a call
@@ -218,6 +219,9 @@ pub rec Insert {
     value: u32;
     disp:  i64;
     again: opt[Copied];
+    from:  u32;
+    label: u32;
+    named: u32;
 }
 ```
 
@@ -231,6 +235,9 @@ an instruction to insert, a pseudo of two operands or a copy of an instruction o
 | `value` | `u32` | the input virtual register it carries |
 | `disp` | `i64` | the displacement of a slot address past its slot, 0 for any other |
 | `again` | `opt[Copied]` | the instruction of the input it is a copy of, its write given `dest`, for a constant made again, which then reads neither `op` nor `src`, and none for a pseudo |
+| `from` | `u32` | the virtual register of the form that copy reads, NONE for one that reads none |
+| `label` | `u32` | the label that copy is given, NO_LABEL for one that carries none |
+| `named` | `u32` | the label a partner of that copy names, NO_LABEL for one that names none |
 
 ### Scratch
 
@@ -247,6 +254,7 @@ pub rec Scratch {
     opened:   std.collections.vector.Vector[Opened];
     unstored: std.collections.vector.Vector[bool];
     brief:    std.collections.vector.Vector[bool];
+    left:     std.collections.vector.Vector[u32];
 }
 ```
 
@@ -267,6 +275,7 @@ good until the next build, and the rest holds nothing between builds
 | `opened` | `std.collections.vector.Vector[Opened]` | the pieces the instruction's writes open |
 | `unstored` | `std.collections.vector.Vector[bool]` | each input virtual register with a home, whether its write has opened its piece and its store is still to come, so the piece is all that holds it |
 | `brief` | `std.collections.vector.Vector[bool]` | each input virtual register with an open piece, whether its write opened it and stored it, so the first instruction that reads it ends it |
+| `left` | `std.collections.vector.Vector[u32]` | each input virtual register a constant is made again through, the reads of it the form keeps |
 
 ## Functions
 

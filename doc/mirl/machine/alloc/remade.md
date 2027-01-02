@@ -29,7 +29,13 @@ copy of a value that holds it, as a loop header's parameter constant hoisting ca
 (`mirl.opt.hoist`). it too is never stored where the allocator carries it in pieces: the forming write is left out
 and a copy of that instruction, its write given the piece, makes it again at each run of its reads, and the value map
 and the contents proof take such a copy as the value only where it is that instruction but for the register it
-writes (`again`). a value is made again from its frame address before its constant, which a slot address is not.
+writes (`again`). the instruction may also read one register whose value is made again so itself, as aarch64's add of
+a symbol's low bits reads the page adrp formed and its fmov the word movz did. the values it is made through are then
+a chain, and it is made again by all of it, each link into a register of its own that the next one reads. a link whose
+instruction carries a label, as risc-v's auipc, holds a number told from its own place, so it is no constant and is
+never made again for its other reads (`Made.part`): only the one that names its label makes a constant of it, and a
+copy of the two stands side by side, the first under a label of its own that the second names. a value is
+made again from its frame address before its constant, which a slot address is not.
 
 Source: [`src/machine/alloc/remade.mach`](../../../../src/machine/alloc/remade.mach)
 
@@ -44,13 +50,20 @@ Uses types from [`mirl.machine.operand`](../operand.md).
 
 | Functions | |
 | :--- | :--- |
+| [`through`](#through) | the constant a value is made again from, a virtual register of the input, NONE for one made from nothing else |
 | [`made`](#made-1) | whether a value is made again |
+| [`recipe`](#recipe) | the instruction a copy of which gives value `m` to what is made again through it, none for one no other is made from |
+| [`names`](#names) | the label an operand of `d` names as its partner, NO_LABEL where none does |
+| [`naming`](#naming) | operand `o` naming label `to` where it names a partner |
 | [`own`](#own) | whether operand `n` of `t`, the instruction a value is made again by as `held` states, names the register it writes: the written operand, and each other that names that register, as a self-constant operation reads it (`formed.names_own`) |
-| [`again`](#again) | whether instruction `d` of a form is a copy of the instruction a value is made again by, its write at the same operand and every operand that names the register written (`own`) naming the one it writes, every other operand the same and under the same configuration state |
+| [`again`](#again) | whether instruction `d` of a form, which the allocator inserted, gives value `v` again where what it reads holds the value it is made from: it is a copy of the instruction `v` is made again by (`copies`), and where that one names a label, the instruction right before it is such a copy of the one that holds the label, under the label `d` names and into the register it reads |
+| [`source`](#source) | the one virtual register instruction `d` names that its operand `at` does not write, NONE where it names none and MANY where it names more than one |
+| [`given`](#given) | the operand of `d`, a copy made to give a constant again, that writes the register it is given, NONE for none |
+| [`reading`](#reading) | operand `o` of an instruction that reads one virtual register, reading `v` in its place |
 | [`addressed`](#addressed) | the frame address a slot address of operands `d` writes, the slot NONE for an instruction that is none |
 | [`moved`](#moved-1) | the move of an instruction that writes a register as another plus a number by an offset relation its row states, and does nothing else, its registers virtual or physical |
 | [`frames`](#frames) | the frame address each virtual register of `f` holds at every write, into `out` by register, the slot NONE for one that holds none |
-| [`of`](#of) | what each virtual register of `f` is made again from, into `out` by register: its frame address where every write of it forms one, else the constant every write of it gives, an instruction that forms it from constants alone or a copy of a value that holds it (`constants`), else nothing |
+| [`of`](#of) | what each virtual register of `f` is made again from, into `out` by register: its frame address where every write of it forms one, else the constant every write of it gives, an instruction that forms it from constants or a copy of a value that holds it (`constants`), else nothing |
 
 ---
 
@@ -84,6 +97,7 @@ the frame address a value holds: its slot's address plus `disp`, NONE as the slo
 pub rec Copied {
     instruction: mirl.machine.operand.Instruction;
     at:          u32;
+    from:        u32;
 }
 ```
 
@@ -93,6 +107,7 @@ the instruction of the input a value made again is a copy of
 | :--- | :--- | :--- |
 | `instruction` | `mirl.machine.operand.Instruction` | the instruction that forms the value |
 | `at` | `u32` | the operand that writes the value |
+| `from` | `u32` | the virtual register of the input the instruction reads, a constant made again itself, NONE for an instruction that reads none |
 
 ### Made
 
@@ -101,6 +116,7 @@ pub tag Made: u8 {
     none;
     frame:    At;
     constant: Copied;
+    part:     Copied;
 }
 ```
 
@@ -110,7 +126,8 @@ what a value carried in pieces is made again from at each run of its reads, in p
 | :--- | :--- | :--- |
 | `none` |  | nothing, so it is stored after each write and reloaded |
 | `frame` | `At` | a slot address of this slot and displacement |
-| `constant` | `Copied` | a copy of the one instruction that writes it |
+| `constant` | `Copied` | a copy of the one instruction that writes it, after what it reads is made again |
+| `part` | `Copied` | nothing of its own, as what it holds is told from the place of the labelled instruction that writes it, but a copy of that one right ahead of the instruction that names it, where that one is made again |
 
 ### Moved
 
@@ -132,6 +149,14 @@ an instruction that writes a register as another plus a number and does nothing 
 
 ## Functions
 
+### through
+
+```mach
+pub fun through(m: Made) u32
+```
+
+the constant a value is made again from, a virtual register of the input, NONE for one made from nothing else
+
 ### made
 
 ```mach
@@ -139,6 +164,30 @@ pub fun made(m: Made) bool
 ```
 
 whether a value is made again
+
+### recipe
+
+```mach
+pub fun recipe(m: Made) opt[Copied]
+```
+
+the instruction a copy of which gives value `m` to what is made again through it, none for one no other is made from
+
+### names
+
+```mach
+pub fun names(d: *InstructionData) u32
+```
+
+the label an operand of `d` names as its partner, NO_LABEL where none does
+
+### naming
+
+```mach
+pub fun naming(o: Operand, to: u32) Operand
+```
+
+operand `o` naming label `to` where it names a partner
 
 ### own
 
@@ -160,18 +209,47 @@ writes: the written operand, and each other that names that register, as a self-
 ### again
 
 ```mach
-pub fun again(input: *Function, d: *InstructionData, held: Copied) bool
+pub fun again(input: *Function, made: Slice[Made], origin: Slice[u32], d: *InstructionData, ahead: *InstructionData, v: u32) bool
 ```
 
-whether instruction `d` of a form is a copy of the instruction a value is made again by, its write at the same
-operand and every operand that names the register written (`own`) naming the one it writes, every other operand the
-same and under the same configuration state
+whether instruction `d` of a form, which the allocator inserted, gives value `v` again where what it reads holds the
+value it is made from: it is a copy of the instruction `v` is made again by (`copies`), and where that one names a
+label, the instruction right before it is such a copy of the one that holds the label, under the label `d` names and
+into the register it reads
 
 | Parameter | |
 | :--- | :--- |
 | `input` | the function the form is of |
+| `made` | what each value of the input is made again from |
+| `origin` | the virtual register of the input each of the form carries the value of |
 | `d` | the instruction of the form |
-| `held` | the copy the value is made again by |
+| `ahead` | the one right before it in its block, nil for none |
+| `v` | the value |
+
+### source
+
+```mach
+pub fun source(d: *InstructionData, at: u32) u32
+```
+
+the one virtual register instruction `d` names that its operand `at` does not write, NONE where it names none and
+MANY where it names more than one
+
+### given
+
+```mach
+pub fun given(d: *InstructionData) u32
+```
+
+the operand of `d`, a copy made to give a constant again, that writes the register it is given, NONE for none
+
+### reading
+
+```mach
+pub fun reading(o: Operand, v: u32) Operand
+```
+
+operand `o` of an instruction that reads one virtual register, reading `v` in its place
 
 ### addressed
 
@@ -221,7 +299,7 @@ pub fun of(a: *std.allocator.Allocator, m: *Module, f: *Function, out: *std.coll
 ```
 
 what each virtual register of `f` is made again from, into `out` by register: its frame address where every write
-of it forms one, else the constant every write of it gives, an instruction that forms it from constants alone or a
+of it forms one, else the constant every write of it gives, an instruction that forms it from constants or a
 copy of a value that holds it (`constants`), else nothing. `m` is the module `f` is selected from
 
 | Parameter | |

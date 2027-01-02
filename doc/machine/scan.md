@@ -26,7 +26,7 @@ is the union of its members' segments, its weight their weights summed and
 its density that weight over the positions it covers. a member's weight
 is what giving it up adds: a store at each write and a reload at each
 read, or the making again of a value made again, at what the target's table
-states its instruction costs (`cost.making`). a piece or a loop's own
+states its instructions cost (`cost.making`). a piece or a loop's own
 value was entered from its home already, so giving it up adds no store and
 saves the one reload that entered it. a half's own value stands whatever
 becomes of its bundle, so it weighs nothing (`bundle.charge`). a tie whose two
