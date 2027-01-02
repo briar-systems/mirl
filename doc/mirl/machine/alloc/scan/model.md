@@ -21,6 +21,7 @@ Uses types from [`mirl.machine.alloc.location`](../location.md), [`mirl.machine.
 | [`Result`](#result) | `rec` | what a round decided |
 | [`Trial`](#trial) | `rec` | a loop range tried in the round that spills the value carrying it there, which takes only a free location and never evicts, since it stands for a value the next round may not make: the carrier's segments within the loop's positions, placed as a bundle of its own once the carrier's bundle is spilled and the trial around it, if any, found no location |
 | [`Room`](#room) | `rec` | the operands and values breach derives for one row, kept for the whole scan rather than made afresh for every row it asks |
+| [`Weighed`](#weighed) | `rec` | a preserved register a round may give up |
 | [`Scratch`](#scratch) | `rec` | the storage the scans of an allocation's rounds work in, which the caller keeps across rounds and functions |
 | [`Spot`](#spot) | `rec` | a location a placed bundle of a preference group holds |
 | [`Hint`](#hint) | `rec` | a location copies of a bundle's members name |
@@ -238,6 +239,24 @@ scan rather than made afresh for every row it asks
 | `held` | `[mo.MAX_OPERANDS]Operand` | the operands with the bundle and its neighbours at their locations |
 | `values` | `[instruction.VALUES]masc.core.operand.Value` | the values masc reads of them |
 
+### Weighed
+
+```mach
+pub rec Weighed {
+    key:   u32;
+    at:    u32;
+    earns: u64;
+}
+```
+
+a preserved register a round may give up
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `key` | `u32` | its class key |
+| `at` | `u32` | its location |
+| `earns` | `u64` | what the values placed in it save over carrying them in pieces |
+
 ### Scratch
 
 ```mach
@@ -269,6 +288,10 @@ pub rec Scratch {
     inactives: std.collections.vector.Vector[u32];
     busy:      std.collections.vector.Vector[u32];
     opened:    std.collections.vector.Vector[bool];
+    earns:     std.collections.vector.Vector[u64];
+    given:     std.collections.vector.Vector[u8];
+    kept:      std.collections.vector.Vector[u32];
+    weighed:   std.collections.vector.Vector[Weighed];
     prefer:    std.collections.vector.Vector[u32];
     placed:    std.collections.vector.Vector[u32];
     heads:     std.collections.vector.Vector[u32];
@@ -335,6 +358,10 @@ next: each empties every table it takes
 | `inactives` | `std.collections.vector.Vector[u32]` | each location's inactive bundles, as a list |
 | `busy` | `std.collections.vector.Vector[u32]` | how many active bundles hold storage each location shares |
 | `opened` | `std.collections.vector.Vector[bool]` | each location, whether it is a preserved register the round has already placed a bundle sharing its storage in, so the frame saves it whatever else the round places there |
+| `earns` | `std.collections.vector.Vector[u64]` | by location, what the values placed in a preserved register save over carrying them in pieces (`earn`) |
+| `given` | `std.collections.vector.Vector[u8]` | by location, how the round leaves a preserved register (`earn.UNUSED`, `earn.OFFERED`, `earn.HELD`) |
+| `kept` | `std.collections.vector.Vector[u32]` | by class key, how many registers of the class the frame saves |
+| `weighed` | `std.collections.vector.Vector[Weighed]` | the preserved registers that may be given up, by class key and then by what they save |
 | `prefer` | `std.collections.vector.Vector[u32]` | each bundle's parent in the union of its preference group |
 | `placed` | `std.collections.vector.Vector[u32]` | the next bundle of its group the round placed, as a list from the group's root |
 | `heads` | `std.collections.vector.Vector[u32]` | each group root's list of placed bundles |
@@ -414,8 +441,13 @@ pub rec Scan {
     kinds:     Slice[u8];
     origin:    Slice[u32];
     remade:    Slice[mirl.machine.alloc.remade.Made];
+    making:    Slice[u64];
     stored:    Slice[u32];
     save:      u64;
+    pairs:     bool;
+    paired:    Slice[bool];
+    framed:    Slice[u32];
+    never:     Slice[Class];
     out:       *Result;
     w:         *Scratch;
     parent:    *std.collections.vector.Vector[u32];
@@ -453,6 +485,10 @@ pub rec Scan {
     inactives: *std.collections.vector.Vector[u32];
     busy:      *std.collections.vector.Vector[u32];
     opened:    *std.collections.vector.Vector[bool];
+    earns:     *std.collections.vector.Vector[u64];
+    given:     *std.collections.vector.Vector[u8];
+    kept:      *std.collections.vector.Vector[u32];
+    weighed:   *std.collections.vector.Vector[Weighed];
     prefer:    *std.collections.vector.Vector[u32];
     placed:    *std.collections.vector.Vector[u32];
     heads:     *std.collections.vector.Vector[u32];

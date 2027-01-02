@@ -29,7 +29,7 @@ Uses types from [`mirl.machine.alloc.remade`](remade.md), [`mirl.machine.tie`](.
 ### run
 
 ```mach
-pub fun run(w: *Scratch, out: *Result, f: *Function, ctx: *masc.core.state.Context, l: *Live, at: *Locations, allowed: *Allowed, kinds: Slice[u8], origin: Slice[u32], made: Slice[mirl.machine.alloc.remade.Made], stored: Slice[u32], save: u64, trials: Slice[Trial], cuts: Slice[bool], joined: Slice[bool], ties: Slice[mirl.machine.tie.Choice], chosen: Slice[u32]) err[Error]
+pub fun run(w: *Scratch, out: *Result, f: *Function, ctx: *masc.core.state.Context, l: *Live, at: *Locations, allowed: *Allowed, kinds: Slice[u8], origin: Slice[u32], made: Slice[mirl.machine.alloc.remade.Made], making: Slice[u64], stored: Slice[u32], save: u64, pairs: bool, paired: Slice[bool], framed: Slice[u32], never: Slice[Class], trials: Slice[Trial], cuts: Slice[bool], joined: Slice[bool], ties: Slice[mirl.machine.tie.Choice], chosen: Slice[u32]) err[Error]
 ```
 
 one round's scan over a virtual form
@@ -46,8 +46,13 @@ one round's scan over a virtual form
 | `kinds` | each virtual register's kind, as the form states it |
 | `origin` | the input's virtual register each virtual register carries the value of |
 | `made` | what each virtual register of the input is made again from, as `remade.of` reads it |
+| `making` | what making each such value once costs (`cost.making`) |
 | `stored` | by virtual register of the form, the instruction of the input's store that keeps its home (`stored.homes`), so spilled it costs its reloads alone, NONE for one of none |
 | `save` | the cost of the frame saving and restoring one preserved register (`cost.save`) |
+| `pairs` | whether the frame saves registers two by two |
+| `paired` | by class key, whether its code moves two registers of the class in one instruction (`spill.Sizes`) |
+| `framed` | the locations of the registers the frame saves whatever is allocated |
+| `never` | the classes whose policy never spills a value |
 | `trials` | the loop splits to try for the values the round spills |
 | `cuts` | by virtual register, whether it is eligible for a cut at cold calls: a whole value or a range's own |
 | `joined` | by instruction, whether it is a copy the fuse stage joins with the row beside it, which hints nothing |

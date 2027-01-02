@@ -135,12 +135,15 @@ pub rec Request {
     allowed:   *Allowed;
     effects:   *Effects;
     sizes:     *Sizes;
+    prices:    *Prices;
     moves:     *Index;
     clobbers:  Clobbers;
     unspilled: Slice[Class];
     checked:   bool;
     optimized: bool;
     unset:     Slice[u32];
+    pairs:     bool;
+    standing:  Slice[u32];
     joinings:  Joinings;
     ties:      Slice[mirl.machine.tie.Choice];
 }
@@ -158,12 +161,15 @@ what an allocation is given beside the function
 | `allowed` | `*Allowed` | the locations the target lets the allocator assign, as a set |
 | `effects` | `*Effects` | the effects of the function's instructions |
 | `sizes` | `*Sizes` | the slot a spilled value of each class needs, by class key |
+| `prices` | `*Prices` | what the target states making a constant costs (`cost.prices`) |
 | `moves` | `*Index` | the set's moves, indexed for the selection and the locations, which name the register a copy moves its value through |
 | `clobbers` | `Clobbers` | the sets of locations instructions leave undefined beyond their rows, as a calling convention states them at its calls |
 | `unspilled` | `Slice[Class]` | the classes whose policy never spills a value, as a flags class |
 | `checked` | `bool` | whether the checker proves the result |
 | `optimized` | `bool` | whether copies whose places hold one value are dropped and a value only read in a loop may hold a range of its own there (`plan.reset`) |
 | `unset` | `Slice[u32]` | the locations that hold no value at the function's entry, ascending (`allowed.unset`) |
+| `pairs` | `bool` | whether the frame saves registers two by two (`mirl.machine.frame.pairs`) |
+| `standing` | `Slice[u32]` | the locations of the registers the frame saves whatever is allocated (`mirl.machine.frame.standing`) |
 | `joinings` | `Joinings` | the joinings the function is fused by after allocation (`mirl.machine.fuse`) |
 | `ties` | `Slice[mirl.machine.tie.Choice]` | the forms the function's tied instructions may take beside the ones they stand in, which allocation chooses among by the locations it gives (`mirl.machine.tie`) |
 

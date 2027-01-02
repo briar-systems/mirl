@@ -297,6 +297,7 @@ pub rec Selected {
     words:    u32;
     masks:    std.collections.vector.Vector[u64];
     left:     std.collections.vector.Vector[Left];
+    lost:     std.collections.vector.Vector[Lost];
     clobbers: std.collections.vector.Vector[Clobber];
     called:   u64;
     ties:     std.collections.vector.Vector[mirl.machine.tie.Choice];
@@ -311,6 +312,7 @@ a selected function and the clobbers its calls state
 | `words` | `u32` | the words of one clobber set's mask |
 | `masks` | `std.collections.vector.Vector[u64]` | each clobber set's mask over the register rows, one set for each list of clobbered registers its calls state |
 | `left` | `std.collections.vector.Vector[Left]` | the registers of those sets whose low bits they leave as they were |
+| `lost` | `std.collections.vector.Vector[Lost]` | what each clobber set was made of, which the convention's rows hold |
 | `clobbers` | `std.collections.vector.Vector[Clobber]` | one per call it makes that clobbers registers, naming its set |
 | `called` | `u64` | the widest alignment the row of any call it makes keeps at the call under the build (`convention.call_align`), 0 for none |
 | `ties` | `std.collections.vector.Vector[mirl.machine.tie.Choice]` | the forms its tied instructions may take beside the ones they stand in, for allocation to choose among (`mirl.machine.tie`) |
@@ -327,6 +329,7 @@ pub rec Index {
     instances:  mirl.machine.select.form.Instances;
     rules:      mirl.machine.select.candidates.Candidates;
     constants:  mirl.machine.select.candidates.Candidates;
+    prices:     Prices;
     judge:      mirl.machine.select.quiet.Judge;
 }
 ```
@@ -344,6 +347,7 @@ build compiles
 | `convention` | `*Registers` | the registers of the target's default convention row, which the table's link, argument and result sources are checked against once, nil for a selection with no convention row |
 | `rules` | `mirl.machine.select.candidates.Candidates` | the rules each instruction can match, by its opcode, the shapes of its operands and the type its rules' tests read, each list by cost, the least first, and rules of one cost in table order |
 | `constants` | `mirl.machine.select.candidates.Candidates` | the constant rules a constant can match, by its type, in the same order |
+| `prices` | `Prices` | what the constant rules state each instruction costs that makes a constant alone, which the allocator weighs making one again by |
 | `judge` | `mirl.machine.select.quiet.Judge` | the timing question of the build, which a rule that would put a secret where its timing depends on it is asked (`quiet`) |
 
 ### Selector
