@@ -56,18 +56,25 @@
 # itself as public zero, as the write a clearing replaces is public where its
 # source is, so clearings stand there too.
 #
-# an instruction that writes only flags, transfers no control, is not
-# volatile and reads none of what it writes, as x86's cmp and test, is dropped
-# where the same row of the same operands and state stands before it, in its
-# block or, from the block's start, in the one block before it, read back from
-# the last instruction that branches to the block, with nothing between writing a
-# location either reads or writes. where it reads memory, as `cmp rdx, [rdi]`,
-# nothing between may write any, order the accesses around it or be volatile,
-# as no address is compared here (`dead.disturbs`). a call or a trap between
-# stops the walk, since its row does not state what the convention clobbers.
-# the flags then hold what it would write, so no location changes, as
-# `if (d < k)` and `if (d == k)` on one pair leave one cmp on either side of
-# the branch.
+# an instruction that writes only registers and flags, transfers no control, is
+# not volatile and reads none of what it writes, as x86's cmp, a load or the
+# making of an address, is dropped where the same row of the same operands and
+# state stands before it, in its block or, from the block's start, in the one
+# block before it, read back from the last instruction that branches to the
+# block, with nothing between writing a location either reads or writes. where
+# it reads memory, as `cmp rdx, [rdi]`, nothing between may write any, order the
+# accesses around it or be volatile, as no address is compared here
+# (`dead.disturbs`), but for memory the program never writes, as a constant of
+# read-only data its operands name by symbol (`formed.reads_named_cells`). a
+# call or a trap between stops the walk, since its row does not state what the
+# convention clobbers. its registers and flags then hold what it would write, so
+# no location changes, as `if (d < k)` and `if (d == k)` on one pair leave one
+# cmp on either side of the branch, and a vector constant read twice is loaded
+# once where its register still holds it. selection makes such a constant at each
+# of its reads, and only once registers are assigned is it known which are left
+# alone between two, so none is ever stored to the stack for being kept. the
+# instructions a function holds more than once are found through a table of them
+# (`twins`), and no other is asked of.
 #
 # tests go first, so a test that would keep an add's flags live is gone
 # before the add is asked of. dropping either instruction writes less, and a
@@ -96,6 +103,12 @@ use std.allocator;
 #[testing]
 use std.allocator.page;
 use std.collections.slice.Slice;
+use std.collections.vector;
+
+use mirl.base.fail.keep;
+use mirl.base.slice;
+use mirl.ir.module.Module;
+use mirl.machine.formed;
 
 #[testing]
 use mirl.ir.metadata.Metadata;
@@ -131,6 +144,7 @@ use mirl.pass.record.Pass;
 use mirl.pass.record.Scope;
 use mirl.pass.record.Time;
 
+use core_config: masc.core.config;
 use masc.core.effect;
 use masc.core.footprint;
 use mo:         masc.core.operand;
@@ -173,35 +187,80 @@ pub fun register_of(o: Operand) rf.Id {
     ret written.register;
 }
 
-# how many distinct flag-only rows `may_fuse` tracks before assuming a repeat may exist
-val SEEN_FLAG_ROWS: usize = 16;
+# no instruction
+val NONE: u32 = 0xffff_ffff;
 
-# whether instruction `d` of row `r` could write only flags, touching no control or order nor memory its
-# operands do not state. a result written to a register that reads zero is discarded, as aarch64's `cmp` is the `subs`
-# of one
-fun may_write_flags_only(file: *rf.File, r: *rows.Row, d: *InstructionData) bool {
-    val e: *effect.Effect = r.effect;
-    if (e == nil)                                      { ret true; }
-    if (e.flags.written.len == 0 || e.memory.len != 0) { ret false; }
-    if (e.control.transfer != effect.NONE)             { ret false; }
-    if (e.order.before != 0 || e.order.after != 0)     { ret false; }
-    var i: usize = 0;
-    for (i < r.operands.len::usize && i < d.operands.size) {
-        if ((r.operands.at[i].role & mo.WRITE) != 0) {
-            val opt_written: opt[*rf.Register] = rf.row_of(file, register_of(d.operands.data[i]));
-            if (sel opt_written.none)                    { ret false; }
-            if ((opt_written.some.flags & rf.ZERO) == 0) { ret false; }
-        }
-        i = i + 1;
-    }
-    ret true;
+# whether instruction `d` of row `r` could compute registers and flags alone, as `computes` asks of its footprint: it
+# states no location beyond its row, and its row writes no memory, transfers no control and orders nothing
+fun may_compute(r: *rows.Row, d: *InstructionData) bool {
+    if (d.implicit.size != 0)                     { ret false; }
+    if (r.effect == nil)                          { ret true; }
+    if (instruction.accesses_memory(r, mo.WRITE)) { ret false; }
+    if (r.effect.control.transfer != effect.NONE) { ret false; }
+    ret r.effect.order.before == 0 && r.effect.order.after == 0;
 }
 
-# whether function `f` has any candidate for repeated flag-only rows, testings, joinings or clearings
+# a hash of `d`, a row, alike for two instructions that are the same (`same_instruction`)
+fun hash_of(d: *InstructionData) u64 {
+    var h:  u64    = 0xcbf29ce484222325;
+    val op: Opcode = d.opcode;
+    if (sel op.row) { h = slice.mix(h, (op.row:~usize)::u64); }
+    var n: usize = 0;
+    for (n < d.operands.size) {
+        val o: Operand = d.operands.data[n];
+        if (sel o.immediate) { h = slice.mix(h, o.immediate::u64); }
+        or (sel o.symbol)    { h = slice.mix(h, o.symbol.addend::u64); }
+        or (sel o.address)   { h = slice.mix(h, o.address.disp::u64); }
+        or                   { h = slice.mix(h, register_of(o)::u64); }
+        n = n + 1;
+    }
+    ret h;
+}
+
+# mark the instructions of function `f` that may compute registers and flags alone (`may_compute`) and that it holds
+# more than once, found through a table of them, so `repeated` asks of no other
+# ---
+# a:     the allocator the table is taken from
+# f:     the function
+# twice: by instruction, whether it is one
+# ret:   whether any is, or the allocator's refusal
+fun twins(a: *allocator.Allocator, f: *Function, twice: *vector.Vector[bool]) res[bool, allocator.Error] {
+    var table: vector.Vector[u32] = vector.init[u32](a);
+    fin { vector.dnit[u32](?table); }
+    var size: usize = 16;
+    for (size < f.instructions.len * 2) { size = size * 2; }
+    var err_filled: err[allocator.Error] = slice.fill[u32](?table, size, NONE);
+    keep(?err_filled, slice.fill[bool](twice, f.instructions.len, false));
+    if (sel err_filled.err) { ret res[bool, allocator.Error].err{err_filled.err}; }
+    var any: bool  = false;
+    var b:   usize = 0;
+    for (b < f.blocks.len) {
+        val list: Slice[Instruction] = function.instructions(f, b::Block);
+        var k:    usize              = 0;
+        for (k < list.size) {
+            val i:  Instruction      = list.data[k];
+            val d:  *InstructionData = function.data(f, i);
+            val op: Opcode           = d.opcode;
+            k = k + 1;
+            if (!(sel op.row))           { cnt; }
+            if (!may_compute(op.row, d)) { cnt; }
+            var at: usize = (hash_of(d) & (size - 1)::u64)::usize;
+            for (table.data[at] != NONE && !same_instruction(d, function.data(f, table.data[at]))) { at = (at + 1) & (size - 1); }
+            if (table.data[at] == NONE) { table.data[at] = i; }
+            or {
+                twice.data[table.data[at]::usize] = true;
+                twice.data[i::usize]              = true;
+                any                               = true;
+            }
+        }
+        b = b + 1;
+    }
+    ret res[bool, allocator.Error].ok{any};
+}
+
+# whether function `f` has any candidate for testings, joinings or clearings
 fun may_fuse(f: *Function, ts: Testings, js: Joinings, cs: Clearings) bool {
-    var seen:   [SEEN_FLAG_ROWS]*rows.Row;
-    var n_seen: usize = 0;
-    var b:      usize = 0;
+    var b: usize = 0;
     for (b < f.blocks.len) {
         val list: Slice[Instruction] = function.instructions(f, b::Block);
         var k:    usize              = 0;
@@ -209,16 +268,6 @@ fun may_fuse(f: *Function, ts: Testings, js: Joinings, cs: Clearings) bool {
             val d:  *InstructionData = function.data(f, list.data[k]);
             val op: Opcode           = d.opcode;
             if (sel op.row) {
-                if (d.implicit.size == 0 && may_write_flags_only(function.file(f), op.row, d)) {
-                    var s: usize = 0;
-                    for (s < n_seen) {
-                        if (seen[s] == op.row) { ret true; }
-                        s = s + 1;
-                    }
-                    if (n_seen == SEEN_FLAG_ROWS) { ret true; }
-                    seen[n_seen] = op.row;
-                    n_seen       = n_seen + 1;
-                }
                 if (ts.len > 0 && k + 1 < list.size && d.operands.size == 2) {
                     val reg: rf.Id = register_of(d.operands.data[0]);
                     if (reg != NO_REGISTER && register_of(d.operands.data[1]) == reg) {
@@ -254,14 +303,20 @@ fun may_fuse(f: *Function, ts: Testings, js: Joinings, cs: Clearings) bool {
 # is left unlike them
 # ---
 # a:   the allocator the rewriting takes and gives back
+# m:   the module `f` is of, which states what its globals are
 # f:   the allocated, framed function, its copies lowered and loops expanded, not yet laid out
 # ctx: the context masc's footprints are asked under
 # ts:  the set's testings
 # js:  the set's joinings
 # cs:  the set's clearings
 # ret: ok, or the allocator's refusal, the function then holding the instructions fused so far
-pub fun fuse(a: *allocator.Allocator, f: *Function, ctx: *core_state.Context, ts: Testings, js: Joinings, cs: Clearings) err[allocator.Error] {
-    if (function.file(f) == nil || !may_fuse(f, ts, js, cs)) { ret err[allocator.Error].ok{}; }
+pub fun fuse(a: *allocator.Allocator, m: *Module, f: *Function, ctx: *core_state.Context, ts: Testings, js: Joinings, cs: Clearings) err[allocator.Error] {
+    if (function.file(f) == nil) { ret err[allocator.Error].ok{}; }
+    var twice: vector.Vector[bool] = vector.init[bool](a);
+    fin { vector.dnit[bool](?twice); }
+    val res_twins: res[bool, allocator.Error] = twins(a, f, ?twice);
+    if (sel res_twins.err)                         { ret err[allocator.Error].err{res_twins.err}; }
+    if (!res_twins.ok && !may_fuse(f, ts, js, cs)) { ret err[allocator.Error].ok{}; }
     val res_scan: res[Scan, allocator.Error] = dead.init(a, f, ctx);
     if (sel res_scan.err) { ret err[allocator.Error].err{res_scan.err}; }
     var x: Scan = res_scan.ok;
@@ -270,7 +325,11 @@ pub fun fuse(a: *allocator.Allocator, f: *Function, ctx: *core_state.Context, ts
     for (b < f.blocks.len) {
         var k: usize = 0;
         for (k < function.instructions(f, b::Block).size) {
-            val res_repeated: res[bool, allocator.Error] = repeated(?x, b::Block, k);
+            if (!twice.data[function.instructions(f, b::Block).data[k]::usize]) {
+                k = k + 1;
+                cnt;
+            }
+            val res_repeated: res[bool, allocator.Error] = repeated(?x, m, b::Block, k);
             if (sel res_repeated.err) { ret err[allocator.Error].err{res_repeated.err}; }
             if (!res_repeated.ok)     { k = k + 1; }
         }
@@ -404,49 +463,57 @@ fun same_instruction(a: *InstructionData, b: *InstructionData) bool {
     ret true;
 }
 
-# whether footprint `fp` writes only flags, every one in full, and touches no stack, order or control, nor
-# memory its operands do not state
-fun flags_only(file: *rf.File, fp: *footprint.Footprint) bool {
-    if (fp.memory.len != 0 || !(sel fp.stack.none) || fp.control.transfer != effect.NONE || fp.transfers != effect.NO_TRANSFERS) { ret false; }
-    if (fp.order.before != 0 || fp.order.after != 0)                                                                             { ret false; }
-    var any: bool  = false;
-    var w:   usize = 0;
+# whether footprint `fp`, of a row that writes no memory (`may_compute`), writes registers and flags and touches no stack,
+# order or control. one it leaves unspecified may hold what the same instruction before it left there
+fun computes(fp: *footprint.Footprint) bool {
+    if (!(sel fp.stack.none) || fp.control.transfer != effect.NONE || fp.transfers != effect.NO_TRANSFERS) { ret false; }
+    if (fp.order.before != 0 || fp.order.after != 0)                                                       { ret false; }
+    var w: usize = 0;
     for (w < fp.written.len) {
-        if (fp.clobbers.data[w] != 0) { ret false; }
-        var bits: u64 = fp.written.data[w];
-        var n:    u32 = 0;
-        for (bits != 0) {
-            if ((bits & 1) != 0) {
-                val opt_class: opt[*rf.Class] = rf.class_row(file, rf.id_of(?file.registers[(w::u32 * 64 + n)]));
-                if (sel opt_class.none)              { ret false; }
-                if (opt_class.some.kind != rf.FLAGS) { ret false; }
-                any = true;
-            }
-            bits = bits >> 1;
-            n    = n + 1;
-        }
+        if (fp.written.data[w] != 0) { ret true; }
         w = w + 1;
     }
-    ret any;
+    ret false;
 }
 
-# drop the instruction at position `k` of block `b` where it writes only flags and the same instruction stands before
-# it, in `b` or in the one block before `b`, with nothing between changing what either reads or writes, memory
-# included, whether it was
-fun repeated(x: *Scan, b: Block, k: usize) res[bool, allocator.Error] {
+# ask no more of the registers the configuration state instruction `d` of row `r` states is held in, where the row keeps
+# that state: the same instruction states the same one (`same_instruction`), which `mirl.machine.configure` has put in
+# force at each, as risc-v's vector rows read vl and vtype and leave vstart zero
+fun beside_state(x: *Scan, r: *rows.Row, d: *InstructionData) {
+    val st:    opt[vstate.State]  = d.state;
+    val hooks: *core_config.Hooks = x.f.set.config;
+    if (sel st.none)  { ret; }
+    if (hooks == nil) { ret; }
+    val values: mo.Values               = instruction.values_of(x.file, r, d.operands, ?x.room.values[0]);
+    val kept:   core_config.Established = hooks.establish(r, values, opt[core_config.State].some{st.some.config});
+    if (!(sel kept.keeps)) { ret; }
+    var k: u32 = 0;
+    for (k < hooks.held.len) {
+        dead.remove(x, hooks.held.at[k]);
+        k = k + 1;
+    }
+}
+
+# drop the instruction at position `k` of block `b` where it computes registers and flags alone and the same instruction
+# stands before it, in `b` or in the one block before `b`, with nothing between changing what either reads or writes,
+# memory included but where it reads only what the program never writes, whether it was
+fun repeated(x: *Scan, m: *Module, b: Block, k: usize) res[bool, allocator.Error] {
     val list: Slice[Instruction] = function.instructions(x.f, b);
     if (k + 1 >= list.size) { ret res[bool, allocator.Error].ok{false}; }
     val c:  *InstructionData = function.data(x.f, list.data[k]);
     val op: Opcode           = c.opcode;
-    if (!(sel op.row))                                     { ret res[bool, allocator.Error].ok{false}; }
-    if (c.implicit.size != 0 || c.metadata.flags.volatile) { ret res[bool, allocator.Error].ok{false}; }
+    if (!(sel op.row))                                        { ret res[bool, allocator.Error].ok{false}; }
+    if (c.metadata.flags.volatile || !may_compute(op.row, c)) { ret res[bool, allocator.Error].ok{false}; }
     val res_asked: res[opt[*footprint.Footprint], allocator.Error] = dead.asked(x, op.row, c.operands, c.state);
-    if (sel res_asked.err)                      { ret res[bool, allocator.Error].err{res_asked.err}; }
-    if (sel res_asked.ok.none)                  { ret res[bool, allocator.Error].ok{false}; }
-    if (!flags_only(x.file, res_asked.ok.some)) { ret res[bool, allocator.Error].ok{false}; }
+    if (sel res_asked.err)            { ret res[bool, allocator.Error].err{res_asked.err}; }
+    if (sel res_asked.ok.none)        { ret res[bool, allocator.Error].ok{false}; }
+    if (!computes(res_asked.ok.some)) { ret res[bool, allocator.Error].ok{false}; }
     dead.aim(x, false);
+    beside_state(x, op.row, c);
     if (dead.reads_aimed(x)) { ret res[bool, allocator.Error].ok{false}; }
     dead.aim(x, true);
+    beside_state(x, op.row, c);
+    if (x.memory && formed.reads_named_cells(m, c, op.row)) { x.memory = false; }
     var at:   Block = b;
     var from: usize = k;
     for {
@@ -753,10 +820,10 @@ fun cleared(x: *Scan, cs: Clearings, b: Block, k: usize) err[allocator.Error] {
     ret err[allocator.Error].ok{};
 }
 
-# how many instructions are left of `cmp rdx, [rdi]`, row `between` of `given`, the same compare and a move, once
-# fused, 0 for a refusal. the compares are volatile where `volatile`
+# how many instructions are left of row `of` of rdx and [rdi], row `between` of `given`, the first again and a move, once
+# fused, 0 for a refusal. the two alike are volatile where `volatile`
 #[testing]
-fun left(between: u32, given: Slice[Operand], volatile: bool) usize {
+fun left(of: u32, between: u32, given: Slice[Operand], volatile: bool) usize {
     var a:        allocator.Allocator;
     val err_made: err[allocator.Error] = page.make(?a);
     if (sel err_made.err) { ret 0; }
@@ -772,7 +839,7 @@ fun left(between: u32, given: Slice[Operand], volatile: bool) usize {
     val mov:      Slice[Operand] = Slice[Operand]{data: ?moved[0], size: 2};
     var md:       Metadata       = Metadata{};
     md.flags.volatile = volatile;
-    val op: Opcode = Opcode.row{?gen_row.ROWS[gen_row_index.CMP_GPR64_MEM64_3B_O64]};
+    val op: Opcode = Opcode.row{?gen_row.ROWS[of]};
 
     val res_first: res[Instruction, function.Error] = function.append(?f, res_block.ok, op, cmp, md, false, vstate.NONE);
     if (sel res_first.err) { ret 0; }
@@ -785,19 +852,32 @@ fun left(between: u32, given: Slice[Operand], volatile: bool) usize {
 
     # the rows have no groups or roles that depend on the context
     var ctx:       core_state.Context;
-    val err_fused: err[allocator.Error] = fuse(?a, ?f, ?ctx, isa.NO_TESTINGS, isa.NO_JOININGS, isa.NO_CLEARINGS);
+    val err_fused: err[allocator.Error] = fuse(?a, nil, ?f, ?ctx, isa.NO_TESTINGS, isa.NO_JOININGS, isa.NO_CLEARINGS);
     if (sel err_fused.err) { ret 0; }
     ret function.instructions(?f, res_block.ok).size;
 }
 
 test fuse__a_compare_with_memory_stays_past_a_write_of_memory {
-    val rsi:    Register       = Register.physical{Physical.register{gen.RSI}};
-    val rax:    Operand        = Operand.physical{Physical.register{gen.RAX}};
-    var stored: [2]Operand     = [2]Operand{Operand.address{sum(rsi, opt[Register].none{}, 0)}, rax};
-    var moved:  [2]Operand     = [2]Operand{rax, Operand.physical{Physical.register{gen.RCX}}};
-    val store:  Slice[Operand] = Slice[Operand]{data: ?stored[0], size: 2};
-    val move:   Slice[Operand] = Slice[Operand]{data: ?moved[0], size: 2};
-    if (left(gen_row_index.MOV_MEM64_GPR64_89_O64, store, false) != 4) { ret 1; }
-    if (left(gen_row_index.MOV_GPR64_GPR64_89_O64, move, false) != 3)  { ret 2; }
-    if (left(gen_row_index.MOV_GPR64_GPR64_89_O64, move, true) != 4)   { ret 3; }
+    val compare: u32            = gen_row_index.CMP_GPR64_MEM64_3B_O64;
+    val rsi:     Register       = Register.physical{Physical.register{gen.RSI}};
+    val rax:     Operand        = Operand.physical{Physical.register{gen.RAX}};
+    var stored:  [2]Operand     = [2]Operand{Operand.address{sum(rsi, opt[Register].none{}, 0)}, rax};
+    var moved:   [2]Operand     = [2]Operand{rax, Operand.physical{Physical.register{gen.RCX}}};
+    val store:   Slice[Operand] = Slice[Operand]{data: ?stored[0], size: 2};
+    val move:    Slice[Operand] = Slice[Operand]{data: ?moved[0], size: 2};
+    if (left(compare, gen_row_index.MOV_MEM64_GPR64_89_O64, store, false) != 4) { ret 1; }
+    if (left(compare, gen_row_index.MOV_GPR64_GPR64_89_O64, move, false) != 3)  { ret 2; }
+    if (left(compare, gen_row_index.MOV_GPR64_GPR64_89_O64, move, true) != 4)   { ret 3; }
+}
+
+test fuse__a_load_goes_where_its_register_still_holds_what_it_reads {
+    val load:   u32        = gen_row_index.MOV_GPR64_MEM64_8B_O64;
+    val move:   u32        = gen_row_index.MOV_GPR64_GPR64_89_O64;
+    val rcx:    Operand    = Operand.physical{Physical.register{gen.RCX}};
+    var other:  [2]Operand = [2]Operand{Operand.physical{Physical.register{gen.RSI}}, rcx};
+    var base:   [2]Operand = [2]Operand{Operand.physical{Physical.register{gen.RDI}}, rcx};
+    var loaded: [2]Operand = [2]Operand{Operand.physical{Physical.register{gen.RDX}}, rcx};
+    if (left(load, move, Slice[Operand]{data: ?other[0], size: 2}, false) != 3)  { ret 1; }
+    if (left(load, move, Slice[Operand]{data: ?base[0], size: 2}, false) != 4)   { ret 2; }
+    if (left(load, move, Slice[Operand]{data: ?loaded[0], size: 2}, false) != 4) { ret 3; }
 }
