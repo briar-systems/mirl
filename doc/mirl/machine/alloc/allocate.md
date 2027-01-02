@@ -135,6 +135,7 @@ pub rec Request {
     allowed:   *Allowed;
     effects:   *Effects;
     sizes:     *Sizes;
+    prices:    *Prices;
     moves:     *Index;
     clobbers:  Clobbers;
     unspilled: Slice[Class];
@@ -158,6 +159,7 @@ what an allocation is given beside the function
 | `allowed` | `*Allowed` | the locations the target lets the allocator assign, as a set |
 | `effects` | `*Effects` | the effects of the function's instructions |
 | `sizes` | `*Sizes` | the slot a spilled value of each class needs, by class key |
+| `prices` | `*Prices` | what the target states making a constant costs (`cost.prices`) |
 | `moves` | `*Index` | the set's moves, indexed for the selection and the locations, which name the register a copy moves its value through |
 | `clobbers` | `Clobbers` | the sets of locations instructions leave undefined beyond their rows, as a calling convention states them at its calls |
 | `unspilled` | `Slice[Class]` | the classes whose policy never spills a value, as a flags class |
