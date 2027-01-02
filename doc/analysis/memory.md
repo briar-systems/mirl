@@ -61,11 +61,10 @@ or in a live private slot (doc/analysis/carry.md). a place at a constant offset 
 parameter's promise lets the whole call reach is held apart, as both promise `apart` of the parameter, and inside a
 `mut`'s it is held writable too. nothing else is held.
 
-An access all of whose bytes lie within a `ref` parameter's promised count, or within a global the program never writes
-(`GlobalData.constant`), is fixed (`Place.fixed`): nothing writes them during the call, so a read of them alone
-conflicts with no write, through whatever it goes. it is enough that the global is constant, whether this module or
-another defines it, as only the folder needs to know what the bytes hold. the offset must be bounded inside the count, or
-inside the global's type. past the count the promise says `apart` and no more, as the parameter itself may write there.
+An access all of whose bytes lie within a `ref` parameter's promised count, or within a global that is fixed
+(`mirl.ir.module.fixed`), is fixed (`Place.fixed`): nothing writes them during the call, so a read of them alone
+conflicts with no write, through whatever it goes. the offset must be bounded inside the count, or inside the global's
+type. past the count the promise says `apart` and no more, as the parameter itself may write there.
 value numbering (`mirl.opt.cse`) takes a fixed load of a scalar as a computation of its address, which no write and no
 join ends, and `licm` moves one out of a loop that calls.
 
