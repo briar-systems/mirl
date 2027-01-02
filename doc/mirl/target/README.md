@@ -14,13 +14,13 @@
 | [`data`](data.md) | the image of a global's initial value: its bytes and the addresses in it |
 | [`families`](families.md) | the family registry: every target family mirl serves, one row each |
 | [`family`](family.md) | a target family: the targets one back end serves, as one registered record |
-| [`folding`](folding.md) | whether a target's selection takes the steps forming an address into the memory operand of the load or store that reads it |
+| [`folding`](folding.md) | what a target's selection takes into a memory operand: the steps forming an address, into that of the load or store that reads it, and the load of a vector, into that of the operation that reads it |
 | [`head`](head.md) | the selection an inline assembly block states, read over the context of the function it stands in |
 | [`layout`](layout.md) | data layout: the size, alignment and member offsets of any ir type |
 | [`lowered`](lowered.md) | how a function's code computes a format the build holds no unit for in a wider one it holds |
 | [`options`](options.md) | how a module is compiled for a target, the one record every layer of a compilation reads: the pass schedule, the family's back end and the register machine's steps |
 | [`record`](record.md) | the target record: which architecture and system, and what they declare |
-| [`remark`](remark.md) | missed loop optimizations and why, retained only while the instructions they are about remain in a loop |
+| [`remark`](remark.md) | missed loop optimizations and why, retained only while the instructions they are about remain in a loop, and the optimizations a function asks for that were made |
 | [`routine`](routine.md) | a routine a target's declarations name, whose code is text of the target's own instruction set, which mirl delivers into the modules that need it (`mirl.legal.helper.deliver`) |
 | [`shuffled`](shuffled.md) | how a function's code takes a shuffle of vectors, run by run of its result |
 | [`steps`](steps.md) | how an address is formed: the value it starts from, the steps past it, and how far each moves it under a layout |

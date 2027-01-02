@@ -1,0 +1,379 @@
+# the mask of the lanes still in the inner loop of a nest whose lanes part (`mirl.opt.vectorise.nest.model.Parting`)
+#
+# a trip ands the mask with what each way out each lane takes for itself leaves of it. a value of a lane that is out goes
+# on being computed and is read by nobody, so only what a turn reads of the trip a lane left on is held (`Frozen`), by a
+# choice the mask makes at the trip's end: a parameter keeps what it was at the start of that trip, and what the trip
+# made is taken on every trip the lane started.
+#
+# these are vectors the loop carries from trip to trip beside its own parameters (`Carried`), in this order: the mask,
+# one for each frozen value, and where the ways out lead to more than one place the number of each lane's.
+
+use mirl.build.builder;
+use mirl.fold.word;
+use mirl.ir.form;
+use mirl.ir.function.Body;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.opcode.table;
+use mirl.ir.type.table.Type;
+use mirl.ir.type.table.integer_bits;
+use mirl.ir.value.Def;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.held_of;
+use mirl.opt.vectorise.base.push;
+use mirl.opt.vectorise.generate.vector_type;
+use mirl.opt.vectorise.model.Carried;
+use mirl.opt.vectorise.model.Plan;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Source;
+use mirl.opt.vectorise.model.Step;
+use mirl.opt.vectorise.nest.lane.lanes_of;
+use mirl.opt.vectorise.nest.model.Departure;
+use mirl.opt.vectorise.nest.model.Frozen;
+use mirl.opt.vectorise.nest.model.Lanes;
+use mirl.opt.vectorise.nest.model.Nest;
+use mirl.opt.vectorise.nest.model.Parting;
+use mirl.opt.vectorise.nest.way.back_to;
+use mirl.opt.vectorise.pick;
+use mirl.opt.vectorise.plan.mask_by;
+use mirl.opt.vectorise.price;
+use mirl.opt.vectorise.route.integer_type;
+use mirl.opt.vectorise.route.lane_bits;
+use mirl.opt.vectorise.route.served_step;
+use mirl.opt.vectorise.steps.operand_source;
+use mirl.opt.vectorise.steps.push_step;
+use mirl.pass.refusal;
+use mirl.target.vector.Price;
+use mirl.transform.emit;
+use mirl.transform.emit.Site;
+use mirl.transform.packs;
+use std.allocator;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# the vectors a level carries beside the inner loop's parameters, and whether the loop's header takes each: a frozen
+# parameter every lane has one of already is its own
+# ---
+# lane:   the type of its lanes
+# own:    the header takes it
+# secret: it holds a secret
+pub rec Extra {
+    lane:   Type;
+    own:    bool;
+    secret: bool;
+}
+
+# whether the trips of an inner loop cannot be counted ahead of the nest: each lane has a count of its own
+pub fun uncounted(nest: *Nest) bool {
+    if (sel nest.parting.none) { ret false; }
+    ret nest.parting.some.ways.data[0].own;
+}
+
+# the mask's position among them
+val LIVE: u32 = 0;
+
+# the position in the inner header of the parameter that is vector `k` of those carried itself, none for one of its own
+pub fun shared(p: *Parting, k: usize) opt[usize] {
+    if (k == 0 || k > p.frozen.len)  { ret opt[usize].none{}; }
+    if (!p.frozen.data[k - 1].lanes) { ret opt[usize].none{}; }
+    ret p.frozen.data[k - 1].head;
+}
+
+# whether each lane keeps the number of the place it left to
+pub fun numbered(p: *Parting) bool {
+    ret p.places > 1;
+}
+
+# the vectors a level carries where its lanes part, in order, none where no lane leaves for itself. a value whose lanes
+# are no integers is held as their encodings, which a choice by a mask reads
+pub fun extras(x: *Run, p: *Parting) res[vector.Vector[Extra], refusal.Error] {
+    val b:   *Body                = body_of(x);
+    var out: vector.Vector[Extra] = vector.init[Extra](x.a);
+    if (p.own == 0) { ret res[vector.Vector[Extra], refusal.Error].ok{out}; }
+    val err_live: err[refusal.Error] = push[Extra](?out, Extra{lane: p.mask, own: true, secret: false});
+    if (sel err_live.err) { ret res[vector.Vector[Extra], refusal.Error].err{err_live.err}; }
+    var k: usize = 0;
+    for (k < p.frozen.len) {
+        val z:    *Frozen    = ?p.frozen.data[k];
+        var lane: Type       = held_of(x, z.value);
+        val at:   opt[usize] = shared(p, k + 1);
+        val own:  bool       = sel at.none;
+        if (own) {
+            val res_lane: res[Type, refusal.Error] = integer_type(x, lane_bits(x, lane));
+            if (sel res_lane.err) { ret res[vector.Vector[Extra], refusal.Error].err{res_lane.err}; }
+            lane = res_lane.ok;
+        }
+        val err_kept: err[refusal.Error] = push[Extra](?out, Extra{lane: lane, own: own, secret: b.values.data[z.value].secret});
+        if (sel err_kept.err) { ret res[vector.Vector[Extra], refusal.Error].err{err_kept.err}; }
+        k = k + 1;
+    }
+    if (numbered(p)) {
+        val err_place: err[refusal.Error] = push[Extra](?out, Extra{lane: p.mask, own: true, secret: false});
+        if (sel err_place.err) { ret res[vector.Vector[Extra], refusal.Error].err{err_place.err}; }
+    }
+    ret res[vector.Vector[Extra], refusal.Error].ok{out};
+}
+
+# the answer that the target computes one of the mask's steps not packed
+fun unserved() res[bool, refusal.Error] {
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# the plan of a level being given the mask's steps
+# ---
+# x:    the run
+# nest: the nest
+# p:    how its lanes part
+# by:   the plan of the inner trip, which holds the trip's own steps
+# c:    the lanes
+# from: the branch the steps read as, whose condition is public
+rec Masking {
+    x:    *Run;
+    nest: *Nest;
+    p:    *Parting;
+    by:   *Plan;
+    c:    u32;
+    from: Instruction;
+}
+
+# the vector of position `at` of those carried, as a source
+fun carried(list: *vector.Vector[Extra], at: u32) Source {
+    ret Source.carried{Carried{at: at, lane: list.data[at].lane}};
+}
+
+# what a lane keeps of value `held` where `mask` is out and takes `taken` where it is in, both lanes of `lane`, as
+# lanes of `out`, which are as wide. none where the target does not compute it packed
+fun choice(m: *Masking, mask: Source, taken: Source, held: Source, out: Type) res[opt[Source], refusal.Error] {
+    val none:     res[opt[Source], refusal.Error] = res[opt[Source], refusal.Error].ok{opt[Source].none{}};
+    val res_mask: res[opt[Source], refusal.Error] = pick.fitted_as(m.x, m.by, mask, out, m.c, m.from);
+    if (sel res_mask.err)     { ret res_mask; }
+    if (sel res_mask.ok.none) { ret none; }
+    val res_word: res[Type, refusal.Error] = integer_type(m.x, lane_bits(m.x, out));
+    if (sel res_word.err) { ret res[opt[Source], refusal.Error].err{res_word.err}; }
+    val res_taken: res[Source, refusal.Error] = pick.read_as(m.x, m.by, taken, res_word.ok, m.c, m.from);
+    if (sel res_taken.err) { ret res[opt[Source], refusal.Error].err{res_taken.err}; }
+    val res_held: res[Source, refusal.Error] = pick.read_as(m.x, m.by, held, res_word.ok, m.c, m.from);
+    if (sel res_held.err) { ret res[opt[Source], refusal.Error].err{res_held.err}; }
+    val res_k: res[opt[u32], refusal.Error] = pick.picked(m.x, m.c, m.by, res_mask.ok.some, res_taken.ok, res_held.ok, res_word.ok, m.from);
+    if (sel res_k.err)     { ret res[opt[Source], refusal.Error].err{res_k.err}; }
+    if (sel res_k.ok.none) { ret none; }
+    val res_out: res[Source, refusal.Error] = pick.read_as(m.x, m.by, Source.step{res_k.ok.some}, out, m.c, m.from);
+    if (sel res_out.err) { ret res[opt[Source], refusal.Error].err{res_out.err}; }
+    ret res[opt[Source], refusal.Error].ok{opt[Source].some{res_out.ok}};
+}
+
+# what integer parameter `v` of the inner header adds to itself on a trip that passes it `next`, none for any other
+fun added(x: *Run, v: Value, next: Value) opt[Value] {
+    val b:   *Body = body_of(x);
+    val def: Def   = b.values.data[next].def;
+    if (!(sel def.result))                                      { ret opt[Value].none{}; }
+    if (integer_bits(?x.c.m.types, b.values.data[v].type) == 0) { ret opt[Value].none{}; }
+    val d: *InstructionData = ?b.instructions.data[def.result.instruction];
+    if (d.opcode != table.ADD)                              { ret opt[Value].none{}; }
+    if (d.operands.data[0] == v && d.operands.data[1] != v) { ret opt[Value].some{d.operands.data[1]}; }
+    if (d.operands.data[1] == v && d.operands.data[0] != v) { ret opt[Value].some{d.operands.data[0]}; }
+    ret opt[Value].none{};
+}
+
+# `held` and what `by` adds to it where `mask` is in, integer lanes of `lane`: a parameter that grows by a sum is held by
+# adding nothing, which a choice between the two takes more steps for. none where the target does not compute it packed
+fun grown(m: *Masking, mask: Source, by: Source, held: Source, lane: Type) res[opt[Source], refusal.Error] {
+    val none:     res[opt[Source], refusal.Error] = res[opt[Source], refusal.Error].ok{opt[Source].none{}};
+    val res_mask: res[opt[Source], refusal.Error] = pick.fitted_as(m.x, m.by, mask, lane, m.c, m.from);
+    if (sel res_mask.err)     { ret res_mask; }
+    if (sel res_mask.ok.none) { ret none; }
+    val res_kept: res[opt[u32], refusal.Error] = pick.masked(m.x, m.c, m.by, res_mask.ok.some, by, lane, true, m.from);
+    if (sel res_kept.err)     { ret res[opt[Source], refusal.Error].err{res_kept.err}; }
+    if (sel res_kept.ok.none) { ret none; }
+    var pair:    [2]Type                  = [2]Type{lane, lane};
+    val res_sum: res[bool, refusal.Error] = served_step(m.x, table.ADD, lane, lane, Slice[Type]{data: ?pair[0], size: $length_of(pair)}, lane, m.c);
+    if (sel res_sum.err) { ret res[opt[Source], refusal.Error].err{res_sum.err}; }
+    if (!res_sum.ok)     { ret none; }
+    val res_k: res[u32, refusal.Error] = push_step(m.by, Step{code: table.ADD, first: held, second: Source.step{res_kept.ok.some}, count: 2, lane: lane, lanes: m.c, origin: m.from});
+    if (sel res_k.err) { ret res[opt[Source], refusal.Error].err{res_k.err}; }
+    ret res[opt[Source], refusal.Error].ok{opt[Source].some{Source.step{res_k.ok}}};
+}
+
+# what frozen value `k` is on the next trip: a parameter goes on where its lane is still in at the trip's end, `after`, and
+# what the trip makes is taken where its lane started the trip, `before`
+fun frozen(m: *Masking, list: *vector.Vector[Extra], k: usize, before: Source, after: Source) res[opt[Source], refusal.Error] {
+    val z:    *Frozen = ?m.p.frozen.data[k];
+    val lane: Type    = list.data[k + 1].lane;
+    val held: Source  = carried(list, (k + 1)::u32);
+    if (sel z.head.none) { ret choice(m, before, operand_source(m.x, ?m.nest.within.acc, m.by, z.value), held, lane); }
+    val next: Value      = back_to(body_of(m.x), m.nest.inner.latch, m.nest.inner.head).data[z.head.some];
+    val by:   opt[Value] = added(m.x, z.value, next);
+    if (sel by.some) { ret grown(m, after, operand_source(m.x, ?m.nest.within.acc, m.by, by.some), held, lane); }
+    ret choice(m, after, operand_source(m.x, ?m.nest.within.acc, m.by, next), held, lane);
+}
+
+# the number of the place the last of the ways out each lane takes for itself leads to
+fun last_place(p: *Parting) u32 {
+    var k: usize = p.ways.len - 1;
+    for (!p.ways.data[k].own) { k = k - 1; }
+    ret p.ways.data[k].place;
+}
+
+# the number of the place each lane that leaves on this trip leaves to, as the first way out in the source's order whose
+# condition holds states: from the last, each way out's own where its condition holds and what the later ones give
+# elsewhere. a lane that leaves by none has the last's, which nobody reads
+# ---
+# outs: the mask each own way out leaves by, as the trip tests them
+fun place(m: *Masking, outs: *vector.Vector[Source]) res[opt[Source], refusal.Error] {
+    val res_last: res[Source, refusal.Error] = pick.constant(m.by, m.p.mask, last_place(m.p)::u64);
+    if (sel res_last.err) { ret res[opt[Source], refusal.Error].err{res_last.err}; }
+    var at:    Source = res_last.ok;
+    var after: usize  = outs.len;
+    var k:     usize  = m.p.ways.len;
+    for (k > 0) {
+        k = k - 1;
+        val e: *Departure = ?m.p.ways.data[k];
+        if (!e.own) { cnt; }
+        after = after - 1;
+        if (after + 1 == outs.len) { cnt; }
+        val res_number: res[Source, refusal.Error] = pick.constant(m.by, m.p.mask, e.place::u64);
+        if (sel res_number.err) { ret res[opt[Source], refusal.Error].err{res_number.err}; }
+
+        # a mask that stays in holds where the condition of the way out does not
+        var taken: Source = res_number.ok;
+        var held:  Source = at;
+        if (!e.exit.taken) {
+            taken = at;
+            held  = res_number.ok;
+        }
+        val res_one: res[opt[Source], refusal.Error] = choice(m, outs.data[after], taken, held, m.p.mask);
+        if (sel res_one.err)     { ret res_one; }
+        if (sel res_one.ok.none) { ret res_one; }
+        at = res_one.ok.some;
+    }
+    ret res[opt[Source], refusal.Error].ok{opt[Source].some{at}};
+}
+
+# add the mask's steps to the plan of an inner trip, false where the target does not compute one of them packed
+# ---
+# x:    the run
+# nest: the nest
+# p:    how its lanes part
+# by:   the plan, which holds the trip's own steps. its `passed` is given what each vector carried is on the next trip
+# c:    the lanes
+# ret:  whether they can be made
+pub fun plan(x: *Run, nest: *Nest, p: *Parting, by: *Plan, c: u32) res[bool, refusal.Error] {
+    if (p.own == 0) { ret res[bool, refusal.Error].ok{true}; }
+    val res_list: res[vector.Vector[Extra], refusal.Error] = extras(x, p);
+    if (sel res_list.err) { ret res[bool, refusal.Error].err{res_list.err}; }
+    var list:   vector.Vector[Extra]  = res_list.ok;
+    var outs:   vector.Vector[Source] = vector.init[Source](x.a);
+    val before: Source                = carried(?list, LIVE);
+    var live:   Source                = before;
+    var m:      Masking               = Masking{x: x, nest: nest, p: p, by: by, c: c, from: p.ways.data[0].exit.branch};
+    var k:      usize                 = 0;
+    for (k < p.ways.len) {
+        val e: *Departure = ?p.ways.data[k];
+        k = k + 1;
+        if (!e.own) { cnt; }
+        m.from = e.exit.branch;
+        val res_by: res[opt[u32], refusal.Error] = mask_by(x, nest.n, ?nest.within.acc, c, by, e.exit.condition, m.from);
+        if (sel res_by.err)     { ret res[bool, refusal.Error].err{res_by.err}; }
+        if (sel res_by.ok.none) { ret unserved(); }
+        val res_fit: res[opt[Source], refusal.Error] = pick.fitted_as(x, by, Source.step{res_by.ok.some}, p.mask, c, m.from);
+        if (sel res_fit.err)     { ret res[bool, refusal.Error].err{res_fit.err}; }
+        if (sel res_fit.ok.none) { ret unserved(); }
+        val err_out: err[refusal.Error] = push[Source](?outs, res_fit.ok.some);
+        if (sel err_out.err) { ret res[bool, refusal.Error].err{err_out.err}; }
+        val res_left: res[opt[u32], refusal.Error] = pick.masked(x, c, by, res_fit.ok.some, live, p.mask, !e.exit.taken, m.from);
+        if (sel res_left.err)     { ret res[bool, refusal.Error].err{res_left.err}; }
+        if (sel res_left.ok.none) { ret unserved(); }
+        live = Source.step{res_left.ok.some};
+    }
+    val err_live: err[refusal.Error] = push[Source](?by.passed, live);
+    if (sel err_live.err) { ret res[bool, refusal.Error].err{err_live.err}; }
+    k = 0;
+    for (k < p.frozen.len) {
+        val res_kept: res[opt[Source], refusal.Error] = frozen(?m, ?list, k, before, live);
+        if (sel res_kept.err)     { ret res[bool, refusal.Error].err{res_kept.err}; }
+        if (sel res_kept.ok.none) { ret unserved(); }
+        val err_kept: err[refusal.Error] = push[Source](?by.passed, res_kept.ok.some);
+        if (sel err_kept.err) { ret res[bool, refusal.Error].err{err_kept.err}; }
+        k = k + 1;
+    }
+    if (numbered(p)) {
+        val res_place: res[opt[Source], refusal.Error] = place(?m, ?outs);
+        if (sel res_place.err)     { ret res[bool, refusal.Error].err{res_place.err}; }
+        if (sel res_place.ok.none) { ret unserved(); }
+        val res_kept: res[opt[Source], refusal.Error] = choice(?m, before, res_place.ok.some, carried(?list, (list.len - 1)::u32), p.mask);
+        if (sel res_kept.err)     { ret res[bool, refusal.Error].err{res_kept.err}; }
+        if (sel res_kept.ok.none) { ret unserved(); }
+        val err_kept: err[refusal.Error] = push[Source](?by.passed, res_kept.ok.some);
+        if (sel err_kept.err) { ret res[bool, refusal.Error].err{err_kept.err}; }
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# the instructions the test that two lanes are still in takes at `c` lanes (`going`) past its compare and branch: the
+# sums of the pieces the mask is held in and of the lanes of the last, none where the target does not compute it packed
+pub fun test_length(x: *Run, p: *Parting, c: u32) res[opt[u64], refusal.Error] {
+    val none: res[opt[u64], refusal.Error] = res[opt[u64], refusal.Error].ok{opt[u64].none{}};
+    if (p.own == 0) { ret res[opt[u64], refusal.Error].ok{opt[u64].some{0}}; }
+    val res_piece: res[u32, refusal.Error] = packs.piece_of(x.c, x.f, p.mask, c);
+    if (sel res_piece.err) { ret res[opt[u64], refusal.Error].err{res_piece.err}; }
+    if (res_piece.ok == 0) { ret none; }
+    var one:     [1]Type                        = [1]Type{p.mask};
+    val res_sum: res[opt[Price], refusal.Error] = packs.price_any(x.c, x.f, table.REDUCE_ADD, form.WHOLE, p.mask, p.mask, Slice[Type]{data: ?one[0], size: $length_of(one)}, res_piece.ok);
+    if (sel res_sum.err)     { ret res[opt[u64], refusal.Error].err{res_sum.err}; }
+    if (sel res_sum.ok.none) { ret none; }
+    ret res[opt[u64], refusal.Error].ok{opt[u64].some{(c / res_piece.ok - 1)::u64 + res_sum.ok.some.packed::u64}};
+}
+
+# whether two lanes or more are in by mask `live`, made where the builder is: a lane in is minus one, so their sum is
+# below minus one. a lane alone goes round faster as a scalar, whatever the trips it has left: one of its trips is never
+# more work than the vectors' trip that holds it, while two lanes one after the other may take twice what they do
+# together. so one is the most that may be left to the turns with nothing known of the data
+pub fun going(x: *Run, st: *Site, p: *Parting, live: Value) res[Value, refusal.Error] {
+    val res_one: res[Value, refusal.Error] = emit.signed_constant(st, p.mask, -1);
+    if (sel res_one.err) { ret res_one; }
+    ret res[Value, refusal.Error].ok{emit.binary(st, table.LT_S, emit.unary(st, table.REDUCE_ADD, live), res_one.ok)};
+}
+
+# what each vector the header takes for `list` is on the first trip, made where the builder is: every lane is in, a
+# parameter is what the loop is entered with, and the rest is read on no trip before it is made
+# ---
+# enter: what the inner header is entered with
+# out:   given the values, those the header takes alone
+pub fun begun(x: *Run, nest: *Nest, st: *Site, e: *Lanes, p: *Parting, list: *vector.Vector[Extra], enter: Slice[Value], out: *vector.Vector[Value]) err[refusal.Error] {
+    var k: usize = 0;
+    for (k < list.len) {
+        val own: *Extra = ?list.data[k];
+        val at:  usize  = k;
+        k = k + 1;
+        if (!own.own) { cnt; }
+        val res_vec: res[Type, refusal.Error] = vector_type(x, own.lane, e.count);
+        if (sel res_vec.err) { ret err[refusal.Error].err{res_vec.err}; }
+        var bits: u64 = 0;
+        if (at == 0) { bits = ((0::u64) - 1) >> (64 - lane_bits(x, own.lane)::u64); }
+        var first: opt[usize] = opt[usize].none{};
+        if (at > 0 && at <= p.frozen.len) { first = p.frozen.data[at - 1].head; }
+        var made: Value = 0;
+        if (sel first.some) {
+            val res_wide: res[Value, refusal.Error] = lanes_of(x, nest, st, e, enter.data[first.some]);
+            if (sel res_wide.err) { ret err[refusal.Error].err{res_wide.err}; }
+            made = res_wide.ok;
+            if (body_of(x).values.data[made].type != res_vec.ok) { made = emit.convert(st, table.BITCAST, made, res_vec.ok); }
+        }
+        or {
+            val res_made: res[Value, refusal.Error] = emit.constant(st, res_vec.ok, word.small(bits));
+            if (sel res_made.err) { ret err[refusal.Error].err{res_made.err}; }
+            made = res_made.ok;
+        }
+        val err_kept: err[refusal.Error] = push[Value](out, made);
+        if (sel err_kept.err) { ret err_kept; }
+    }
+    ret err[refusal.Error].ok{};
+}

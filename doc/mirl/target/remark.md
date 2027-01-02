@@ -2,7 +2,8 @@
 
 # mirl.target.remark
 
-missed loop optimizations and why, retained only while the instructions they are about remain in a loop
+missed loop optimizations and why, retained only while the instructions they are about remain in a loop, and the
+optimizations a function asks for that were made
 
 a remark is one record whatever pass gives it: the optimization it missed, the instruction it is about, and its
 cause, which is one of three. a fact is missing: the optimization needed something true of a pointer or a value that
@@ -10,6 +11,8 @@ no promise or proof gave, and the remark names the fact, what it is about and th
 it. no pass handles the shape: the loop or instruction is not one any form the pass knows fits, named in static text.
 the cost model declined: the pass weighed the forms it could make and kept the scalar one, and the remark carries
 both costs. a front end renders all three in one place, from the record alone
+
+an optimization made is a record of its own (`Applied`), which no requirement reads and nothing withdraws
 
 Source: [`src/target/remark.mach`](../../../src/target/remark.mach)
 
@@ -24,13 +27,17 @@ Source: [`src/target/remark.mach`](../../../src/target/remark.mach)
 | [`Cause`](#cause) | `tag` | why an optimization was missed |
 | [`Subject`](#subject) | `rec` | the instruction a remark is about |
 | [`Remark`](#remark) | `rec` | one remark a compilation gave |
+| [`Made`](#made) | `tag` | an optimization that was made |
+| [`Applied`](#applied) | `rec` | what a compilation says of one optimization it made, as `Remark` does of one it missed |
 
 | Functions | |
 | :--- | :--- |
 | [`same_missed`](#same_missed) | whether two remarks miss the same optimization |
+| [`subject_of`](#subject_of) | instruction `i` of function `f` of body `b`, as the subject of a remark |
 | [`of`](#of) | the remark that optimization `missed` was missed at instruction `i` of function `f` of body `b`, for `cause` |
 | [`whole`](#whole) | the cause that no form of a pass fits a shape as a whole |
 | [`stopped`](#stopped) | the cause that no form of a pass fits a shape for one instruction of it |
+| [`calling`](#calling) | the cause that no form of a pass fits a shape for one call of it |
 | [`kept`](#kept) | the remark that `store` keeps `load` in their loop, both of function `f` of body `b`: the load stays only because the store may write the bytes it reads |
 | [`root`](#root) | the position among the function's parameters of the one address `v` is computed from by address arithmetic alone, none where it is computed otherwise |
 | [`against`](#against) | the instruction that stands against a remark's missing fact, none for a remark of another cause or one nothing stands against |
@@ -49,6 +56,7 @@ pub tag Missed: u8 {
     hoist;
     vectorise;
     divide;
+    nest;
 }
 ```
 
@@ -59,6 +67,7 @@ the optimization a remark says was missed
 | `hoist` |  | a load runs on every trip of its loop: loop invariant code motion (`mirl.opt.licm`) did not move it before the loop, and carrying (`mirl.opt.carry`) did not read its place as a value carried around it |
 | `vectorise` |  | a loop stays scalar (`mirl.opt.vectorise`). its remark is about the loop's header branch |
 | `divide` |  | an unsigned division or remainder by a value the same on every trip of its loop stays a division where a shift or a mask would do (`mirl.opt.reduce`) |
+| `nest` |  | the outer trips of a loop around another run in no lanes, though its function lets them (`mirl.ir.function.FunctionData.uneven`, `mirl.opt.vectorise.nest`). its remark is about the outer loop's header branch, and one that the inner loop stays scalar is about that loop's own trips alone |
 
 ### Need
 
@@ -106,8 +115,9 @@ a missing fact and its evidence
 
 ```mach
 pub rec Stop {
-    code: Opcode;
-    at:   opt[Location];
+    code:   Opcode;
+    at:     opt[Location];
+    callee: opt[Function];
 }
 ```
 
@@ -117,6 +127,7 @@ the instruction that stops an optimization, by what a front end shows of it, as 
 | :--- | :--- | :--- |
 | `code` | `Opcode` | its opcode |
 | `at` | `opt[Location]` | the source location it was built for, or none |
+| `callee` | `opt[Function]` | the function it calls, none where it calls none or one no operand names |
 
 ### Shape
 
@@ -131,7 +142,7 @@ a shape no form of the pass fits
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `what` | `str` | the reason, in static text a front end shows as it is: "the loop ..." for a loop's |
+| `what` | `str` | the reason, in static text a front end shows as it is: "the loop ..." for a loop's, "the outer loop ..." and the like for a nest's |
 | `by` | `opt[Stop]` | the operation, load or store the reason is about, none where it is about the loop as a whole |
 
 ### Cost
@@ -207,6 +218,36 @@ one remark a compilation gave
 | `subject` | `Subject` | the instruction it is about |
 | `cause` | `Cause` | why it was missed |
 
+### Made
+
+```mach
+pub tag Made: u8 {
+    nest: u32;
+}
+```
+
+an optimization that was made
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `nest` | `u32` | the outer trips of a loop around another run in lanes, this many at once in the widest of its vector forms (`mirl.opt.vectorise.nest`). it is about the outer loop's header branch |
+
+### Applied
+
+```mach
+pub rec Applied {
+    made:    Made;
+    subject: Subject;
+}
+```
+
+what a compilation says of one optimization it made, as `Remark` does of one it missed
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `made` | `Made` | the optimization, and how far it went |
+| `subject` | `Subject` | the instruction it is about, as it stood before |
+
 ## Functions
 
 ### same_missed
@@ -216,6 +257,14 @@ pub fun same_missed(a: Missed, b: Missed) bool
 ```
 
 whether two remarks miss the same optimization
+
+### subject_of
+
+```mach
+pub fun subject_of(f: Function, b: *Body, i: Instruction) Subject
+```
+
+instruction `i` of function `f` of body `b`, as the subject of a remark
 
 ### of
 
@@ -251,6 +300,22 @@ the cause that no form of a pass fits a shape for one instruction of it
 | `what` | the reason, in static text |
 | `b` | the body the instruction is of |
 | `i` | the instruction |
+| **returns** | the cause |
+
+### calling
+
+```mach
+pub fun calling(what: str, b: *Body, i: Instruction, callee: opt[Function]) Cause
+```
+
+the cause that no form of a pass fits a shape for one call of it
+
+| Parameter | |
+| :--- | :--- |
+| `what` | the reason, in static text |
+| `b` | the body the call is of |
+| `i` | the call |
+| `callee` | the function it calls, none where no operand names one |
 | **returns** | the cause |
 
 ### kept

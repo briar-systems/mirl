@@ -53,6 +53,7 @@ Uses types from [`mirl.build.builder`](../build/builder.md), [`mirl.pass.refusal
 | [`ternary`](#ternary) | make an operation of three operands |
 | [`emit`](#emit) | make an instruction of any operands and immediates, whose results are read with `result` |
 | [`result`](#result) | the result at a position of an instruction made |
+| [`parameter`](#parameter) | the parameter of a block at a position |
 | [`unary`](#unary) | make an operation of one operand |
 | [`splat`](#splat) | make the splat of a scalar in every lane of a vector type (`builder.splat`) |
 | [`convert`](#convert) | make a conversion of one operand to a type |
@@ -444,6 +445,15 @@ pub fun result(s: *Site, i: Instruction, index: u32) Value
 ```
 
 the result at a position of an instruction made
+
+### parameter
+
+```mach
+pub fun parameter(s: *Site, k: Block, index: u32) Value
+```
+
+the parameter of a block at a position. like every value a site answers it is one of the body's even once a call was
+refused, which may be the making of its block, so what reads the body by it ends in the refusal (`done`)
 
 ### unary
 

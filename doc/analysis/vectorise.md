@@ -352,7 +352,8 @@ relaxation is needed.
 
 - The nest is read (`nest.read`): an outer loop counted by its header, one block up to the inner loop (the prefix), an
   inner loop with no exit but its header's and a start and a bound the outer loop does not define, so it has one count
-  for every lane, and one block after it (the suffix), entered from the inner header alone. the loops a form may take
+  for every lane, and one block after it (the suffix), entered from the inner header alone. an inner loop with other
+  ways out, or a start or a bound of each lane's own, is read only as one whose lanes part, below. the loops a form may take
   are straightened first (`straighten_loops`), so a chain of blocks is one. either loop's compare is strict, as a closed
   test of a constant already is (`mirl.opt.recount`).
 - Each value differs by outer trip in one of four ways (`nest.way`): the same on every trip, a constant step further on
@@ -387,13 +388,44 @@ relaxation is needed.
   lane's own goes through a slot of the frame, one that steps through a parameter. what the prefix makes for the inner loop
   alone is dead in a turn. where no vector can be made of what the loop needs of the prefix, as of a conversion the target
   has no packed form of, a value that steps or a load of any address, each lane makes its own scalars and a vector is built of
-  them (`nest.turn.apiece`). a lane may compute ahead of its turn, go round the inner loop, which always ends, and load
+  them (`nest.turn.apiece`). a lane may compute ahead of its turn, go round the inner loop, and load
   what no turn writes. a load that may fault comes ahead of nothing a turn does that is seen from outside: a trap, a call that
   may not return or that writes, a volatile or ordered access. so beside one of those its bytes and alignment are proved
   by its storage and its ranges, as by a slot or a global array and a bounded index (`nest.ahead.safe`). a nest a turn
   may leave is refused, as the loop over the lanes has no way out but its end.
+- The lanes go round an inner loop no longer than the program does (`nest.ahead.crossed`). it always ends, but a limit that
+  wraps makes of it more trips than any program lives to see, and a turn that stops the program or never comes back keeps
+  it from the outer trips after it. so what may do so (`nest.why.stopping`) is refused around an inner loop the lanes may
+  leave on different trips, and ahead of one they all leave on one trip, which the first lane's trip runs in the source too
+  before it comes to what stands after. a call is known to come back where the `effects` pass says so, and one whose callee
+  reads or writes memory counts as one that may trap, as a summary holds the fault of an access and a trap as one fact.
+- Where the inner loops of two lanes may run different counts of trips, by a way out a lane's own data decide or by a start
+  or bound of its own, the lanes part (`nest.parting`). the loop they share carries a mask of the lanes still in
+  (`nest.mask`), which each such way out clears by its comparison, in the order the source tests them. a lane that is out
+  goes on computing with the others, and what its turn reads of the trip it left on is held by a choice the mask makes at
+  the trip's end: a parameter as it was at that trip's start, and what the trip made as it was made. where such ways out
+  lead to different places, or pass different values, the number of the one each lane took is held by the same masks, so
+  the first that holds in the source's order wins and its values come from the same trip. a way out whose condition is the
+  same for every lane stays a scalar branch.
+- A lane past its last trip only computes (`nest.parting.stray`). a loop whose lanes part is refused where a load of it
+  has an address of each lane's own or comes after a way out a lane takes for itself, or where it divides, and the lanes'
+  operations state none of the facts the source states of theirs. the refusal of loads is the largest limit of the form:
+  a walk over a table or a string for each lane stays scalar, also where its index is bounded by the lane's own count, as
+  no range is known of a lane past its end.
+- The shared loop is left once fewer than two lanes are in, which one sum of the mask tells, or where a way out all take
+  holds. each lane then takes its turn, which holds the inner loop too: a lane still in goes round the rest of its trips
+  there as a scalar, and one that is out enters what the way out it took leads to. what of the trip's start the inner loop
+  alone reads is made again only for a lane still in (`nest.turn.lowered`). one lane is the most to leave to scalar
+  code without knowing the data: a scalar trip is never more work than the vectors' trip that holds it, while two lanes
+  finished one after the other may take twice what they take together. lanes that are out are not filled again.
+- Nothing tells how uneven the counts are, so a nest whose lanes part is taken where a trip with every lane in takes fewer
+  instructions for each. it is entered where lanes that all run to the limit they share would earn it back, and where each
+  has a limit of its own, where its outer trips fill a level. it can lose where inner loops run few trips, as doc/ir.md
+  6.8 says of the statement.
 - The lanes double from two (`nest.width`) for as long as an inner trip's vectors take fewer instructions for each lane than
-  at the count before and the vectors it holds at once fit the target's registers, or each fills one. every count that pays
+  at the count before. where a vector fills several registers and the trip holds more than there are at once, the loads
+  and stores of what lies in memory are counted too (`nest.crowd`), but for a load the target's operations make
+  themselves, which its rules tell (`mirl.target.folding.Takes`). every count that pays
   is a level, the widest first, and each level's block runs its lanes, its inner loop (`nest.emit.inner`) the scalar
   count and compare of the first lane.
 - The nest is entered as it was where its trips fill no level, where a test ahead finds two accesses that may meet, and
@@ -405,9 +437,11 @@ relaxation is needed.
   address's width, or the wider counter's, as a narrow counter holds neither side. the nest also runs the outer
   trips the levels leave.
 
-Where the function asks for it, a nest not taken has a remark of why on its outer loop, beside the inner loop's own: what
-stopped the reading, or that the loop holds another and fits no form. in any other function a loop that holds another has
-none. Where a later pass runs the inner loop out, as the lane form (`mirl.opt.lanes`) and unrolling (`mirl.opt.unroll`) do
+Where the function asks for it, a nest taken is told of with the lanes of its widest level (`remark.Applied`), a record
+apart from the remarks of what was missed, so no requirement reads it and nothing withdraws it. one not taken has a
+remark of its own (`remark.Missed.nest`) about its outer loop: what
+stopped the reading, each reason in `nest.why`, or that no form fits its loops. one that the inner loop stays scalar stands
+beside it and is about that loop's own trips. in any other function a loop that holds another has none. Where a later pass runs the inner loop out, as the lane form (`mirl.opt.lanes`) and unrolling (`mirl.opt.unroll`) do
 one of few trips, the outer loop is left an innermost one, and its remark says that it held a loop when the vectoriser
 read it and names that loop's branch (`remark_nests`). The driver drops it where the inner loop is still there at the
 end of the run. A loop with a vector form inside it has none.
@@ -443,7 +477,7 @@ access statements, the frame's extents, the public ranges of slots and the calle
   of its trips, so the access statements stay true, and with them every public range of a slot the trips wrote.
   the pass makes no slot and no call, so the frame's extents and the callees' declarations do not change.
 
-- a nest is never taken, as its lanes test counts and addresses the scalar loops did not.
+- a nest is never taken, as its lanes test counts and addresses the scalar loops did not. its remark says so.
 
 Cost: per loop one look at its header and latch and their uses, one walk of the memory analysis per stream
 of distinct bases, and a constant number of instructions made per stream of a loop it takes. it reads the loops, the

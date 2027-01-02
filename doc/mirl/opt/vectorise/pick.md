@@ -15,6 +15,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | :--- | :--- |
 | [`masked`](#masked) | the step of `value` where a mask's lane holds, zero where it does not, onto `p`: `and(value, keep)`, or `and(value, not(keep))` where the value is taken where the mask does not hold, each lane of `ty` |
 | [`fitted`](#fitted) | the mask step `mask` gives at integer lanes as wide as those of `lane`, sign extended to wider lanes and truncated to narrower ones, either keeping all ones and zero |
+| [`fitted_as`](#fitted_as) | the same for the mask any source is (`fitted`) |
 | [`read_as`](#read_as) | the lanes of `s` read as integers of type `to`, as wide: a constant by its encoding, and any other source of another type by a reinterpretation, which every register target gives for nothing |
 | [`constant`](#constant) | a constant of the plan, `bits` in every lane of integer type `lane` |
 | [`picked`](#picked) | the steps of a choice by a mask as wide as its lanes, answering the last: `held ^ ((held ^ taken) & mask)`, which takes `taken` in each lane whose mask is all ones and keeps `held` in each whose mask is zero, or `masked` of the one where the other is zero |
@@ -50,6 +51,14 @@ narrower ones, either keeping all ones and zero. none where the function's code 
 | `lane` | the lane type the mask is to choose |
 | `c` | the lanes |
 | `origin` | the instruction the steps read as |
+
+### fitted_as
+
+```mach
+pub fun fitted_as(x: *Run, p: *Plan, mask: Source, lane: Type, c: u32, origin: Instruction) res[opt[Source], mirl.pass.refusal.Error]
+```
+
+the same for the mask any source is (`fitted`)
 
 ### read_as
 
