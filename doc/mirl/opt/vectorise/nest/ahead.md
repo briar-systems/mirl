@@ -1,0 +1,118 @@
+[mirl](../../../README.md) / [opt](../../README.md) / [vectorise](../README.md) / [nest](README.md) / **ahead**
+
+# mirl.opt.vectorise.nest.ahead
+
+the lanes of a nest that take turns at what runs after its inner loop, and what they may do ahead of their turns
+
+the lanes run the inner loop together, and what its start and its trips read of the prefix before it (`needed`). all
+else of their outer trips each lane runs in its turn, in the source's order, the lanes one after the other (`Turn`), so
+the turns may store, call, trap and pass a value on from trip to trip as the source does.
+
+the rule: what a lane does ahead of its turn, it does before the turns of the lanes ahead of it and before the rest of
+its own, and the program may not tell. so ahead of the turns a lane does three things only.
+
+- it computes. an operation that reads and writes nothing and cannot stop the program is seen by nobody
+  (`mirl.opt.vectorise.nest.read.kept_back`).
+- it goes round the inner loop, which steps by one up to a limit its header tests on every trip, so it ends. one that
+  may not would hide what the turns before it do.
+- it makes a plain load that no write of a turn may meet, whichever lane's (`met`). its fault is the one thing of it
+  the program can see. the fault may come before or after any other plain access (doc/ir.md 6.1), so it holds no plain
+  store of a turn back. anything else a turn does that is seen from outside comes first in the source: a trap, a call
+  that may not return or that writes, a volatile, ordered or kept access (`seen`). where a turn holds one, the load
+  must not fault at all, so its bytes are proved readable from their storage (`safe`). a load of one address on
+  every outer trip is an exception, as the first lane makes it at the same point of its own trip as the source does,
+  unless what is seen stands ahead of the inner loop.
+
+Source: [`src/opt/vectorise/nest/ahead.mach`](../../../../../src/opt/vectorise/nest/ahead.mach)
+
+Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md), [`mirl.target.remark`](../../../target/remark.md).
+
+| Functions | |
+| :--- | :--- |
+| [`turn_of`](#turn_of) | read what each lane of a nest runs in its turn onto `nest.turn` |
+| [`turn_ways`](#turn_ways) | say how the values of the blocks the lanes take turns at differ by outer trip, where a store among them moves |
+| [`needed`](#needed) | the instructions of the prefix the inner loop needs: each that gives what the loop is entered with or reads, or what another of them reads |
+| [`ahead`](#ahead) | whether value `v` is made ahead of the inner loop and differs by outer trip, so what reads it as a vector reads one the lanes made of it there |
+| [`lend`](#lend) | list what the inner loop reads as vectors of what is made ahead of it (`ahead`) onto `nest.lent`: an operand of an operation that differs by lane, and what a parameter of one value for each lane is passed |
+| [`crossed`](#crossed) | why a turn and what the lanes do ahead of it may not change places, none where they may: the rule this module states |
+| [`unkept`](#unkept) | the parameter of the inner loop a turn reads that no lane can keep for it, none where each can be kept: one each lane has a value of its own of lies in memory until the turn, and only a value of whole bytes does |
+
+---
+
+## Functions
+
+### turn_of
+
+```mach
+pub fun turn_of(x: *Run, nest: *Nest) res[opt[mirl.target.remark.Cause], mirl.pass.refusal.Error]
+```
+
+read what each lane of a nest runs in its turn onto `nest.turn`
+
+| Parameter | |
+| :--- | :--- |
+| `x` | the run |
+| `nest` | the nest, its blocks known |
+| **returns** | why the lanes may not take turns at it, none where nothing of its shape stands against it |
+
+### turn_ways
+
+```mach
+pub fun turn_ways(x: *Run, nest: *Nest, turn: *Turn) err[mirl.pass.refusal.Error]
+```
+
+say how the values of the blocks the lanes take turns at differ by outer trip, where a store among them moves. one
+read ahead of where it is said is carried, which holds nothing apart
+
+### needed
+
+```mach
+pub fun needed(x: *Run, nest: *Nest) res[std.collections.map.Map[Instruction, bool], mirl.pass.refusal.Error]
+```
+
+the instructions of the prefix the inner loop needs: each that gives what the loop is entered with or reads, or what
+another of them reads
+
+### ahead
+
+```mach
+pub fun ahead(x: *Run, nest: *Nest, v: Value) bool
+```
+
+whether value `v` is made ahead of the inner loop and differs by outer trip, so what reads it as a vector reads one
+the lanes made of it there
+
+### lend
+
+```mach
+pub fun lend(x: *Run, nest: *Nest) err[mirl.pass.refusal.Error]
+```
+
+list what the inner loop reads as vectors of what is made ahead of it (`ahead`) onto `nest.lent`: an operand of an
+operation that differs by lane, and what a parameter of one value for each lane is passed
+
+### crossed
+
+```mach
+pub fun crossed(x: *Run, nest: *Nest, turn: *Turn, need: *std.collections.map.Map[Instruction, bool]) res[opt[mirl.target.remark.Cause], mirl.pass.refusal.Error]
+```
+
+why a turn and what the lanes do ahead of it may not change places, none where they may: the rule this module states
+
+| Parameter | |
+| :--- | :--- |
+| `x` | the run |
+| `nest` | the nest, its parts read |
+| `turn` | what each lane runs in its turn |
+| `need` | the instructions of the prefix the lanes run ahead (`needed`) |
+| **returns** | why they may not, none where they may |
+
+### unkept
+
+```mach
+pub fun unkept(x: *Run, nest: *Nest, turn: *Turn) opt[mirl.target.remark.Cause]
+```
+
+the parameter of the inner loop a turn reads that no lane can keep for it, none where each can be kept: one each lane has
+a value of its own of lies in memory until the turn, and only a value of whole bytes does
+

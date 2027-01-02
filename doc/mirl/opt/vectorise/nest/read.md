@@ -16,40 +16,25 @@ for each lane comes ahead of it, as the one would be lost and the other may faul
 (`halting`). the fault of an access itself may come before or after any other access, so it holds none back. nothing
 else may be seen of the lanes' order, as a call, a volatile or atomic access and a kept write are refused (`harmless`)
 
+a nest those rules hold back may still be read as one whose lanes take turns at what runs after the inner loop
+(`mirl.opt.vectorise.nest.ahead`, which states the rule for it)
+
 Source: [`src/opt/vectorise/nest/read.mach`](../../../../../src/opt/vectorise/nest/read.mach)
 
-Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md), [`mirl.transform.reach`](../../../transform/reach.md).
+Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
-| [`push`](#push) | add an entry to a list |
-| [`reached`](#reached) | the nest as the runs of its accesses are asked about |
 | [`read`](#read) | read loop `n` as a nest whose outer trips may run in lanes |
 
 ---
 
 ## Functions
 
-### push
-
-```mach
-pub fun push[T](into: *std.collections.vector.Vector[T], t: T) err[mirl.pass.refusal.Error]
-```
-
-add an entry to a list
-
-### reached
-
-```mach
-pub fun reached(x: *Run, nest: *Nest) mirl.transform.reach.Nest
-```
-
-the nest as the runs of its accesses are asked about
-
 ### read
 
 ```mach
-pub fun read(x: *Run, ind: *Inductions, n: u32) res[Reading, mirl.pass.refusal.Error]
+pub fun read(x: *Run, ind: *Inductions, n: u32, turns: bool) res[Reading, mirl.pass.refusal.Error]
 ```
 
 read loop `n` as a nest whose outer trips may run in lanes
@@ -59,5 +44,6 @@ read loop `n` as a nest whose outer trips may run in lanes
 | `x` | the run |
 | `ind` | the function's inductions |
 | `n` | the loop |
+| `turns` | whether the lanes take turns at what runs after the inner loop (`mirl.opt.vectorise.nest.ahead`), and run it together as vectors otherwise |
 | **returns** | the nest, or that the loop is none, or why its trips may not run side by side |
 
