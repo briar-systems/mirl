@@ -276,6 +276,7 @@ pub rec Clobbers {
     words: u32;
     masks: Slice[u64];
     left:  Slice[Left];
+    lost:  Slice[Lost];
     calls: Slice[Clobber];
 }
 ```
@@ -290,6 +291,7 @@ many registers it holds
 | `words` | `u32` | the words of one set's mask, one bit per register row |
 | `masks` | `Slice[u64]` | each set's mask, `words` words each |
 | `left` | `Slice[Left]` | the rows of the masks whose low bits hold all the same, by set and then by row |
+| `lost` | `Slice[Lost]` | what each set states as the convention spells it, which the contents proof reads in place of the masks |
 | `calls` | `Slice[Clobber]` | each instruction and the set it leaves undefined |
 
 ### Left

@@ -101,6 +101,7 @@ Uses types from [`mirl.target.abi.piece`](piece.md), [`mirl.target.abi.view`](vi
 | [`stated`](#stated) | whether a row states every field, consistently |
 | [`requirements_within`](#requirements_within) | whether every requirement a row and the rows it brings beside it state names only atoms below `atoms`, as `mirl.target.capability.stated.conditions_within` tests a target's declarations |
 | [`unresolved`](#unresolved) | the fact a row did not resolve on, for diagnostics |
+| [`loses`](#loses) | whether a call leaves register `reg` undefined, in whole or but for its low bits (`left_of`) |
 | [`left_of`](#left_of) | how many low bits of register `reg` a call keeps of those it leaves undefined, 0 for none of them |
 | [`call_align`](#call_align) | the alignment the stack pointer keeps at a call under a resolved row: its frame's, or the widest raise its build admits, 0 for a row with no stack in memory |
 | [`rest_align`](#rest_align) | the alignment the stack pointer keeps wherever it stands under a resolved row, a prologue's stops among them: its frame's, which no build raises, 0 for a row with no stack in memory |
@@ -1409,6 +1410,14 @@ pub fun unresolved(u: Error) str
 ```
 
 the fact a row did not resolve on, for diagnostics
+
+### loses
+
+```mach
+pub fun loses(x: *Lost, reg: masc.core.register.Id) bool
+```
+
+whether a call leaves register `reg` undefined, in whole or but for its low bits (`left_of`)
 
 ### left_of
 
