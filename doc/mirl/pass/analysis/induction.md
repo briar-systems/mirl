@@ -41,6 +41,7 @@ Source: [`src/pass/analysis/induction.mach`](../../../../src/pass/analysis/induc
 | [`test_of`](#test_of) | how the compare that counts a loop leaves it |
 | [`compute`](#compute) | the inductions of body `b` of `m` over its loops |
 | [`steps`](#steps) | the stepping parameters of loop `lp` |
+| [`headed`](#headed) | the count the compare at the end of a loop's header gives, whether or not the loop holds another, which `counted` answers for an innermost loop alone |
 | [`counted`](#counted-1) | the count of loop `lp`, none when it is not counted |
 
 ---
@@ -286,6 +287,23 @@ pub fun steps(n: *Inductions, lp: u32) Slice[Step]
 ```
 
 the stepping parameters of loop `lp`
+
+### headed
+
+```mach
+pub fun headed(n: *Inductions, b: *Body, l: *Loops, lp: u32) opt[Counted]
+```
+
+the count the compare at the end of a loop's header gives, whether or not the loop holds another, which `counted`
+answers for an innermost loop alone
+
+| Parameter | |
+| :--- | :--- |
+| `n` | the inductions of the function |
+| `b` | its body |
+| `l` | its loops |
+| `lp` | the loop |
+| **returns** | the count, none where its header counts nothing |
 
 ### counted
 

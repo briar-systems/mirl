@@ -1,0 +1,594 @@
+# reading a loop as a nest whose outer trips may run in lanes
+#
+# every part may read the outer counter, values the nest does not define, and outer parameters that step by a constant,
+# and only computes and loads, but for the stores of the suffix. a level loads for a lane before the suffixes of the
+# lanes ahead of it have stored, and stores for all its lanes at once, so each store lies apart from every access an
+# outer trip makes ahead of it, by where the two lie or by a test ahead of the nest
+#
+# where the program stops in a trip, no later one runs, and what the trips before it stored is in memory (doc/ir.md 6.1).
+# the lanes keep that only where the program stops in the first trip or in none, and before the lanes have done more than
+# that trip has. so an operation that may stop it reads the same on every trip, and no store and no load of an element
+# for each lane comes ahead of it, as the one would be lost and the other may fault on an element no trip reaches
+# (`halting`). the fault of an access itself may come before or after any other access, so it holds none back. nothing
+# else may be seen of the lanes' order, as a call, a volatile or atomic access and a kept write are refused (`harmless`)
+
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.membership;
+use mirl.ir.cfg.membership.block_of;
+use mirl.ir.cfg.membership.defines;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use opcode_row: mirl.ir.opcode.row;
+use mirl.ir.opcode.row.Row;
+use mirl.ir.opcode.table;
+use mirl.ir.type.table.integer_bits;
+use mirl.opt.instance;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.outside;
+use mirl.opt.vectorise.base.read_only_by;
+use mirl.opt.vectorise.base.scalar;
+use mirl.opt.vectorise.base.unlaned;
+use mirl.opt.vectorise.choose.MOST;
+use mirl.opt.vectorise.choose.TESTS;
+use mirl.opt.vectorise.model.Access;
+use mirl.opt.vectorise.model.Accesses;
+use mirl.opt.vectorise.model.Counter;
+use mirl.opt.vectorise.model.Exit;
+use mirl.opt.vectorise.model.Frame;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Shape;
+use mirl.opt.vectorise.nest.model.Clash;
+use mirl.opt.vectorise.nest.model.Nest;
+use mirl.opt.vectorise.nest.model.Part;
+use mirl.opt.vectorise.nest.model.Reading;
+use mirl.opt.vectorise.nest.model.Way;
+use mirl.opt.vectorise.nest.way.back_to;
+use mirl.opt.vectorise.nest.way.block_ways;
+use mirl.opt.vectorise.nest.way.inner_ways;
+use mirl.opt.vectorise.nest.way.outer_ways;
+use mirl.opt.vectorise.nest.way.say;
+use mirl.opt.vectorise.nest.way.size_of;
+use mirl.opt.vectorise.nest.way.step_in;
+use mirl.opt.vectorise.nest.way.way_of;
+use mirl.opt.vectorise.shape.framed;
+use mirl.opt.vectorise.shape.shape_of;
+use mirl.opt.vectorise.shape.shaped;
+use mirl.opt.vectorise.tail.leaving;
+use mirl.pass.analysis.induction;
+use mirl.pass.analysis.induction.Counted;
+use mirl.pass.analysis.induction.Inductions;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Effect;
+use mirl.pass.analysis.memory.Place;
+use mirl.pass.refusal;
+use mirl.target.remark;
+use address_steps: mirl.target.steps;
+use mirl.transform.reach;
+use mirl.transform.reach.Reach;
+use mirl.transform.reach.Walker;
+use mirl.transform.trip.Span;
+use std.allocator;
+use std.collections.map;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+
+# a value the prefix or the inner loop makes reads what an outer trip before it left
+val CARRIED: str = "the loop's trips may not run side by side, as what runs up to its inner loop's end reads a value a trip before left";
+
+# a part does what no lane may do beside the trips before it
+val EFFECT: str = "the loop's trips may not run side by side, as an operation does more than compute and load";
+
+# a part may stop the program where the lanes have loaded or stored more than the trips up to it
+val HALTING: str = "the loop's trips may not run side by side, as an operation in it may stop the program where later trips have loaded already or its own has stored";
+
+# a load reads neither one address on every outer trip nor the next element on each, or a store writes no next element
+val GATHERED: str = "the loop's trips may not run side by side, as an address in it steps by other than one element a trip";
+
+# what the suffix writes may be what a later trip loads
+val WRITTEN: str = "the loop's trips may not run side by side, as what runs after its inner loop may write what a later trip loads";
+
+# a part reads a value that steps by outer trip as a vector, which no count of lanes makes of it
+val STEPPING: str = "the loop's trips may not run side by side, as a value that steps with them is stored or computed with, other than as an address";
+
+# a part computes a vector of a value no lane holds
+val UNSCALAR: str = "the loop's trips may not run side by side, as what differs by trip reads a value that is neither an integer nor a float";
+
+# more pairs of accesses than the pass tests ahead of one loop
+val CROWDED: str = "the loop's trips may not run side by side, as more pairs of its accesses may overlap than are tested ahead of a loop";
+
+# add an entry to a list
+pub fun push[T](into: *vector.Vector[T], t: T) err[refusal.Error] {
+    val res_pushed: res[usize, allocator.Error] = vector.push[T](into, t);
+    if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret err[refusal.Error].ok{};
+}
+
+# the answer that a loop is no nest the form reads
+fun other() res[Reading, refusal.Error] {
+    ret res[Reading, refusal.Error].ok{Reading.other{}};
+}
+
+# the answer that a nest may not run in lanes, for instruction `i`
+fun refused(x: *Run, what: str, i: Instruction) res[Reading, refusal.Error] {
+    ret res[Reading, refusal.Error].ok{Reading.refused{remark.stopped(what, body_of(x), i)}};
+}
+
+# whether block `k` is entered from one place and runs on into block `to` by a `br`
+fun between(b: *Body, k: Block, to: Block) bool {
+    val d: *InstructionData = ?b.instructions.data[b.blocks.data[k].last];
+    ret b.blocks.data[k].predecessors.len == 1 && d.opcode == table.BR && d.edges.len == 1 && d.edges.data[0].block == to;
+}
+
+# a part that runs nothing yet
+fun part(x: *Run) Part {
+    ret Part{
+        order:  vector.init[Instruction](x.a),
+        loads:  vector.init[Instruction](x.a),
+        stores: vector.init[Instruction](x.a),
+        acc:    Accesses{loads: vector.init[Access](x.a), stores: vector.init[Access](x.a), ops: vector.init[Instruction](x.a), counter: Counter{iv: 0, step: 0, span: opt[Span].none{}}, exits: vector.init[Exit](x.a), given: true},
+        apart:  NO_INSTRUCTION,
+    };
+}
+
+# the blocks of a nest: outer loop `n` around the one innermost loop `m`, the inner loop with one count for every outer
+# trip and no exit but its header's, and the one block ahead of it and the one after it, as the loops are straight by
+# now (`mirl.opt.vectorise`). false where `n` is no such loop
+fun shape(x: *Run, ind: *Inductions, n: u32, nest: *Nest) res[bool, refusal.Error] {
+    val b:      *Body                    = body_of(x);
+    val no:     res[bool, refusal.Error] = res[bool, refusal.Error].ok{false};
+    val inside: Slice[u32]               = loops.children(x.l, n);
+    if (inside.size != 1) { ret no; }
+    nest.n = n;
+    nest.m = inside.data[0];
+    if (loops.children(x.l, nest.m).size != 0) { ret no; }
+    val opt_ct: opt[Counted] = induction.headed(ind, b, x.l, n);
+    if (sel opt_ct.none) { ret no; }
+    val opt_frame: opt[Frame] = framed(x, ind, n, opt_ct.some);
+    if (sel opt_frame.none) { ret no; }
+    val f: Frame = opt_frame.some;
+    nest.outer = shaped(x, n, f, vector.init[Block](x.a), vector.init[Exit](x.a));
+    if (nest.outer.closed) { ret no; }
+    val stays: Instruction = b.blocks.data[nest.outer.head].last;
+    if (!read_only_by(b, b.instructions.data[stays].operands.data[0], stays)) { ret no; }
+
+    val opt_inner: opt[Shape] = shape_of(x, ind, nest.m);
+    if (sel opt_inner.none) { ret no; }
+    nest.inner = opt_inner.some;
+    if (nest.inner.closed || nest.inner.exits.len != 0 || !outside(x, n, nest.inner.start) || !outside(x, n, nest.inner.limit)) { ret no; }
+    val opt_leaving: opt[usize] = leaving(x, ?nest.inner);
+    if (sel opt_leaving.none) { ret no; }
+    nest.leaving = opt_leaving.some;
+
+    nest.prefix = f.first;
+    nest.suffix = b.instructions.data[b.blocks.data[nest.inner.head].last].edges.data[nest.leaving].block;
+    val plain: bool = b.blocks.data[f.first].parameters.len == 0;
+    ret res[bool, refusal.Error].ok{plain && between(b, nest.prefix, nest.inner.head) && between(b, nest.suffix, nest.outer.head)};
+}
+
+# take the instructions of block `k` into part `p`, each sorted by how it differs by outer trip, its branch aside. a
+# load whose address moves by what it loads is a vector's, and any other whose address moves stands apart
+# (`Part.apart`), as does a store whose address moves otherwise
+fun sorted(x: *Run, nest: *Nest, k: Block, p: *Part) err[refusal.Error] {
+    val b: *Body       = body_of(x);
+    var i: Instruction = b.blocks.data[k].first;
+    for (i != b.blocks.data[k].last) {
+        val d:           *InstructionData   = ?b.instructions.data[i];
+        val err_ordered: err[refusal.Error] = push[Instruction](?p.order, i);
+        if (sel err_ordered.err) { ret err_ordered; }
+        if (d.opcode == table.LOAD || d.opcode == table.STORE) {
+            var held: Value = 0;
+            if (d.opcode == table.LOAD) { held = d.results.data[0]; }
+            or                          { held = d.operands.data[1]; }
+            val w:        Way      = way_of(x, nest, d.operands.data[0]);
+            val opt_size: opt[u64] = size_of(x, d.operands.data[0], b.values.data[held].type);
+            var next:     bool     = false;
+            if (sel w.steps) {
+                if (sel opt_size.some) { next = w.steps:~u64 == opt_size.some && scalar(x, b.values.data[held].type); }
+            }
+            val fits: bool = next || (d.opcode == table.LOAD && sel w.same);
+            if (!fits && p.apart == NO_INSTRUCTION) { p.apart = i; }
+            if (d.opcode == table.STORE) {
+                val err_store: err[refusal.Error] = push[Instruction](?p.stores, i);
+                if (sel err_store.err) { ret err_store; }
+            }
+            or (next) {
+                val err_load: err[refusal.Error] = push[Instruction](?p.loads, i);
+                if (sel err_load.err) { ret err_load; }
+            }
+        }
+        or (d.results.len != 0) {
+            val w: Way = way_of(x, nest, d.results.data[0]);
+            if (sel w.lanes) {
+                val err_op: err[refusal.Error] = push[Instruction](?p.acc.ops, i);
+                if (sel err_op.err) { ret err_op; }
+            }
+        }
+        i = d.next;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# whether an instruction only computes or loads, so the trips of one lane may make it ahead of the trips before it: a
+# plain load or an operation that reads and writes nothing. the suffix may store too
+fun harmless(x: *Run, nest: *Nest, p: *Part, i: Instruction) res[bool, refusal.Error] {
+    val d:       *InstructionData         = ?body_of(x).instructions.data[i];
+    val res_row: res[*Row, refusal.Error] = instance.row_of(d);
+    if (sel res_row.err) { ret res[bool, refusal.Error].err{res_row.err}; }
+    val r: *Row = res_row.ok;
+    if (d.opcode == table.STORE) { ret res[bool, refusal.Error].ok{p == ?nest.after && !d.metadata.flags.volatile && !d.metadata.flags.kept}; }
+    if (!instance.plain(d, r))   { ret res[bool, refusal.Error].ok{false}; }
+    if (d.opcode == table.LOAD)  { ret res[bool, refusal.Error].ok{instance.reads_only(r)}; }
+    ret res[bool, refusal.Error].ok{r.effects.mergeable && !r.effects.reads && !r.effects.writes};
+}
+
+# whether instruction `i`, which gives a result, may stop the program where the lanes do not keep what the trips did: on
+# another trip than the first, or once the lanes are `begun`
+fun halting(x: *Run, nest: *Nest, i: Instruction, begun: bool) bool {
+    val b: *Body            = body_of(x);
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (!instance.may_stop(x.c.m, b, d)) { ret false; }
+    val w: Way = way_of(x, nest, d.results.data[0]);
+    ret begun || !(sel w.same);
+}
+
+# why part `p` may not run for every lane at once, none where it may
+# ---
+# x:     the run
+# nest:  the nest
+# p:     the part
+# begun: whether the lanes have loaded an element each or stored by the part's start, told for its end. a trip of the
+#        inner loop comes after the loads of the trip before it
+# ret:   why it may not, none where it may
+fun kept_back(x: *Run, nest: *Nest, p: *Part, begun: *bool) res[opt[remark.Cause], refusal.Error] {
+    val b:    *Body = body_of(x);
+    var k:    usize = 0;
+    var next: usize = 0;
+    if (p == ?nest.within && p.loads.len != 0) { @begun = true; }
+    for (k < p.order.len) {
+        val i:            Instruction              = p.order.data[k];
+        val res_harmless: res[bool, refusal.Error] = harmless(x, nest, p, i);
+        if (sel res_harmless.err) { ret res[opt[remark.Cause], refusal.Error].err{res_harmless.err}; }
+        if (!res_harmless.ok)     { ret res[opt[remark.Cause], refusal.Error].ok{opt[remark.Cause].some{remark.stopped(EFFECT, b, i)}}; }
+        k = k + 1;
+        if (b.instructions.data[i].results.len == 0) {
+            @begun = true;
+            cnt;
+        }
+        if (halting(x, nest, i, @begun)) { ret res[opt[remark.Cause], refusal.Error].ok{opt[remark.Cause].some{remark.stopped(HALTING, b, i)}}; }
+        if (next < p.loads.len && p.loads.data[next] == i) {
+            @begun = true;
+            next   = next + 1;
+        }
+        val w: Way = way_of(x, nest, b.instructions.data[i].results.data[0]);
+        if (sel w.carried) { ret res[opt[remark.Cause], refusal.Error].ok{opt[remark.Cause].some{remark.stopped(CARRIED, b, i)}}; }
+    }
+    if (p.apart != NO_INSTRUCTION) { ret res[opt[remark.Cause], refusal.Error].ok{opt[remark.Cause].some{remark.stopped(GATHERED, b, p.apart)}}; }
+    ret res[opt[remark.Cause], refusal.Error].ok{opt[remark.Cause].none{}};
+}
+
+# why no vector can be made of value `v`, which the lanes read as one each, none where one can: a value the same on every
+# outer trip is spread, and one of each lane's own is a vector where it is made
+fun unheld(x: *Run, nest: *Nest, v: Value) opt[str] {
+    val w: Way = way_of(x, nest, v);
+    if (sel w.steps)                                { ret opt[str].some{STEPPING}; }
+    if (!scalar(x, body_of(x).values.data[v].type)) { ret opt[str].some{UNSCALAR}; }
+    ret opt[str].none{};
+}
+
+# why a vector part `p` takes cannot be made, none where each can: one of what each operation that differs by lane reads,
+# and one of what each store writes
+fun unvectored(x: *Run, nest: *Nest, p: *Part) opt[remark.Cause] {
+    val b: *Body = body_of(x);
+    var k: usize = 0;
+    for (k < p.acc.ops.len) {
+        val i: Instruction      = p.acc.ops.data[k];
+        val d: *InstructionData = ?b.instructions.data[i];
+        var j: usize            = 0;
+        for (j < d.operands.len) {
+            val opt_why: opt[str] = unheld(x, nest, d.operands.data[j]);
+            if (sel opt_why.some) { ret opt[remark.Cause].some{remark.stopped(opt_why.some, b, i)}; }
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < p.stores.len) {
+        val i:        Instruction = p.stores.data[k];
+        val held:     Value       = b.instructions.data[i].operands.data[1];
+        val opt_kept: opt[str]    = unlaned(x, held);
+        val opt_why:  opt[str]    = unheld(x, nest, held);
+        if (sel opt_kept.some) { ret opt[remark.Cause].some{remark.stopped(opt_kept.some, b, i)}; }
+        if (sel opt_why.some)  { ret opt[remark.Cause].some{remark.stopped(opt_why.some, b, i)}; }
+        k = k + 1;
+    }
+    ret opt[remark.Cause].none{};
+}
+
+# why branch `i` passes the inner header a value no vector can be made of for a parameter of one value for each lane, none
+# where it passes none
+fun unpassed(x: *Run, nest: *Nest, i: Instruction, args: Slice[Value]) opt[remark.Cause] {
+    val b: *Body = body_of(x);
+    var k: usize = 0;
+    for (k < args.size) {
+        val w: Way = way_of(x, nest, b.blocks.data[nest.inner.head].parameters.data[k]);
+        if (sel w.lanes) {
+            val opt_why: opt[str] = unheld(x, nest, args.data[k]);
+            if (sel opt_why.some) { ret opt[remark.Cause].some{remark.stopped(opt_why.some, b, i)}; }
+        }
+        k = k + 1;
+    }
+    ret opt[remark.Cause].none{};
+}
+
+# the one place an access lands, none for an effect with another count of places or ordered with others
+fun place_of(x: *Run, i: Instruction) res[opt[Place], refusal.Error] {
+    val res_effect: res[Effect, refusal.Error] = memory.effect_of(x.mem, i);
+    if (sel res_effect.err) { ret res[opt[Place], refusal.Error].err{res_effect.err}; }
+    var e: Effect = res_effect.ok;
+    fin { memory.dnit(?e); }
+    if (e.anywhere || e.ordered || e.kept || e.places.len != 1) { ret res[opt[Place], refusal.Error].ok{opt[Place].none{}}; }
+    ret res[opt[Place], refusal.Error].ok{opt[Place].some{e.places.data[0]}};
+}
+
+# how two accesses are held apart on the trips of any count of lanes
+# ---
+# always: by where they lie
+# clash:  by a test ahead of the nest
+# meet:   by nothing
+tag Apart: u8 {
+    always;
+    clash: Clash;
+    meet;
+}
+
+# whether no lane's access of `a` bytes, `past` bytes above the first lane's write of `w` and `step` more on each lane
+# after it, shares a byte with that write, at any count up to MOST. an address has `bits`, so a lane further on may come
+# round to the write again
+fun clear(past: i64, step: i64, a: u64, w: u64, bits: u32) bool {
+    var lane: u32 = 1;
+    for (lane < MOST) {
+        val at: i64 = address_steps.signed(address_steps.wrap(past:~u64 + step:~u64 * lane::u64, bits), bits);
+        if (at < w::i64 && at + a::i64 > 0) { ret false; }
+        lane = lane + 1;
+    }
+    ret true;
+}
+
+# whether two values step by one constant on each outer trip
+fun same_step(a: opt[i64], b: opt[i64]) bool {
+    if (sel a.none) { ret false; }
+    if (sel b.none) { ret false; }
+    ret a.some == b.some;
+}
+
+# whether an address is one value over an outer trip: neither its base nor its offset's value is made in the inner loop,
+# where each trip has its own and the last one's stays after it
+fun still(x: *Run, nest: *Nest, p: *Place) bool {
+    val b: *Body = body_of(x);
+    if (p.offset.has && defines(b, x.l, nest.m, p.offset.value)) { ret false; }
+    if (sel p.base.value)                                        { ret !defines(b, x.l, nest.m, p.base.value); }
+    or (sel p.base.fresh)                                        { ret !defines(b, x.l, nest.m, p.base.fresh.root); }
+    ret true;
+}
+
+# the run access `i`, landing at `p`, takes over the nest. none for one after the inner loop that reads its counter,
+# which is there past the values the loop's trips run over
+fun run_over(x: *Run, nest: *Nest, over: *reach.Nest, i: Instruction, p: Place) opt[Reach] {
+    val b:       *Body      = body_of(x);
+    val opt_run: opt[Reach] = reach.reach_of(over, p, b.values.data[b.instructions.data[i].operands.data[0]].type);
+    if (sel opt_run.some) {
+        val by_inner: opt[Value] = opt_run.some.moved[reach.INNER];
+        if (sel by_inner.some && !loops.contains(x.l, nest.m, block_of(b, i))) { ret opt[Reach].none{}; }
+    }
+    ret opt_run;
+}
+
+# how the access `later`, which each lane but the first makes ahead of the write `write` of the lanes before it, lies
+# against it: the accesses' own objects or proofs hold them apart, or they lie one distance apart on every outer trip
+# and both move alike, so whether a lane reaches back to an earlier one's bytes is known, or each is a run a test ahead
+# of the nest reads
+fun apart(x: *Run, nest: *Nest, over: *reach.Nest, write: Instruction, later: Instruction) res[Apart, refusal.Error] {
+    val b:         *Body                          = body_of(x);
+    val res_wrote: res[opt[Place], refusal.Error] = place_of(x, write);
+    val res_lands: res[opt[Place], refusal.Error] = place_of(x, later);
+    if (sel res_wrote.err)     { ret res[Apart, refusal.Error].err{res_wrote.err}; }
+    if (sel res_lands.err)     { ret res[Apart, refusal.Error].err{res_lands.err}; }
+    if (sel res_wrote.ok.none) { ret res[Apart, refusal.Error].ok{Apart.meet{}}; }
+    if (sel res_lands.ok.none) { ret res[Apart, refusal.Error].ok{Apart.meet{}}; }
+    var w: Place = res_wrote.ok.some;
+    var a: Place = res_lands.ok.some;
+    if (a.fixed || memory.independent(x.mem, memory.region(?w), memory.region(?a))) { ret res[Apart, refusal.Error].ok{Apart.always{}}; }
+
+    # one distance over the nest lies between two addresses only where each is one over an outer trip
+    val opt_to:    opt[i64]   = step_in(way_of(x, nest, b.instructions.data[write].operands.data[0]));
+    val opt_from:  opt[i64]   = step_in(way_of(x, nest, b.instructions.data[later].operands.data[0]));
+    val opt_wrote: opt[Reach] = run_over(x, nest, over, write, w);
+    val opt_met:   opt[Reach] = run_over(x, nest, over, later, a);
+    var opt_past:  opt[i64]   = opt[i64].none{};
+    if (still(x, nest, ?w) && still(x, nest, ?a)) { opt_past = memory.distance(w, a); }
+    if (same_step(opt_to, opt_from)) {
+        if (sel opt_past.some) {
+            if (sel opt_to.some) {
+                if (clear(opt_past.some, opt_to.some, a.size, w.size, w.offset.bits)) { ret res[Apart, refusal.Error].ok{Apart.always{}}; }
+                ret res[Apart, refusal.Error].ok{Apart.meet{}};
+            }
+        }
+    }
+
+    if (!(sel x.c.t.caps.addressing.physical)) { ret res[Apart, refusal.Error].ok{Apart.meet{}}; }
+    if (sel opt_wrote.none)                    { ret res[Apart, refusal.Error].ok{Apart.meet{}}; }
+    if (sel opt_met.none)                      { ret res[Apart, refusal.Error].ok{Apart.meet{}}; }
+    var c: Clash = Clash{write: write, other: later, wrote: opt_wrote.some, met: opt_met.some};
+    if (reach.inseparable(?c.wrote, ?c.met)) { ret res[Apart, refusal.Error].ok{Apart.meet{}}; }
+    ret res[Apart, refusal.Error].ok{Apart.clash{c}};
+}
+
+# a loop's stepping parameter as the runs of the nest's accesses are formed from it (`mirl.transform.reach`): between
+# its start and its bound where its compare orders it below the bound
+fun walker(b: *Body, s: *Shape) Walker {
+    val signed: bool = s.compare == table.LT_S || s.compare == table.LE_S;
+    ret Walker{value: b.blocks.data[s.head].parameters.data[s.iv], bounded: s.compare != table.NE, whole: s.compare != table.NE, signed: signed};
+}
+
+# the nest as the runs of its accesses are asked about
+pub fun reached(x: *Run, nest: *Nest) reach.Nest {
+    val b: *Body = body_of(x);
+    ret reach.Nest{m: x.c.m, b: b, l: x.l, mem: x.mem, outer: nest.n, bits: integer_bits(?x.c.m.types, nest.outer.word), walkers: [2]Walker{walker(b, ?nest.inner), walker(b, ?nest.outer)}};
+}
+
+# hold access `later` apart from write `write` of a lane before its own, in `clashes` where a test does. false where
+# nothing does
+fun hold(x: *Run, nest: *Nest, over: *reach.Nest, write: Instruction, later: Instruction) res[bool, refusal.Error] {
+    val res_apart: res[Apart, refusal.Error] = apart(x, nest, over, write, later);
+    if (sel res_apart.err) { ret res[bool, refusal.Error].err{res_apart.err}; }
+    val found: Apart = res_apart.ok;
+    if (sel found.clash) {
+        val err_kept: err[refusal.Error] = push[Clash](?nest.clashes, found.clash);
+        if (sel err_kept.err) { ret res[bool, refusal.Error].err{err_kept.err}; }
+    }
+    ret res[bool, refusal.Error].ok{!(sel found.meet)};
+}
+
+# hold each store of part `p` apart from the accesses an outer trip makes ahead of it, which the lanes after its own
+# make ahead of it too. no load comes after a store, as the lanes load first. `earlier` holds the accesses ahead of the
+# part and is given the part's
+# ---
+# ret: the store or load nothing holds apart, NO_INSTRUCTION for none
+fun ordered(x: *Run, nest: *Nest, over: *reach.Nest, p: *Part, earlier: *vector.Vector[Instruction], stored: *bool) res[Instruction, refusal.Error] {
+    var k: usize = 0;
+    for (k < p.order.len) {
+        val i:    Instruction = p.order.data[k];
+        val code: u32         = body_of(x).instructions.data[i].opcode;
+        k = k + 1;
+        if (code != table.LOAD && code != table.STORE) { cnt; }
+        if (code == table.LOAD && @stored)             { ret res[Instruction, refusal.Error].ok{i}; }
+        var e: usize = 0;
+        for (code == table.STORE && e < earlier.len) {
+            val res_held: res[bool, refusal.Error] = hold(x, nest, over, i, earlier.data[e]);
+            if (sel res_held.err) { ret res[Instruction, refusal.Error].err{res_held.err}; }
+            if (!res_held.ok)     { ret res[Instruction, refusal.Error].ok{i}; }
+            e = e + 1;
+        }
+        @stored = @stored || code == table.STORE;
+        val err_kept: err[refusal.Error] = push[Instruction](earlier, i);
+        if (sel err_kept.err) { ret res[Instruction, refusal.Error].err{err_kept.err}; }
+    }
+    ret res[Instruction, refusal.Error].ok{NO_INSTRUCTION};
+}
+
+# say how the suffix's values differ by outer trip and take its instructions into `nest.after`
+fun suffix_ways(x: *Run, nest: *Nest) err[refusal.Error] {
+    val b:    *Body        = body_of(x);
+    val args: Slice[Value] = back_to(b, nest.inner.head, nest.suffix);
+    var k:    usize        = 0;
+    for (k < args.size) {
+        val err_said: err[refusal.Error] = say(nest, b.blocks.data[nest.suffix].parameters.data[k], way_of(x, nest, args.data[k]));
+        if (sel err_said.err) { ret err_said; }
+        k = k + 1;
+    }
+    ret taken_in(x, nest, nest.suffix, ?nest.after);
+}
+
+# say how the values of block `k` differ by outer trip and take its instructions into part `p`
+fun taken_in(x: *Run, nest: *Nest, k: Block, p: *Part) err[refusal.Error] {
+    val err_ways: err[refusal.Error] = block_ways(x, nest, k);
+    if (sel err_ways.err) { ret err_ways; }
+    ret sorted(x, nest, k, p);
+}
+
+# read loop `n` as a nest whose outer trips may run in lanes
+# ---
+# x:   the run
+# ind: the function's inductions
+# n:   the loop
+# ret: the nest, or that the loop is none, or why its trips may not run side by side
+pub fun read(x: *Run, ind: *Inductions, n: u32) res[Reading, refusal.Error] {
+    var nest: Nest = Nest{
+        prefix: graph.NONE, suffix: graph.NONE, next: vector.init[Way](x.a), ways: map.init[Value, Way](x.a),
+        before: part(x), within: part(x), after: part(x), clashes: vector.init[Clash](x.a),
+    };
+    val res_shape: res[bool, refusal.Error] = shape(x, ind, n, ?nest);
+    if (sel res_shape.err) { ret res[Reading, refusal.Error].err{res_shape.err}; }
+    if (!res_shape.ok)     { ret other(); }
+
+    # the prefix and the inner loop, which run ahead of the suffixes of the lanes before
+    val err_outer: err[refusal.Error] = outer_ways(x, ind, ?nest);
+    if (sel err_outer.err) { ret res[Reading, refusal.Error].err{err_outer.err}; }
+    val err_prefix: err[refusal.Error] = taken_in(x, ?nest, nest.prefix, ?nest.before);
+    if (sel err_prefix.err) { ret res[Reading, refusal.Error].err{err_prefix.err}; }
+    val err_inner: err[refusal.Error] = inner_ways(x, ?nest);
+    if (sel err_inner.err) { ret res[Reading, refusal.Error].err{err_inner.err}; }
+    var k: usize = 0;
+    for (k < nest.inner.trip.len) {
+        val err_sorted: err[refusal.Error] = sorted(x, ?nest, nest.inner.trip.data[k], ?nest.within);
+        if (sel err_sorted.err) { ret res[Reading, refusal.Error].err{err_sorted.err}; }
+        k = k + 1;
+    }
+    val err_after: err[refusal.Error] = suffix_ways(x, ?nest);
+    if (sel err_after.err) { ret res[Reading, refusal.Error].err{err_after.err}; }
+
+    # every part runs for all lanes at once, and reads nothing an outer trip before left
+    var parts: [3]*Part = [3]*Part{?nest.before, ?nest.within, ?nest.after};
+    var begun: bool     = false;
+    k = 0;
+    for (k < $length_of(parts)) {
+        val res_kept: res[opt[remark.Cause], refusal.Error] = kept_back(x, ?nest, parts[k], ?begun);
+        if (sel res_kept.err)     { ret res[Reading, refusal.Error].err{res_kept.err}; }
+        if (sel res_kept.ok.some) { ret res[Reading, refusal.Error].ok{Reading.refused{res_kept.ok.some}}; }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < body_of(x).blocks.data[nest.inner.head].parameters.len) {
+        val w: Way = way_of(x, ?nest, body_of(x).blocks.data[nest.inner.head].parameters.data[k]);
+        if (sel w.carried) { ret refused(x, CARRIED, body_of(x).blocks.data[nest.inner.head].last); }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < nest.next.len) {
+        val w: Way = nest.next.data[k];
+        if (sel w.carried) { ret refused(x, CARRIED, body_of(x).blocks.data[nest.outer.latch].last); }
+        k = k + 1;
+    }
+
+    # a vector can be made of every value the lanes read as one each, so none fails once the lanes are made
+    k = 0;
+    for (k < $length_of(parts)) {
+        val opt_why: opt[remark.Cause] = unvectored(x, ?nest, parts[k]);
+        if (sel opt_why.some) { ret res[Reading, refusal.Error].ok{Reading.refused{opt_why.some}}; }
+        k = k + 1;
+    }
+    val froms: [2]Block = [2]Block{nest.prefix, nest.inner.latch};
+    k = 0;
+    for (k < $length_of(froms)) {
+        val opt_why: opt[remark.Cause] = unpassed(x, ?nest, body_of(x).blocks.data[froms[k]].last, back_to(body_of(x), froms[k], nest.inner.head));
+        if (sel opt_why.some) { ret res[Reading, refusal.Error].ok{Reading.refused{opt_why.some}}; }
+        k = k + 1;
+    }
+
+    # each store lies apart from what the lanes after its own make ahead of it
+    var over:    reach.Nest                 = reached(x, ?nest);
+    var earlier: vector.Vector[Instruction] = vector.init[Instruction](x.a);
+    var stored:  bool                       = false;
+    k = 0;
+    for (k < $length_of(parts)) {
+        val res_met: res[Instruction, refusal.Error] = ordered(x, ?nest, ?over, parts[k], ?earlier, ?stored);
+        if (sel res_met.err)              { ret res[Reading, refusal.Error].err{res_met.err}; }
+        if (res_met.ok != NO_INSTRUCTION) { ret refused(x, WRITTEN, res_met.ok); }
+        k = k + 1;
+    }
+    if (nest.clashes.len > TESTS) { ret res[Reading, refusal.Error].ok{Reading.refused{remark.whole(CROWDED)}}; }
+    ret res[Reading, refusal.Error].ok{Reading.nest{nest}};
+}

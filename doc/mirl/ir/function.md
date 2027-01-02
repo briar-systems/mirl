@@ -99,6 +99,7 @@ pub rec FunctionData {
     promises:      Slice[Promise];
     inlining:      Inlining;
     vectorising:   Vectorising;
+    uneven:        bool;
     branching:     bool;
     cold:          bool;
     available:     bool;
@@ -129,6 +130,7 @@ and extensions and a section given to a module are copied.
 | `promises` | `Slice[Promise]` | the facts its declaration states of the pointers its result and parameters hold, of its calls and of its own code (`Promise`), the one record every reader asks through `stated`, none where it states nothing |
 | `inlining` | `Inlining` | whether a call of it is expanded in place (`Inlining`), unstated where the inliner's own rule decides |
 | `vectorising` | `Vectorising` | what it states of vectorising its loops (`Vectorising`), unstated where the vectoriser's own rules decide |
+| `uneven` | `bool` | the outer trips of its nests may run in lanes (`mirl.opt.vectorise.nest`), also where their inner loops run different counts of trips. it stands beside `required` and not beside `never` (`verify`), and keeps every call of it a call, as either does |
 | `branching` | `bool` | its branches are never if-converted (`mirl.opt.ifconvert`), and the inliner expands no call of it, so the statement cannot be lost by a body moving. a callee expanded into it keeps its branches too. false where nothing states it |
 | `cold` | `bool` | a call of it is rare: a block that leads only to such a call is laid out after the hot code (`mirl.machine.cold`), its own code is emitted after the module's other functions, and the inliner expands no call of it unless it states `always`. it changes nothing a program computes, so a declaration bodiless or not may state it. false where nothing states it |
 | `available` | `bool` | its body is a copy of the one definition another module holds, which the inliner alone reads: the module defines nothing by it, and the `available` legalisation drops the body before any later pass, so no back end receives it. false for a declaration and for a definition of this module |
@@ -169,7 +171,7 @@ call of it a call, so the statement cannot be lost by a body moving into a calle
 | :--- | :--- | :--- |
 | `unstated` |  | nothing, so the vectoriser's own rules decide |
 | `never` |  | no loop of it is vectorised, and the inliner expands no call into it, so a callee's loops never become scalar by moving in |
-| `required` |  | every innermost loop its compiled body holds, a callee's expanded into it included, runs in vector form, and a run that leaves one scalar is refused with the vectoriser's remark on it (`mirl.target.remark`) |
+| `required` |  | every innermost loop its compiled body holds, a callee's expanded into it included, runs in vector form, as one does too in a nest whose outer trips run in lanes (`FunctionData.uneven`), and a run that leaves one scalar is refused with the vectoriser's remark on it (`mirl.target.remark`) |
 
 ### Reach
 

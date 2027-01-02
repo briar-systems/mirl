@@ -28,6 +28,7 @@ Uses types from [`mirl.ir.global`](../ir/global.md), [`mirl.ir.module`](../ir/mo
 | [`names_erased`](#names_erased) | whether a constant holds the address of an erased function at any depth |
 | [`linkages`](#linkages) | every function and global another module defines has a binding other objects may refer to, so the definition can be found, and every exported one is defined here with a binding and visibility other images may refer to, as a shared image exports only a definition it can show |
 | [`promises`](#promises) | every promise a function's declaration makes of its result (`FunctionData.promises`) names a pointer its signature's one result holds, and no two are of one pointer or of pointers in one union's bytes |
+| [`vectorised`](#vectorised) | no function states both that no loop of it is vectorised (`Vectorising.never`) and that the outer trips of its nests may run in lanes (`FunctionData.uneven`) |
 | [`availables`](#availables) | every function whose body is a copy of another module's definition (`FunctionData.available`) has the body, and a linkage a declaration of that definition may have: a binding other objects may refer to, and none of the marks the definition alone states |
 | [`misplaced`](#misplaced-1) | why a global's stated section does not hold it, none when it does or it states none |
 | [`placements`](#placements) | every section a global states holds it: thread-local exactly when the global is, writable unless the global is constant, and zero filled only for a global that is not constant and whose initial value is every bit zero |
@@ -207,6 +208,15 @@ pub fun promises(run: *Run) err[Error]
 
 every promise a function's declaration makes of its result (`FunctionData.promises`) names a pointer its signature's
 one result holds, and no two are of one pointer or of pointers in one union's bytes
+
+### vectorised
+
+```mach
+pub fun vectorised(run: *Run) err[Error]
+```
+
+no function states both that no loop of it is vectorised (`Vectorising.never`) and that the outer trips of its nests may
+run in lanes (`FunctionData.uneven`)
 
 ### availables
 

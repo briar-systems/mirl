@@ -1,0 +1,41 @@
+[mirl](../../README.md) / [opt](../README.md) / [vectorise](README.md) / **nest**
+
+# mirl.opt.vectorise.nest
+
+lanes of a loop around another loop: several outer trips run side by side, each with its own inner loop, which runs as
+many trips for each. it takes what no lane of the inner loop can, a float sum among it, as each lane adds in the
+source's order
+
+the nest is read (`nest.read`), its lanes chosen (`nest.width`) and each count of them emitted (`nest.emit`), the
+widest first, ahead of the nest as it was, which runs the outer trips left over and every one where a test ahead finds
+that two accesses may meet.
+
+Source: [`src/opt/vectorise/nest.mach`](../../../../src/opt/vectorise/nest.mach)
+
+Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
+
+| Functions | |
+| :--- | :--- |
+| [`take`](#take) | run the outer trips of loop `n` in lanes, where it is a nest the form reads and a count of them pays, answering whether it did |
+
+---
+
+## Functions
+
+### take
+
+```mach
+pub fun take(x: *Run, ind: *Inductions, n: u32, heads: *std.collections.map.Map[Block, bool]) res[bool, mirl.pass.refusal.Error]
+```
+
+run the outer trips of loop `n` in lanes, where it is a nest the form reads and a count of them pays, answering
+whether it did. a nest it reads and does not take is given a remark of why
+
+| Parameter | |
+| :--- | :--- |
+| `x` | the run |
+| `ind` | the function's inductions |
+| `n` | the loop |
+| `heads` | given the headers of the inner loops made, which step by one and are no loop to take |
+| **returns** | whether the nest was taken, or why it could not be read or made |
+
