@@ -380,8 +380,8 @@ relaxation is needed.
   them (`nest.turn.apiece`). a lane may compute ahead of its turn, go round the inner loop, which always ends, and load
   what no turn writes. a load that may fault comes ahead of nothing a turn does that is seen from outside: a trap, a call that
   may not return or that writes, a volatile or ordered access. so beside one of those its bytes and alignment are proved
-  by its storage and its ranges, as by a slot or a global array and a bounded index (`nest.ahead.safe`). a nest left from
-  a turn is refused, as the lanes after it have run ahead by then.
+  by its storage and its ranges, as by a slot or a global array and a bounded index (`nest.ahead.safe`). a nest a turn
+  may leave is refused, as the loop over the lanes has no way out but its end.
 - The lanes double from two (`nest.width`) for as long as an inner trip's vectors take fewer instructions for each lane than
   at the count before and the vectors it holds at once fit the target's registers, or each fills one. every count that pays
   is a level, the widest first, and each level's block runs its lanes, its inner loop (`nest.emit.inner`) the scalar
