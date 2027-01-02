@@ -23,7 +23,11 @@ the loads still available are indexed by the group of the place they read,
 so a write is asked of the loads of its own group alone, and an ordered
 access or a write whose place has no group ends the availability of every
 load. a write that may reach anywhere, as a call, ends every load but those
-of a slot whose address never escapes, which it cannot reach. a block with more than one way in keeps
+of a slot whose address never escapes, which it cannot reach. a load of bytes nothing writes during the call
+(`mirl.pass.analysis.memory.fixed_read`) is a computation of its address alone, as one that touches no memory, so
+nothing ends it. only a scalar is taken so: an aggregate is moved from memory to memory by the store that reads it
+(`mirl.legal.aggregate`), and one read by two stores apart would be held in registers between them. a block with
+more than one way in keeps
 the loads available at the end of its immediate dominator less those any block on a path between the two
 may change: every block that reaches it without passing the dominator, found backward from its ways in, has
 each of its accesses end loads as if it ran there, a loop's own body among them where a back edge enters. a

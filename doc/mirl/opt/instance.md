@@ -20,6 +20,8 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | [`limit_alignment`](#limit_alignment) | limit a moved or copied access to the alignment proved where it now runs |
 | [`reads_only`](#reads_only) | whether a row only reads memory, with no ordering to state |
 | [`plain`](#plain) | whether an instance gives results, ends nothing, and is neither volatile nor kept, so it may stand for another or move |
+| [`scalar`](#scalar) | whether a value of type `ty` is a scalar a register holds: an integer, a float, a pointer or a vector |
+| [`whole`](#whole) | whether an instruction gives one aggregate that something takes whole, as a store, a call or a return does and an `extract` of a member does not |
 | [`pure_call`](#pure_call) | whether a call reaches no memory beyond its callee's frame, as the declaration it trusts states (`read.call_effects`), so its results depend on its arguments alone: an equal call it dominates gives the same results, and returned where it did |
 | [`may_stop`](#may_stop) | whether the program may stop at instruction `d`, or never come back from it, so what stands after it may not run: a division whose traps nothing tested before it, a call whose callee may trap or never return, or one that states nothing, and an inline block or a target's own op, which may leave the function |
 | [`row_of`](#row_of) | the row of an instruction's opcode, or why it has none |
@@ -79,6 +81,24 @@ pub fun plain(d: *InstructionData, r: *Row) bool
 
 whether an instance gives results, ends nothing, and is neither volatile nor
 kept, so it may stand for another or move
+
+### scalar
+
+```mach
+pub fun scalar(m: *Module, ty: Type) bool
+```
+
+whether a value of type `ty` is a scalar a register holds: an integer, a float, a pointer or a vector
+
+### whole
+
+```mach
+pub fun whole(m: *Module, b: *Body, d: *InstructionData) bool
+```
+
+whether an instruction gives one aggregate that something takes whole, as a store, a call or a return does and an
+`extract` of a member does not. a store of a load beside it moves the bytes from memory to memory
+(`mirl.legal.aggregate`), where apart from it the value is held in registers between the two
 
 ### pure_call
 
