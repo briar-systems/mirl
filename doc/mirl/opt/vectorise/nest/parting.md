@@ -20,6 +20,7 @@ Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md), [`mirl.target.r
 | [`none`](#none) | a parting that holds nothing yet |
 | [`parts`](#parts) | whether the lanes of a nest may leave its inner loop on different trips, or anywhere but at its header: how each of its values differs is known |
 | [`read`](#read) | read how the lanes of a nest part onto `nest.parting`, how each value of its inner loop differs known |
+| [`decided`](#decided) | the way out a lane takes for itself by a secret, none where each tests what is public |
 | [`stray`](#stray) | why a lane past its last trip may not go round with the others, none where it may: it computes what nobody reads, which no operation of the trip but two kinds tells |
 
 ---
@@ -51,6 +52,18 @@ pub fun read(x: *Run, nest: *Nest) err[mirl.pass.refusal.Error]
 
 read how the lanes of a nest part onto `nest.parting`, how each value of its inner loop differs known. where they do,
 a value of that loop that steps by outer trip is one of each lane's own from then on (`mirl.opt.vectorise.nest.way`)
+
+### decided
+
+```mach
+pub fun decided(x: *Run, p: *Parting) opt[mirl.target.remark.Cause]
+```
+
+the way out a lane takes for itself by a secret, none where each tests what is public
+
+what a lane left with is chosen by a mask of every such test, and a choice by a secret is a secret, whatever the source
+has it be. and the nest would keep the mask and the place the lane left to in the frame, where the loop as it was keeps
+neither. a way out all lanes take at once chooses nothing: the nest tests it as the loop does
 
 ### stray
 
