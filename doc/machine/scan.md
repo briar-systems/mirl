@@ -168,7 +168,8 @@ kept: a copy to or from a register at another location. a copy whose two ends
 share the location is dropped, and one the fuse stage joins with the row
 beside it costs nothing, so neither counts. a register may be given up only
 where every bundle in it can be carried in pieces that need no register of
-their own, those no pin holds and whose every use is a copy, and where no
+their own, those no pin holds and whose every use is a copy, or that are
+made again at each read (#1778), and where no
 instruction writes it by name. where the frame saves registers two by two and
 its code moves two of the class at once, the saves are counted in twos, with
 the registers the frame saves whatever is allocated, as the link register of a
