@@ -1,0 +1,485 @@
+# how many outer trips of a nest run side by side
+#
+# the lanes double for as long as a count pays: its steps are computed packed, an inner trip costs less for each lane
+# than at the count before and than the scalar loop's, and the vectors the inner loop holds at once fit the registers
+# the target has for them. a count whose vectors each fill at most one register holds as many as the scalar loop holds
+# scalars, so it is held to no such bound. every count that pays is a level, and the widest runs first. what the levels
+# save and what is ahead of them are told with them, each a count of instructions, as the loops' own counts are mostly
+# known only at run time
+
+use mirl.ir.cfg.membership;
+use mirl.ir.form;
+use mirl.ir.function.Body;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.opcode.table;
+use mirl.ir.type.table.DEFAULT_SPACE;
+use mirl.ir.type.table.Table;
+use mirl.ir.type.table.Type;
+use mirl.ir.type.table.integer_bits;
+use mirl.ir.value.ValueData;
+use mirl.opt.hoist;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.outside;
+use mirl.opt.vectorise.choose.COPIED;
+use mirl.opt.vectorise.choose.MOST;
+use mirl.opt.vectorise.choose.STEPPING;
+use mirl.opt.vectorise.choose.cheaper;
+use mirl.opt.vectorise.model.Accumulator;
+use mirl.opt.vectorise.model.Constant;
+use mirl.opt.vectorise.model.Plan;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.model.Source;
+use mirl.opt.vectorise.model.Step;
+use mirl.opt.vectorise.model.read;
+use mirl.opt.vectorise.nest.model.Clash;
+use mirl.opt.vectorise.nest.model.Level;
+use mirl.opt.vectorise.nest.model.Nest;
+use mirl.opt.vectorise.nest.model.Part;
+use mirl.opt.vectorise.nest.model.Way;
+use mirl.opt.vectorise.nest.model.Work;
+use mirl.opt.vectorise.nest.read.reached;
+use mirl.opt.vectorise.nest.way.back_to;
+use mirl.opt.vectorise.nest.way.way_of;
+use mirl.opt.vectorise.plan.plan;
+use mirl.opt.vectorise.price;
+use mirl.opt.vectorise.shape.address_bits;
+use mirl.opt.vectorise.shape.fixed_of;
+use mirl.pass.refusal;
+use mirl.target.remark;
+use mirl.transform.packs;
+use mirl.transform.reach;
+use mirl.transform.trip.Span;
+use std.allocator;
+use std.collections.map;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+# what choosing the lanes of a nest found
+# ---
+# levels:  the levels, the widest first, none where no count pays
+# refused: the operation of the inner loop the target computes no vector form of at any count tried, NO_INSTRUCTION for
+#          none
+# cost:    what the count that came first to being planned costs, none where none was
+# entry:   the instructions ahead of the levels, for as many outer trips as the narrowest of them runs at once, in the
+#          measure of `Work`, as the two after it are
+# trip:    what each inner trip saves that many outer trips at it
+# around:  what the rest of an outer trip saves them, below zero where it loses
+# bits:    the width the three are weighed at (`weighed_at`)
+pub rec Chosen {
+    levels:  vector.Vector[Level];
+    refused: Instruction;
+    cost:    opt[remark.Cost];
+    entry:   i64;
+    trip:    i64;
+    around:  i64;
+    bits:    u32;
+}
+
+# the instructions ahead of the levels of every nest (`mirl.opt.vectorise.nest.version`): the compare and branch that a
+# trip runs, the trips, those that fill the narrowest level with their compare and branch, and the product, compare and
+# branch that weigh them
+val ENTRY: u64 = 9;
+
+# those that weigh the trips of an inner loop whose count is not known: the count, its product and the sum
+val COUNTING: u64 = 3;
+
+# one that extends a counter narrower than the width they are weighed at (`weighed_at`)
+val WIDENING: u64 = 1;
+
+# those ahead of a level: its trips and their end, and the compare and branch that it has any
+val LEVEL: u64 = 4;
+
+# those that compare two runs and join the answer to the last (`mirl.transform.overlap.meets`)
+val MEETS: u64 = 8;
+
+# a plan that holds nothing yet
+fun blank(x: *Run) Plan {
+    ret Plan{steps: vector.init[Step](x.a), from: vector.init[Value](x.a), to: vector.init[u32](x.a), constants: vector.init[Constant](x.a), refused: NO_INSTRUCTION};
+}
+
+# whether value `v` is a scalar the nest makes, one on every outer trip, whose lanes a part that reads them as a vector
+# makes of it. it reads none that steps (`nest.read.unheld`)
+fun spread(x: *Run, nest: *Nest, v: Value) bool {
+    if (outside(x, nest.n, v)) { ret false; }
+    val w: Way = way_of(x, nest, v);
+    ret sel w.same;
+}
+
+# whether the lanes of a value that is one on every outer trip are made of its scalar packed at `c` lanes
+fun splats(x: *Run, v: Value, c: u32) res[bool, refusal.Error] {
+    ret packs.served_whole(x.c, x.f, table.VBUILD, form.SPLAT, body_of(x).values.data[v].type, c);
+}
+
+# the distinct scalars part `p` reads as vectors, by its steps, its stores and what it passes an inner parameter of one
+# value for each lane, in the order it reads them: those the nest makes (`spread`), or where `ahead` those it does not
+fun spreads(x: *Run, nest: *Nest, p: *Part, by: *Plan, ahead: bool) res[vector.Vector[Value], refusal.Error] {
+    val b:   *Body                = body_of(x);
+    var out: vector.Vector[Value] = vector.init[Value](x.a);
+    var k:   usize                = 0;
+    for (k < by.steps.len) {
+        val s: *Step = ?by.steps.data[k];
+        var j: usize = 0;
+        for (j < s.count::usize) {
+            val src: Source = read(s, j);
+            if (sel src.value) {
+                val err_read: err[refusal.Error] = spread_once(x, nest, src.value, ahead, ?out);
+                if (sel err_read.err) { ret res[vector.Vector[Value], refusal.Error].err{err_read.err}; }
+            }
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < p.stores.len) {
+        val err_stored: err[refusal.Error] = spread_once(x, nest, b.instructions.data[p.stores.data[k]].operands.data[1], ahead, ?out);
+        if (sel err_stored.err) { ret res[vector.Vector[Value], refusal.Error].err{err_stored.err}; }
+        k = k + 1;
+    }
+    var given: Slice[Value] = Slice[Value]{data: nil, size: 0};
+    if (p == ?nest.before) { given = back_to(b, nest.prefix, nest.inner.head); }
+    if (p == ?nest.within) { given = back_to(b, nest.inner.latch, nest.inner.head); }
+    k = 0;
+    for (k < given.size) {
+        val w: Way = way_of(x, nest, b.blocks.data[nest.inner.head].parameters.data[k]);
+        if (sel w.lanes) {
+            val err_given: err[refusal.Error] = spread_once(x, nest, given.data[k], ahead, ?out);
+            if (sel err_given.err) { ret res[vector.Vector[Value], refusal.Error].err{err_given.err}; }
+        }
+        k = k + 1;
+    }
+    ret res[vector.Vector[Value], refusal.Error].ok{out};
+}
+
+# add value `v` to a list of scalars (`spreads`) where it is one the list does not hold
+fun spread_once(x: *Run, nest: *Nest, v: Value, ahead: bool, out: *vector.Vector[Value]) err[refusal.Error] {
+    if (ahead && !outside(x, nest.n, v)) { ret err[refusal.Error].ok{}; }
+    if (!ahead && !spread(x, nest, v))   { ret err[refusal.Error].ok{}; }
+    var k: usize = 0;
+    for (k < out.len) {
+        if (out.data[k] == v) { ret err[refusal.Error].ok{}; }
+        k = k + 1;
+    }
+    val res_pushed: res[usize, allocator.Error] = vector.push[Value](out, v);
+    if (sel res_pushed.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    ret err[refusal.Error].ok{};
+}
+
+# plan part `p` at `c` lanes onto `by` and add to `into` what it takes either way, false where the target does not
+# compute it packed: its operations, a load or store for each register a vector of it fills, and the lanes of each
+# scalar it reads. those of a scalar the inner loop is entered with are made ahead of it, so they count in `around`
+fun weigh(x: *Run, nest: *Nest, p: *Part, by: *Plan, c: u32, addresses: *map.Map[Value, bool], into: *Work, around: *Work) res[bool, refusal.Error] {
+    val b:        *Body                      = body_of(x);
+    var none:     vector.Vector[Accumulator] = vector.init[Accumulator](x.a);
+    val res_plan: res[bool, refusal.Error]   = plan(x, nest.n, ?p.acc, ?none, c, by);
+    if (sel res_plan.err) { ret res_plan; }
+    if (!res_plan.ok)     { ret res_plan; }
+    var k: usize = 0;
+    for (k < by.steps.len) {
+        val res_step: res[u64, refusal.Error] = price.step_length(x, nest.n, by, k);
+        if (sel res_step.err) { ret res[bool, refusal.Error].err{res_step.err}; }
+        into.vector = into.vector + res_step.ok;
+        k           = k + 1;
+    }
+    k = 0;
+    for (k < p.loads.len + p.stores.len) {
+        var moved: Value = 0;
+        if (k < p.loads.len) { moved = b.instructions.data[p.loads.data[k]].results.data[0]; }
+        or                   { moved = b.instructions.data[p.stores.data[k - p.loads.len]].operands.data[1]; }
+        val res_piece: res[u32, refusal.Error] = packs.piece_of(x.c, x.f, b.values.data[moved].type, c);
+        if (sel res_piece.err) { ret res[bool, refusal.Error].err{res_piece.err}; }
+        if (res_piece.ok == 0) { ret res[bool, refusal.Error].ok{false}; }
+        into.vector = into.vector + (c / res_piece.ok)::u64;
+        k           = k + 1;
+    }
+    val res_spreads: res[vector.Vector[Value], refusal.Error] = spreads(x, nest, p, by, false);
+    if (sel res_spreads.err) { ret res[bool, refusal.Error].err{res_spreads.err}; }
+    k = 0;
+    for (k < res_spreads.ok.len) {
+        val v:         Value                    = res_spreads.ok.data[k];
+        val res_splat: res[bool, refusal.Error] = splats(x, v, c);
+        if (sel res_splat.err)                                           { ret res_splat; }
+        if (!res_splat.ok)                                               { ret res_splat; }
+        if (p == ?nest.within && !membership.defines(b, x.l, nest.m, v)) { around.vector = around.vector + 1; }
+        or                                                               { into.vector = into.vector + 1; }
+        k = k + 1;
+    }
+    val res_ops: res[u64, refusal.Error] = price.scalar_trip(x, ?p.acc);
+    if (sel res_ops.err) { ret res[bool, refusal.Error].err{res_ops.err}; }
+    into.scalar = into.scalar + res_ops.ok + (p.loads.len + p.stores.len)::u64;
+    into.own    = into.own + uniform(x, nest, p, addresses);
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# the instructions of part `p` that give one value on every outer trip or a step further on each, which a level makes
+# for its first lane alone, past those that only form `addresses` and the loops' own steps
+fun uniform(x: *Run, nest: *Nest, p: *Part, addresses: *map.Map[Value, bool]) u64 {
+    val b:     *Body = body_of(x);
+    var total: u64   = 0;
+    var k:     usize = 0;
+    for (k < p.order.len) {
+        val d: *InstructionData = ?b.instructions.data[p.order.data[k]];
+        k = k + 1;
+        if (d.results.len == 0) { cnt; }
+        var v: Value = d.results.data[0];
+        val w: Way   = way_of(x, nest, v);
+        if (sel w.lanes || v == nest.inner.step || v == nest.outer.step || map.contains[Value, bool](addresses, ?v)) { cnt; }
+        total = total + 1;
+    }
+    ret total;
+}
+
+# the values of the nest every use of which is the address of a load or store or forms another such value. they are left
+# out of what either form takes, as a later pass steps each address once a trip (`mirl.opt.strength`)
+fun addressing(x: *Run, nest: *Nest) res[map.Map[Value, bool], refusal.Error] {
+    val b:     *Body                = body_of(x);
+    var out:   map.Map[Value, bool] = map.init[Value, bool](x.a);
+    var parts: [3]*Part             = [3]*Part{?nest.after, ?nest.within, ?nest.before};
+    var p:     usize                = 0;
+    for (p < $length_of(parts)) {
+        # from the last, so what reads a value is asked before it
+        var k: usize = parts[p].order.len;
+        for (k > 0) {
+            k = k - 1;
+            val d: *InstructionData = ?b.instructions.data[parts[p].order.data[k]];
+            if (d.results.len != 1 || d.opcode == table.LOAD) { cnt; }
+            if (!addressed(b, ?out, d.results.data[0]))       { cnt; }
+            val res_kept: res[bool, allocator.Error] = map.insert[Value, bool](?out, d.results.data[0], true);
+            if (sel res_kept.err) { ret res[map.Map[Value, bool], refusal.Error].err{refusal.Error.alloc{res_kept.err}}; }
+        }
+        p = p + 1;
+    }
+    ret res[map.Map[Value, bool], refusal.Error].ok{out};
+}
+
+# whether every use of a value is as the address of a load or store or in forming one of `addresses`
+fun addressed(b: *Body, addresses: *map.Map[Value, bool], v: Value) bool {
+    val uses: *ValueData = ?b.values.data[v];
+    var k:    usize      = 0;
+    for (k < uses.uses.len) {
+        val d:      *InstructionData = ?b.instructions.data[uses.uses.data[k].instruction];
+        val access: bool             = d.opcode == table.LOAD || d.opcode == table.STORE;
+        if (access && uses.uses.data[k].index != 0) { ret false; }
+        if (!access) {
+            if (d.results.len != 1) { ret false; }
+            var made: Value = d.results.data[0];
+            if (!map.contains[Value, bool](addresses, ?made)) { ret false; }
+        }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# count the registers a vector of `c` lanes of a type fills onto `total`, `whole` lost where they are more than one
+fun held(x: *Run, ty: Type, c: u32, total: *u64, whole: *bool) err[refusal.Error] {
+    val res_pieces: res[u64, refusal.Error] = price.pieces(x, ty, c);
+    if (sel res_pieces.err) { ret err[refusal.Error].err{res_pieces.err}; }
+    @total = @total + res_pieces.ok;
+    @whole = @whole && res_pieces.ok == 1;
+    ret err[refusal.Error].ok{};
+}
+
+# the registers that hold the vectors of an inner trip at `c` lanes, as many as if all lived at once: what each load
+# and step makes and each inner parameter of one value for each lane, but for what the next trip is passed, which takes
+# the parameter's place, and one for each constant. `whole` tells that no vector fills more than one
+fun filled(x: *Run, nest: *Nest, by: *Plan, c: u32, whole: *bool) res[u64, refusal.Error] {
+    val b:     *Body = body_of(x);
+    var total: u64   = by.constants.len::u64;
+    var k:     usize = 0;
+    @whole = true;
+    for (k < nest.within.loads.len) {
+        val given:    Value              = b.instructions.data[nest.within.loads.data[k]].results.data[0];
+        val err_held: err[refusal.Error] = held(x, b.values.data[given].type, c, ?total, whole);
+        if (sel err_held.err) { ret res[u64, refusal.Error].err{err_held.err}; }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < by.steps.len) {
+        val s: *Step = ?by.steps.data[k];
+        k = k + 1;
+        if (price.unmade(s.code)) { cnt; }
+        val err_held: err[refusal.Error] = held(x, s.lane, s.lanes, ?total, whole);
+        if (sel err_held.err) { ret res[u64, refusal.Error].err{err_held.err}; }
+    }
+    ret res[u64, refusal.Error].ok{total};
+}
+
+# what an outer trip takes as it is and at a level, over the inner trips known or one
+fun weighed(lv: *Level, trips: opt[Span]) Work {
+    if (sel trips.none) { ret lv.trip; }
+    val n: u64 = trips.some.high - trips.some.low;
+    ret Work{scalar: lv.trip.scalar * n + lv.around.scalar, vector: lv.trip.vector * n + lv.around.vector, own: lv.trip.own * n + lv.around.own};
+}
+
+# what `c` lanes save on work `w` as vectors, below zero where they lose
+fun saved(w: *Work, c: u32) i64 {
+    ret ((w.scalar + w.own) * c::u64)::i64 - (w.vector + w.own)::i64;
+}
+
+# what `c` lanes take of work `w` in either form, for one trip
+fun cost_of(w: *Work, c: u32) remark.Cost {
+    ret remark.Cost{scalar: (w.scalar + w.own) * c::u64 / COPIED, vector: (w.vector + w.own) / COPIED};
+}
+
+# work `w`, counted for one trip, over `COPIED`, with the `tested` instructions their steps, compares and branches take
+fun copied(w: *Work, tested: u64) Work {
+    ret Work{scalar: w.scalar * COPIED, vector: w.vector * COPIED, own: w.own * COPIED + tested};
+}
+
+# the width the trips of a nest are weighed at ahead of it: an address's, as a counter of its own may be too narrow for
+# what the entry takes and for what its trips save, or the widest counter's that is weighed where that is wider. the
+# inner loop's is weighed where its count is not `counted`, known
+fun weighed_at(x: *Run, nest: *Nest, counted: bool) u32 {
+    val types:    *Table   = ?x.c.m.types;
+    val opt_bits: opt[u32] = address_bits(x, DEFAULT_SPACE);
+    var bits:     u32      = integer_bits(types, nest.outer.word);
+    if (!counted && integer_bits(types, nest.inner.word) > bits) { bits = integer_bits(types, nest.inner.word); }
+    if (sel opt_bits.some) {
+        if (opt_bits.some > bits) { bits = opt_bits.some; }
+    }
+    ret bits;
+}
+
+# the instructions ahead of the levels: what every nest's entry takes, the test that holds its clashes apart, and what
+# level `lv`, the narrowest, makes ahead of its loop, with the tests of all `levels`, its trips weighed at `bits`
+fun entering(x: *Run, nest: *Nest, lv: *Level, levels: u64, counted: bool, bits: u32) res[u64, refusal.Error] {
+    val types: *Table = ?x.c.m.types;
+    var total: u64    = ENTRY + LEVEL * levels;
+    if (!counted)                                                { total = total + COUNTING; }
+    if (integer_bits(types, nest.outer.word) < bits)             { total = total + WIDENING; }
+    if (!counted && integer_bits(types, nest.inner.word) < bits) { total = total + WIDENING; }
+    var parts: [3]*Part = [3]*Part{?nest.before, ?nest.within, ?nest.after};
+    var plans: [3]*Plan = [3]*Plan{?lv.before, ?lv.within, ?lv.after};
+    var k:     usize    = 0;
+    for (k < $length_of(parts)) {
+        val res_ahead: res[vector.Vector[Value], refusal.Error] = spreads(x, nest, parts[k], plans[k], true);
+        if (sel res_ahead.err) { ret res[u64, refusal.Error].err{res_ahead.err}; }
+        total = total + (res_ahead.ok.len + plans[k].constants.len)::u64;
+        k     = k + 1;
+    }
+
+    # a store's run is formed once for all it is held apart from
+    var over: reach.Nest = reached(x, nest);
+    k = 0;
+    for (k < nest.clashes.len) {
+        val c: *Clash = ?nest.clashes.data[k];
+        if (k == 0 || nest.clashes.data[k - 1].write != c.write) { total = total + reach.length(?over, ?c.wrote); }
+        total = total + reach.length(?over, ?c.met) + MEETS;
+        k     = k + 1;
+    }
+    ret res[u64, refusal.Error].ok{total};
+}
+
+# choose the lanes of a nest: every count whose vectors take less for each lane than those of the count before it, from
+# the least that takes less than the scalar nest, as what either makes once a trip says nothing between two counts
+# ---
+# x:    the run
+# nest: the nest
+# ret:  the levels, or what stands against any
+pub fun choose(x: *Run, nest: *Nest) res[Chosen, refusal.Error] {
+    var out: Chosen = Chosen{levels: vector.init[Level](x.a), refused: NO_INSTRUCTION, cost: opt[remark.Cost].none{}, entry: 0, trip: 0, around: 0, bits: 0};
+    if (!x.c.t.misaligned || sel x.c.basis.none) { ret res[Chosen, refusal.Error].ok{out}; }
+    var banks:    [2]u32;
+    val err_bank: err[refusal.Error] = hoist.registers(x.c, x.a, ?banks[0]);
+    if (sel err_bank.err) { ret res[Chosen, refusal.Error].err{err_bank.err}; }
+    val opt_inner: opt[Span] = fixed_of(x, ?nest.inner);
+    val opt_outer: opt[Span] = fixed_of(x, ?nest.outer);
+    var most:      u64       = MOST::u64;
+    if (sel opt_outer.some) {
+        if (opt_outer.some.high - opt_outer.some.low < most) { most = opt_outer.some.high - opt_outer.some.low; }
+    }
+
+    val res_addresses: res[map.Map[Value, bool], refusal.Error] = addressing(x, nest);
+    if (sel res_addresses.err) { ret res[Chosen, refusal.Error].err{res_addresses.err}; }
+    var addresses: map.Map[Value, bool] = res_addresses.ok;
+    var narrow:    vector.Vector[Level] = vector.init[Level](x.a);
+    var count:     u32                  = 1;
+    for (count::u64 * 2 <= most) {
+        count = count * 2;
+        val none:        Work                     = Work{scalar: 0, vector: 0, own: 0};
+        var lv:          Level                    = Level{count: count, before: blank(x), within: blank(x), after: blank(x), trip: none, around: none};
+        val res_planned: res[bool, refusal.Error] = formed(x, nest, ?lv, ?addresses, ?out);
+        if (sel res_planned.err) { ret res[Chosen, refusal.Error].err{res_planned.err}; }
+        if (!res_planned.ok)     { cnt; }
+        var whole:      bool                    = true;
+        val res_filled: res[u64, refusal.Error] = filled(x, nest, ?lv.within, count, ?whole);
+        if (sel res_filled.err)                                { ret res[Chosen, refusal.Error].err{res_filled.err}; }
+        if (!whole && res_filled.ok > banks[hoist.OTHER]::u64) { brk; }
+        var w:      Work = weighed(?lv, opt_inner);
+        val priced: bool = sel out.cost.some;
+        if (!priced)               { out.cost = opt[remark.Cost].some{cost_of(?w, count)}; }
+        if (saved(?w, count) <= 0) { cnt; }
+        if (narrow.len != 0) {
+            val last: *Level = ?narrow.data[narrow.len - 1];
+            val l:    Work   = weighed(last, opt_inner);
+            if (!cheaper(w.vector / COPIED, count, l.vector / COPIED, last.count)) { brk; }
+        }
+        val res_pushed: res[usize, allocator.Error] = vector.push[Level](?narrow, lv);
+        if (sel res_pushed.err) { ret res[Chosen, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+    }
+    if (narrow.len == 0) { ret res[Chosen, refusal.Error].ok{out}; }
+
+    # what the narrowest level saves against what is ahead of them all, and whether the counts known earn it back
+    val lv: *Level = ?narrow.data[0];
+    out.bits = weighed_at(x, nest, sel opt_inner.some);
+    val res_entered: res[u64, refusal.Error] = entering(x, nest, lv, narrow.len::u64, sel opt_inner.some, out.bits);
+    if (sel res_entered.err) { ret res[Chosen, refusal.Error].err{res_entered.err}; }
+    out.entry  = (res_entered.ok * COPIED * lv.count::u64)::i64;
+    out.trip   = saved(?lv.trip, lv.count);
+    out.around = saved(?lv.around, lv.count);
+    if (sel opt_inner.some) {
+        # a known count leaves only the outer trips to weigh
+        var w: Work = weighed(lv, opt_inner);
+        out.trip   = 0;
+        out.around = saved(?w, lv.count);
+        if (sel opt_outer.some) {
+            val outer: u64 = opt_outer.some.high - opt_outer.some.low;
+            val full:  u64 = outer / lv.count::u64;
+            if ((full * lv.count::u64)::i64 * out.around < out.entry) {
+                val lanes: remark.Cost = cost_of(?w, lv.count);
+                out.cost = opt[remark.Cost].some{remark.Cost{scalar: full * lanes.scalar, vector: full * lanes.vector + res_entered.ok}};
+                ret res[Chosen, refusal.Error].ok{out};
+            }
+        }
+    }
+
+    # the widest first
+    var k: usize = narrow.len;
+    for (k > 0) {
+        val res_pushed: res[usize, allocator.Error] = vector.push[Level](?out.levels, narrow.data[k - 1]);
+        if (sel res_pushed.err) { ret res[Chosen, refusal.Error].err{refusal.Error.alloc{res_pushed.err}}; }
+        k = k - 1;
+    }
+    ret res[Chosen, refusal.Error].ok{out};
+}
+
+# plan the parts of a nest at a level's lanes and weigh them, false where the target does not compute one packed
+fun formed(x: *Run, nest: *Nest, lv: *Level, addresses: *map.Map[Value, bool], out: *Chosen) res[bool, refusal.Error] {
+    var parts: [3]*Part = [3]*Part{?nest.within, ?nest.before, ?nest.after};
+    var plans: [3]*Plan = [3]*Plan{?lv.within, ?lv.before, ?lv.after};
+    var works: [3]*Work = [3]*Work{?lv.trip, ?lv.around, ?lv.around};
+    var k:     usize    = 0;
+    for (k < $length_of(parts)) {
+        val res_planned: res[bool, refusal.Error] = weigh(x, nest, parts[k], plans[k], lv.count, addresses, works[k], ?lv.around);
+        if (sel res_planned.err) { ret res_planned; }
+        if (!res_planned.ok) {
+            if (plans[k].refused != NO_INSTRUCTION) { out.refused = plans[k].refused; }
+            ret res_planned;
+        }
+        k = k + 1;
+    }
+
+    # the unroller copies the inner loop and not the outer one
+    lv.trip   = copied(?lv.trip, STEPPING);
+    lv.around = copied(?lv.around, COPIED * STEPPING);
+    ret res[bool, refusal.Error].ok{true};
+}
