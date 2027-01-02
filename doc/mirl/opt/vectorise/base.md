@@ -16,7 +16,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.target.rema
 | [`outside`](#outside) | whether value `v` stands outside loop `n`: a constant, or a parameter or result of a block the loop does not hold |
 | [`read_only_by`](#read_only_by) | whether every use of a value is by instruction `i` |
 | [`settled`](#settled) | whether an operand of a step is the same vector each trip of loop `n`: a constant, a value the loop does not define, or a step of nothing else, which the loop makes once, ahead of it |
-| [`idle`](#idle) | whether an instruction reads or writes no memory, traps never and nothing reads its results, so a copy of the loop may go without it |
+| [`idle`](#idle) | whether an instruction reads or writes no memory, never stops the program and nothing reads its results, so a copy of the loop may go without it |
 | [`plain`](#plain) | whether an instruction carries nothing the pass may not copy or drop: no volatile or kept mark |
 | [`scalar`](#scalar) | whether a type is a scalar integer or float, the types an element of a stream may be |
 | [`held_of`](#held_of) | the type the lanes of scalar `v` are held at: its own, and a byte for an i1, each lane 0 or 1, which is what memory holds of one (doc/ir.md, section 2.1) |
@@ -91,11 +91,11 @@ a step of nothing else, which the loop makes once, ahead of it
 ### idle
 
 ```mach
-pub fun idle(b: *Body, i: Instruction) bool
+pub fun idle(x: *Run, i: Instruction) bool
 ```
 
-whether an instruction reads or writes no memory, traps never and nothing reads its results, so a copy of the
-loop may go without it
+whether an instruction reads or writes no memory, never stops the program and nothing reads its results, so a copy of
+the loop may go without it
 
 ### plain
 

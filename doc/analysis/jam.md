@@ -18,9 +18,12 @@ A fused trip runs the inner body for the outer parameter k and then for k + 1 at
 loops ran every j for k and then every j for k + 1, and the prefix for k + 1 runs before the inner loop for k. so the
 prefix and the inner body hold only plain loads, plain stores (the inner body's alone) and speculatable operations
 that touch no memory, and the order they leave reads nothing differently. every store lands at a base the outer loop
-does not define, at an offset of the inner parameter, alone or plus a value the outer loop does not define, scaled so
+does not define, at an offset of the inner parameter, alone or plus a value the outer loop does not define, such
 that the stores of two values of j never overlap (`mirl.pass.analysis.memory.Place`): the two trips at one j store the
-same bytes and two values of j never do. every other access lies apart from each store (`memory.independent`), or is an
+same bytes and two values of j never do. that holds where no product in the offset wraps and the scale, times the
+greatest power of two that divides the step of j, is at least the bytes stored. it holds too where one trip's step, as a
+signed number of the address's width, is at least those bytes and the range of j has room for so few trips that the walk
+ends before it comes round to its first byte. every other access lies apart from each store (`memory.independent`), or is an
 access of the inner body through that store's own address value and no wider than the stride, which reads what the
 first trip stored at that j, as it did before, or the loop is entered on a test that the two share no byte. a load
 of the second trip may now run, and fault, ahead of a store of the first, as one lane of a vector does ahead of
