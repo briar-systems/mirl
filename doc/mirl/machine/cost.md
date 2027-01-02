@@ -23,7 +23,7 @@ Source: [`src/machine/cost.mach`](../../../src/machine/cost.mach)
 | `STORED` | `u8` | `0` | a value spilled is stored after each write and loaded at its reads |
 | `REMADE` | `u8` | `1` | a value spilled is made again at its reads, from its frame address or its constant, and never stored |
 | `HOMED` | `u8` | `2` | a value spilled is loaded at its reads from the slot a store of the input already puts it in, and never stored |
-| `KEPT` | `u8` | `3` | a piece its write already stores, loaded at its reads once spilled |
+| `KEPT` | `u8` | `3` | a piece of a value at home all the same, loaded at its reads once spilled |
 
 ## Functions
 
