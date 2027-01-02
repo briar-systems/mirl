@@ -133,6 +133,7 @@ Uses types from [`mirl.ir.cfg.flow`](../../ir/cfg/flow.md), [`mirl.machine.alloc
 | [`Use`](#use) | `rec` | one read or write of a virtual register |
 | [`Clobber`](#clobber) | `rec` | the set of locations an instruction leaves undefined beyond what its row states, as a calling convention's clobbers at a call |
 | [`Clobbers`](#clobbers) | `rec` | the locations a function's instructions leave undefined beyond their rows: a few sets, each a mask over the register rows the locations number first, and the set each instruction names, so a call's clobbers are one set however many registers it holds |
+| [`Left`](#left) | `rec` | a location a set of clobbers leaves undefined but for its low bits, as a call under aapcs64 does v8 but for its low 64 |
 | [`Mark`](#mark) | `rec` | a set of clobbers held over one position, the def slot of its instruction |
 | [`Site`](#site) | `rec` | an operand, or an instruction as a whole when operand is NONE |
 | [`Unplaced`](#unplaced) | `rec` | a location of a site the locations refused |
@@ -148,6 +149,8 @@ Uses types from [`mirl.ir.cfg.flow`](../../ir/cfg/flow.md), [`mirl.machine.alloc
 
 | Functions | |
 | :--- | :--- |
+| [`by_place`](#by_place) | the order of a list of them, by set and then by location |
+| [`left_of`](#left_of) | how many low bits of location `at` set `set` leaves as they were, of a list ordered by set and then by location, 0 for none of them |
 | [`unclobbered`](#unclobbered) | no clobbers at all |
 | [`refused_at`](#refused_at) | the instruction a refusal names, of the function read, none for one that names none |
 | [`partly`](#partly) | whether a write of virtual register `v` at operand `k` of an instruction of opcode `op` in function `f` goes through a view of its class that leaves some bit of its value, so the write reads it as well: the view's write keeps the rest of the register, and the value is not its register's low bits alone or the row does not write all of them |
@@ -168,13 +171,16 @@ Uses types from [`mirl.ir.cfg.flow`](../../ir/cfg/flow.md), [`mirl.machine.alloc
 | [`span`](#span) | a virtual register's span, the registers of its class its value covers from its location, one but for a list's first member, since a tuple's location is one register whose storage is its members' |
 | [`holds`](#holds) | a location's holds, sorted and disjoint, but for the clobber marks |
 | [`marks`](#marks) | the clobber marks, ascending by position, each holding every location of its set over its position |
-| [`clobbered`](#clobbered) | whether clobber set `set` holds a location |
+| [`left_in`](#left_in) | how many low bits of location `at` clobber set `set` leaves as they were, 0 for none of them (`left_of`) |
+| [`clobbered`](#clobbered) | whether clobber set `set` leaves a value in the low `bits` of a location undefined, 0 for one in the whole of it |
+| [`needed`](#needed) | the low bits of its register a value has to find again after a call, 0 for the whole register: its own width where it is held in those bits alone (`function.Width`) |
 | [`events`](#events-1) | the reads and writes of the last computation in `w`, with what `k` knows |
+| [`marked_over`](#marked_over) | the first position a list of segments covers at which a clobber mark leaves a value in the low `bits` of location `at` undefined (`clobbered`), none when no such mark falls in them |
 | [`meet`](#meet) | the first position two sorted, disjoint lists of segments both cover, none when they never meet |
 | [`overlap`](#overlap) | the first position two virtual registers are both live at, none when their intervals are disjoint |
 | [`blocked_over`](#blocked_over) | the first position a list of segments covers while storage of a location is held by a value of none of the owners, none when the location is free over them all |
 | [`held_over`](#held_over) | the first position a list of segments covers while location `at` itself, not one sharing its storage, is held by a value of none of the owners or by a clobber, none when it is free over them all |
-| [`held_any`](#held_any) | whether storage of a location is held over a list of segments by a value of none of the owners, as `blocked_over` finds a position, stopping at the first |
+| [`held_any`](#held_any) | whether storage of a location is held over a list of segments by a value of none of the owners, or lost to a clobber for a value in its low `bits`, 0 for one in the whole of it, stopping at the first |
 
 ---
 
@@ -269,6 +275,7 @@ states, as a calling convention's clobbers at a call
 pub rec Clobbers {
     words: u32;
     masks: Slice[u64];
+    left:  Slice[Left];
     calls: Slice[Clobber];
 }
 ```
@@ -282,7 +289,26 @@ many registers it holds
 | :--- | :--- | :--- |
 | `words` | `u32` | the words of one set's mask, one bit per register row |
 | `masks` | `Slice[u64]` | each set's mask, `words` words each |
+| `left` | `Slice[Left]` | the rows of the masks whose low bits hold all the same, by set and then by row |
 | `calls` | `Slice[Clobber]` | each instruction and the set it leaves undefined |
+
+### Left
+
+```mach
+pub rec Left {
+    set:  u32;
+    at:   u32;
+    bits: u64;
+}
+```
+
+a location a set of clobbers leaves undefined but for its low bits, as a call under aapcs64 does v8 but for its low 64
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `set` | `u32` | the set |
+| `at` | `u32` | the location |
+| `bits` | `u64` | how many of its low bits hold what they held |
 
 ### Mark
 
@@ -391,6 +417,7 @@ pub rec Live {
     words:    u32;
     masks:    std.collections.vector.Vector[u64];
     any:      std.collections.vector.Vector[u64];
+    left:     std.collections.vector.Vector[Left];
     marks:    std.collections.vector.Vector[Mark];
     spans:    std.collections.vector.Vector[u32];
 }
@@ -411,6 +438,7 @@ the liveness of a function
 | `words` | `u32` | the words of one clobber set's mask |
 | `masks` | `std.collections.vector.Vector[u64]` | each clobber set's mask over the register rows |
 | `any` | `std.collections.vector.Vector[u64]` | the mask of the rows any clobber set holds |
+| `left` | `std.collections.vector.Vector[Left]` | the rows of the sets whose low bits hold all the same, by set and then by row |
 | `marks` | `std.collections.vector.Vector[Mark]` | each clobber set held, by position, ascending: the holds of every location of its set over the position |
 | `spans` | `std.collections.vector.Vector[u32]` | each virtual register's span, the registers of its class its value covers from its location, past one only for a list's first |
 
@@ -611,6 +639,23 @@ it, and every position takes one view and one fixed pin
 
 ## Functions
 
+### by_place
+
+```mach
+pub fun by_place(a: *Left, b: *Left) i64
+```
+
+the order of a list of them, by set and then by location
+
+### left_of
+
+```mach
+pub fun left_of(left: Slice[Left], set: u32, at: u32) u64
+```
+
+how many low bits of location `at` set `set` leaves as they were, of a list ordered by set and then by location, 0 for
+none of them
+
 ### unclobbered
 
 ```mach
@@ -803,13 +848,31 @@ pub fun marks(l: *Live) Slice[Mark]
 the clobber marks, ascending by position, each holding every location of
 its set over its position
 
+### left_in
+
+```mach
+pub fun left_in(l: *Live, set: u32, at: u32) u64
+```
+
+how many low bits of location `at` clobber set `set` leaves as they were, 0 for none of them (`left_of`)
+
 ### clobbered
 
 ```mach
-pub fun clobbered(l: *Live, set: u32, at: u32) bool
+pub fun clobbered(l: *Live, set: u32, at: u32, bits: u64) bool
 ```
 
-whether clobber set `set` holds a location
+whether clobber set `set` leaves a value in the low `bits` of a location undefined, 0 for one in the whole of it
+
+### needed
+
+```mach
+pub fun needed(l: *Live, f: *Function, v: Virtual) u64
+```
+
+the low bits of its register a value has to find again after a call, 0 for the whole register: its own width where it
+is held in those bits alone (`function.Width`). one a spill keeps in fewer bits is not, as its reload extends them
+into the bits above and a call leaves those undefined, nor is a group of registers
 
 ### events
 
@@ -818,6 +881,15 @@ pub fun events(w: *Scratch, k: *Known) Events
 ```
 
 the reads and writes of the last computation in `w`, with what `k` knows
+
+### marked_over
+
+```mach
+pub fun marked_over(l: *Live, at: u32, segments: Slice[Segment], bits: u64) opt[u32]
+```
+
+the first position a list of segments covers at which a clobber mark leaves a value in the low `bits` of location `at`
+undefined (`clobbered`), none when no such mark falls in them
 
 ### meet
 
@@ -879,9 +951,10 @@ a clobber, none when it is free over them all
 ### held_any
 
 ```mach
-pub fun held_any(l: *Live, at: *Locations, loc: u32, segments: Slice[Segment], owners: Slice[u32]) bool
+pub fun held_any(l: *Live, at: *Locations, loc: u32, segments: Slice[Segment], owners: Slice[u32], bits: u64) bool
 ```
 
 whether storage of a location is held over a list of segments by a value of
-none of the owners, as `blocked_over` finds a position, stopping at the first
+none of the owners, or lost to a clobber for a value in its low `bits`, 0
+for one in the whole of it, stopping at the first
 

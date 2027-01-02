@@ -68,6 +68,7 @@ pub rec Point {
     reads:      Reading;
     expression: Expression;
     from:       Type;
+    width:      u64;
 }
 ```
 
@@ -81,4 +82,5 @@ one machine record
 | `reads` | `Reading` | what gives them |
 | `expression` | `Expression` | the salvage steps that give them from what it reads |
 | `from` | `Type` | the ir type of what it reads, which the steps start from |
+| `width` | `u64` | the low bits of the register it reads that hold the value, 0 for the whole register (`function.Width`). an allocation states it, a virtual register stating its own |
 

@@ -193,6 +193,7 @@ pub rec Function {
     left:         usize;
     footprints:   Footprints;
     checked:      bool;
+    timed:        bool;
 }
 ```
 
@@ -215,6 +216,7 @@ one machine function
 | `left` | `usize` | how many operands the last run has room for |
 | `footprints` | `Footprints` | what masc says its instructions touch under the one context the function is compiled in, kept as a stage first asks and forgotten where an instruction's opcode or operands are written, as nothing writes its vector state once it is made |
 | `checked` | `bool` | whether an instruction is checked against its opcode's row as it is appended, refused when it does not stand |
+| `timed` | `bool` | whether it is a constant-time function, whose emitted code masc's walk follows from register to register. selection states it, and a form made of the function for allocation takes it over |
 
 ### Error
 

@@ -296,6 +296,7 @@ pub rec Selected {
     function: mirl.machine.function.Function;
     words:    u32;
     masks:    std.collections.vector.Vector[u64];
+    left:     std.collections.vector.Vector[Left];
     clobbers: std.collections.vector.Vector[Clobber];
     called:   u64;
     ties:     std.collections.vector.Vector[mirl.machine.tie.Choice];
@@ -309,6 +310,7 @@ a selected function and the clobbers its calls state
 | `function` | `mirl.machine.function.Function` | the machine function |
 | `words` | `u32` | the words of one clobber set's mask |
 | `masks` | `std.collections.vector.Vector[u64]` | each clobber set's mask over the register rows, one set for each list of clobbered registers its calls state |
+| `left` | `std.collections.vector.Vector[Left]` | the registers of those sets whose low bits they leave as they were |
 | `clobbers` | `std.collections.vector.Vector[Clobber]` | one per call it makes that clobbers registers, naming its set |
 | `called` | `u64` | the widest alignment the row of any call it makes keeps at the call under the build (`convention.call_align`), 0 for none |
 | `ties` | `std.collections.vector.Vector[mirl.machine.tie.Choice]` | the forms its tied instructions may take beside the ones they stand in, for allocation to choose among (`mirl.machine.tie`) |

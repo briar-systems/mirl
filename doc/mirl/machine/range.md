@@ -144,7 +144,7 @@ pub rec Request {
     at:        *Locations;
     context:   *masc.core.state.Context;
     layout:    *Layout;
-    clobbered: Slice[masc.core.register.Id];
+    clobbered: Lost;
 }
 ```
 
@@ -155,7 +155,7 @@ what the walk reads beside the function
 | `at` | `*Locations` | the locations of the target's registers |
 | `context` | `*masc.core.state.Context` | the context the effects' footprints are asked under |
 | `layout` | `*Layout` | the frame's layout, which places every slot |
-| `clobbered` | `Slice[masc.core.register.Id]` | the registers a call clobbers |
+| `clobbered` | `Lost` | what a call leaves undefined |
 
 ### Store
 

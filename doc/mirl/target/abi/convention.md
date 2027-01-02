@@ -78,6 +78,8 @@ Uses types from [`mirl.target.abi.piece`](piece.md), [`mirl.target.abi.view`](vi
 | [`Banks`](#banks) | `rec` | a list of registers resolved and grouped by class |
 | [`Unheld`](#unheld) | `rec` | a register a row names that the selection does not hold |
 | [`Error`](#error) | `tag` | why a row did not resolve against a selection |
+| [`Left`](#left) | `rec` | a register a call leaves undefined but for its low bits, as aapcs64's v8 keeps its low 64 and win64's ymm6 the 128 of xmm6 |
+| [`Lost`](#lost) | `rec` | what a call leaves undefined |
 | [`Registers`](#registers) | `rec` | a row's registers resolved against a selection of its register file |
 | [`Resolved`](#resolved) | `rec` | a row resolved for a target, once per build |
 
@@ -99,6 +101,7 @@ Uses types from [`mirl.target.abi.piece`](piece.md), [`mirl.target.abi.view`](vi
 | [`stated`](#stated) | whether a row states every field, consistently |
 | [`requirements_within`](#requirements_within) | whether every requirement a row and the rows it brings beside it state names only atoms below `atoms`, as `mirl.target.capability.stated.conditions_within` tests a target's declarations |
 | [`unresolved`](#unresolved) | the fact a row did not resolve on, for diagnostics |
+| [`left_of`](#left_of) | how many low bits of register `reg` a call keeps of those it leaves undefined, 0 for none of them |
 | [`call_align`](#call_align) | the alignment the stack pointer keeps at a call under a resolved row: its frame's, or the widest raise its build admits, 0 for a row with no stack in memory |
 | [`rest_align`](#rest_align) | the alignment the stack pointer keeps wherever it stands under a resolved row, a prologue's stops among them: its frame's, which no build raises, 0 for a row with no stack in memory |
 | [`held`](#held) | a resolved row's registers, nil for a row with no register file |
@@ -120,6 +123,7 @@ Uses types from [`mirl.target.abi.piece`](piece.md), [`mirl.target.abi.view`](vi
 | `SPECIFIED` | `Defined` | `Defined{...}` | the row of a convention whose specification states every value |
 | `BROUGHT` | `usize` | `4` | the most rows a row brings beside it |
 | `ALONE` | `Slice[*Convention]` | `Slice[*Convention]{...}` | no rows beside the default |
+| `NONE_LOST` | `Lost` | `Lost{...}` | a call that leaves nothing undefined |
 
 ## Types
 
@@ -1162,6 +1166,39 @@ why a row did not resolve against a selection
 | `kept` | `masc.core.register.Id` | a preserved register the row keeps more bits of than the selection gives it |
 | `home` | `masc.core.register.Id` | the register the row homes its stack pointer in, which masc does not flag the stack pointer |
 
+### Left
+
+```mach
+pub rec Left {
+    register: masc.core.register.Id;
+    bits:     u64;
+}
+```
+
+a register a call leaves undefined but for its low bits, as aapcs64's v8 keeps its low 64 and win64's ymm6 the 128 of
+xmm6
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `register` | `masc.core.register.Id` | the register |
+| `bits` | `u64` | how many of its low bits hold after the call what they held before |
+
+### Lost
+
+```mach
+pub rec Lost {
+    registers: Slice[masc.core.register.Id];
+    left:      Slice[Left];
+}
+```
+
+what a call leaves undefined
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `registers` | `Slice[masc.core.register.Id]` | the registers, sorted. a call keeps one it does not name, though it may share storage with one named |
+| `left` | `Slice[Left]` | those of them whose low bits it keeps, sorted by register |
+
 ### Registers
 
 ```mach
@@ -1170,9 +1207,8 @@ pub rec Registers {
     passing:    Banks;
     returning:  Banks;
     preserved:  Slice[masc.core.register.Id];
-    partial:    Slice[masc.core.register.Id];
     reserved:   Slice[masc.core.register.Id];
-    clobbered:  Slice[masc.core.register.Id];
+    clobbered:  Lost;
     carrier:    opt[masc.core.register.Id];
     returned:   opt[masc.core.register.Id];
     count:      opt[masc.core.register.Id];
@@ -1180,7 +1216,7 @@ pub rec Registers {
     pointer:    opt[masc.core.register.Id];
     base:       opt[masc.core.register.Id];
     stack:      opt[masc.core.register.Id];
-    descriptor: opt[Slice[masc.core.register.Id]];
+    descriptor: opt[Lost];
 }
 ```
 
@@ -1192,9 +1228,8 @@ a row's registers resolved against a selection of its register file
 | `passing` | `Banks` | the argument registers |
 | `returning` | `Banks` | the result registers |
 | `preserved` | `Slice[masc.core.register.Id]` | every register a callee preserves, wholly or in part, sorted. a callee saves each it writes at the width the row keeps it |
-| `partial` | `Slice[masc.core.register.Id]` | the preserved registers the row keeps in part under the selection, sorted, each also clobbered |
 | `reserved` | `Slice[masc.core.register.Id]` | the reserved registers, sorted |
-| `clobbered` | `Slice[masc.core.register.Id]` | the registers a call under the row leaves undefined, sorted: every register the selection holds that is neither wholly preserved nor reserved nor masc's zero or program counter |
+| `clobbered` | `Lost` | what a call under the row leaves undefined: every register the selection holds but those within a preserved part, the reserved ones and masc's zero and program counter |
 | `carrier` | `opt[masc.core.register.Id]` | the register carrying an indirect result's address, when the row names one |
 | `returned` | `opt[masc.core.register.Id]` | the register a callee hands that address back in, when named |
 | `count` | `opt[masc.core.register.Id]` | the register a variadic caller sets its count in, when named |
@@ -1202,7 +1237,7 @@ a row's registers resolved against a selection of its register file
 | `pointer` | `opt[masc.core.register.Id]` | the frame pointer register, when the row has one |
 | `base` | `opt[masc.core.register.Id]` | the base register beside it (`Keeper.base`), when the row has one |
 | `stack` | `opt[masc.core.register.Id]` | the stack pointer register, when the row homes it in one |
-| `descriptor` | `opt[Slice[masc.core.register.Id]]` | the registers a call to a thread-local descriptor's resolver leaves undefined, sorted, none for a row that makes no such call |
+| `descriptor` | `opt[Lost]` | the registers a call to a thread-local descriptor's resolver leaves undefined, none for a row that makes no such call |
 
 ### Resolved
 
@@ -1374,6 +1409,14 @@ pub fun unresolved(u: Error) str
 ```
 
 the fact a row did not resolve on, for diagnostics
+
+### left_of
+
+```mach
+pub fun left_of(x: *Lost, reg: masc.core.register.Id) u64
+```
+
+how many low bits of register `reg` a call keeps of those it leaves undefined, 0 for none of them
 
 ### call_align
 

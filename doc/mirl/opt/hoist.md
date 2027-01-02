@@ -5,17 +5,16 @@
 constant hoisting: a constant the target makes again each time it is read, read inside a loop, is made once ahead
 of it and carried through the loop as a parameter of its header
 
-a value with no operands may still cost an instruction at every read. a register target makes such a value in the
-code where an instruction reads it, so a loop that reads it pays for it on every trip. the class is every constant
-the target makes with an instruction at each read: an integer of at most 64 bits no signed 32-bit immediate holds,
-the address of a symbol (a global or a function) where it is formed in a register, and a float or vector constant
-the target reads from read-only data or makes in a register as its zero (`mirl.legal.pool`). for each loop that no
-other loop holds, every member of the class an instruction of the loop's blocks reads, one for each type and value
-however many constants of the module hold it, becomes a new parameter of the loop's header: each edge entering
-the header from outside the loop passes the constant and each back edge passes the parameter, so the parameter holds
-the constant on every trip, and the loop's instructions read the parameter in its place. the constant is made once,
-where the loop is entered, and a pooled one is loaded there, since the pool's load goes ahead of the edge that
-passes it.
+a value with no operands may still cost an instruction at every read. a register target makes such a value in the code
+where an instruction reads it, so a loop that reads it pays for it on every trip. the class is every constant the
+target makes with an instruction at each read: an integer of at most 64 bits no signed 32-bit immediate holds, the
+address of a symbol (a global or a function) where it is formed in a register, and a float or vector constant the
+target reads from read-only data (`mirl.legal.pool`) or makes in a register (`mirl.transform.pool.made`). for each
+loop, every member of the class an instruction of the loop's blocks reads, one for each type and value however many
+constants of the module hold it, becomes a new parameter of the loop's header: each edge entering the header from
+outside the loop passes the constant and each back edge passes the parameter, so the parameter holds the constant on
+every trip, and the loop's instructions read the parameter in its place. the constant is made once, where the loop is
+entered, and a pooled one is loaded there, since the pool's load goes ahead of the edge that passes it.
 
 a read leaves its constant alone where selection folds it into the instruction: an integer read in any role but a
 value or a stored value (an offset, an index, a length, a call's argument and a branch's argument keep it), and an
@@ -37,19 +36,26 @@ constant again in place of spilling it.
 a carried constant holds a register through the whole loop, so it is weighed against the loop's pressure: the most
 values of its bank (the general registers, or the float and vector registers) the liveness of the function holds at
 once at any point of the loop's blocks, against the registers of that bank the target's selection admits and its
-convention does not reserve. a constant is carried only where that peak, with the constants already carried for the
-loop, leaves a register free, so a loop never trades the instruction that makes a constant for a spill and a reload
-of it. the constants with the most reads in the loop are weighed first.
+convention does not reserve. a constant is carried only where that, less the constants already carried through the
+loop, leaves a register free, so a loop never trades the instruction that makes a constant for a spill and a reload of
+it. the constants with the most reads in the loop are weighed first.
 
-a loop held by another loop is left to its outermost loop, which carries the constant for both, so a constant is
-carried once per nest, and a loop whose header is the function's entry is left alone, since the entry's parameters
-are the function's. a stack or logical target reads every such constant as an immediate or a value of the module,
-so the pass applies to register targets alone. it runs after the family's legalisations, ahead of the pool and of
-the shift bounding's second run, whose counts and masks an immediate holds, so it sees every constant the
-legalisations make, the words a wide integer is split into and the addresses typed address
-folding forms, each as selection will read it.
+where the loop calls, a register the call does not preserve holds a constant no longer than to that call, and the
+allocator makes it again past it. for a constant an instruction forms that costs what the read in place did. one the
+target reads from read-only data costs more, since the instruction that wants it may read it from there itself and the
+copy made again is a load of its own. so such a constant is weighed as well against the registers every call of the
+loop preserves over its width, less the most values live across one, and stays at its reads where none is left.
 
-it costs each outermost loop its instructions times the constants it carries, and the liveness of the function
+a loop around another is weighed first and carries the constant for both, so a constant is carried once where it has
+room there. one it has no room for is weighed again for each loop within, as a loop that calls nothing holds what the
+one around it, which calls, cannot. a loop whose header is the function's entry carries nothing, since the entry's
+parameters are the function's. a stack or logical target reads every such constant as an immediate or a value of the
+module, so the pass applies to register targets alone. it runs after the family's legalisations, ahead of the pool
+and of the shift bounding's second run, whose counts and masks an immediate holds, so it sees every constant the
+legalisations make, the words a wide integer is split into and the addresses typed address folding forms, each as
+selection will read it.
+
+it costs each loop its instructions times the constants it reads, and the liveness of the function
 where a loop reads a constant. it reads the loops and the liveness of the function (and through them its graph and
 dominator tree). it adds a parameter and edge arguments and moves no edge, and it changes which registers a loop
 holds, so it is held to no constant-time proof and breaks constant time: every function that requires it is
