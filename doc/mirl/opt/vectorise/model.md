@@ -117,8 +117,8 @@ a loop the pass may take
 | :--- | :--- | :--- |
 | `head` | `Block` | its header |
 | `latch` | `Block` | the last block of its trip, whose branch goes back to the header |
-| `trip` | `std.collections.vector.Vector[Block]` | the blocks a trip runs after the header, in order, the latch last: each but the latch ends in an exit |
-| `exits` | `std.collections.vector.Vector[Exit]` | the branch of each block of the trip but the latch, in order |
+| `trip` | `std.collections.vector.Vector[Block]` | the blocks a trip runs after the header, in order, the latch last: each but the latch ends in an exit, and the latch may |
+| `exits` | `std.collections.vector.Vector[Exit]` | the branch of each block of the trip that has one, in order |
 | `iv` | `u32` | the stepping parameter, by its position among the header's |
 | `word` | `Type` | its type, an integer as wide as the pointer |
 | `limit` | `Value` | the value it is compared with |

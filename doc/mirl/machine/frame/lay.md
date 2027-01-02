@@ -68,6 +68,8 @@ Uses types from [`mirl.ir.id`](../../ir/id.md), [`mirl.machine.alloc.location`](
 | [`scratches_of`](#scratches_of) | the registers the prologue and epilogues may overwrite: those calls clobber of a class that holds values as the stack pointer does (`class.addresses`) that carry no argument, result, indirect address, variadic count or return address, in the order the convention lists its clobbers, which depend on the row alone |
 | [`keeps_pointer`](#keeps_pointer) | whether a frame is one the frame keeps a pointer for, which the allocator's allowed set must then leave the pointer out of: the row keeps it always, or the function allocates dynamically, moves its stack pointer, has a local slot aligned past the stack's alignment, under a row whose call stack is unwound has a slot that scales, or could hold an emergency slot of the stack pointer's kind the frame code reaches off the stack pointer only through a scratch, which `lay` then reaches off the frame pointer where the frame reserves one |
 | [`keeps_base`](#keeps_base) | whether a frame keeps the row's base register (`Keeper.base`), which the allocator's allowed set must then leave out as it does the frame pointer: a frame that realigns its stack pointer and moves it otherwise, by a dynamic allocation or an instruction that is not a call or return, holds the realigned stack pointer there for the life of the function and addresses its locals off it |
+| [`pairs`](#pairs) | whether a frame saves and restores its registers two by two where its code moves two at once |
+| [`standing`](#standing) | the registers a frame saves whatever allocation gives, which a register of their class it gives may then be saved beside: the frame pointer and the base register where the frame keeps them, and the link register where the function calls or the record holds it |
 | [`facts`](#facts) | the facts of a function before allocation, which `keeps_pointer` reads and `lay` reads of its allocation, its stack pointer's moves read where its row keeps a stack in memory off a stack pointer |
 | [`saved_size`](#saved_size) | the bytes the frame code moves to save the preserved register `reg` of the row `row`, at the width the row keeps it, none for a register it has no slot for |
 | [`lay`](#lay) | lay out the frame of an allocated function |
@@ -359,6 +361,38 @@ refused `unkept` as `keeps_pointer` says
 | `x` | its facts, as `facts` reads them |
 | `r` | the convention and locations |
 | **returns** | whether it keeps one |
+
+### pairs
+
+```mach
+pub fun pairs(r: Request) bool
+```
+
+whether a frame saves and restores its registers two by two where its code moves two at once
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the convention and locations |
+| **returns** | whether it does |
+
+### standing
+
+```mach
+pub fun standing(f: *Function, x: *Facts, r: Request, withheld: Withheld, out: *std.collections.vector.Vector[u32]) err[Error]
+```
+
+the registers a frame saves whatever allocation gives, which a register of their class it gives may then be saved
+beside: the frame pointer and the base register where the frame keeps them, and the link register where the function
+calls or the record holds it
+
+| Parameter | |
+| :--- | :--- |
+| `f` | the function |
+| `x` | its facts, as `facts` reads them |
+| `r` | the convention and locations |
+| `withheld` | what `keeps_pointer` and `keeps_base` said |
+| `out` | their locations, in place of what it held |
+| **returns** | ok, or why one has no location |
 
 ### facts
 

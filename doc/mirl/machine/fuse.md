@@ -60,18 +60,25 @@ it takes the add the joining replaces. its walk reads a register xored with
 itself as public zero, as the write a clearing replaces is public where its
 source is, so clearings stand there too.
 
-an instruction that writes only flags, transfers no control, is not
-volatile and reads none of what it writes, as x86's cmp and test, is dropped
-where the same row of the same operands and state stands before it, in its
-block or, from the block's start, in the one block before it, read back from
-the last instruction that branches to the block, with nothing between writing a
-location either reads or writes. where it reads memory, as `cmp rdx, [rdi]`,
-nothing between may write any, order the accesses around it or be volatile,
-as no address is compared here (`dead.disturbs`). a call or a trap between
-stops the walk, since its row does not state what the convention clobbers.
-the flags then hold what it would write, so no location changes, as
-`if (d < k)` and `if (d == k)` on one pair leave one cmp on either side of
-the branch.
+an instruction that writes only registers and flags, transfers no control, is
+not volatile and reads none of what it writes, as x86's cmp, a load or the
+making of an address, is dropped where the same row of the same operands and
+state stands before it, in its block or, from the block's start, in the one
+block before it, read back from the last instruction that branches to the
+block, with nothing between writing a location either reads or writes. where
+it reads memory, as `cmp rdx, [rdi]`, nothing between may write any, order the
+accesses around it or be volatile, as no address is compared here
+(`dead.disturbs`), but for memory the program never writes, as a constant of
+read-only data its operands name by symbol (`formed.reads_named_cells`). a
+call or a trap between stops the walk, since its row does not state what the
+convention clobbers. its registers and flags then hold what it would write, so
+no location changes, as `if (d < k)` and `if (d == k)` on one pair leave one
+cmp on either side of the branch, and a vector constant read twice is loaded
+once where its register still holds it. selection makes such a constant at each
+of its reads, and only once registers are assigned is it known which are left
+alone between two, so none is ever stored to the stack for being kept. the
+instructions a function holds more than once are found through a table of them
+(`twins`), and no other is asked of.
 
 tests go first, so a test that would keep an add's flags live is gone
 before the add is asked of. dropping either instruction writes less, and a
@@ -116,7 +123,7 @@ the register operand `o` names whole, a tie of one register to itself included, 
 ### fuse
 
 ```mach
-pub fun fuse(a: *std.allocator.Allocator, f: *Function, ctx: *masc.core.state.Context, ts: Testings, js: Joinings, cs: Clearings) err[std.allocator.Error]
+pub fun fuse(a: *std.allocator.Allocator, m: *Module, f: *Function, ctx: *masc.core.state.Context, ts: Testings, js: Joinings, cs: Clearings) err[std.allocator.Error]
 ```
 
 fuse the adjacent instructions of function `f` the set's testings, joinings and clearings name, where nothing live
@@ -125,6 +132,7 @@ is left unlike them
 | Parameter | |
 | :--- | :--- |
 | `a` | the allocator the rewriting takes and gives back |
+| `m` | the module `f` is of, which states what its globals are |
 | `f` | the allocated, framed function, its copies lowered and loops expanded, not yet laid out |
 | `ctx` | the context masc's footprints are asked under |
 | `ts` | the set's testings |

@@ -77,6 +77,7 @@ Uses types from [`mirl.ir.id`](../../ir/id.md), [`mirl.machine.class`](../class.
 | [`admit`](#admit) | bind a target's frame code to a selection |
 | [`dnit`](#dnit) | give back a binding's storage |
 | [`bits_of`](#bits_of) | the bits of a size in bytes, folded through a selection |
+| [`pairs_at`](#pairs_at) | whether the code moves two registers at a width in one instruction |
 | [`width_of`](#width_of) | the admitted width moving exactly a size into or out of a register, none when the code states none the selection admits or the register's storage does not take all of it |
 | [`class_width`](#class_width) | the admitted width moving exactly a size into or out of one register of a class, as `width_of` finds for each register of it whose storage is the class's own, none when the code states none or the class's storage does not take all of it |
 | [`saves_untimed`](#saves_untimed) | whether the code saves register `reg` at `size`, as the frame saves a preserved register, in constant time under the context `timed` a constant-time function's rows are asked under: the store, the pair store and the push it admits for them store the register with no timing that depends on what it holds |
@@ -692,6 +693,21 @@ the bits of a size in bytes, folded through a selection
 | `regs` | the registers of the selection, whose multipliers a scaled size folds through |
 | `size` | the size |
 | **returns** | its bits |
+
+### pairs_at
+
+```mach
+pub fun pairs_at(x: *Admitted, w: *Width, store: bool) bool
+```
+
+whether the code moves two registers at a width in one instruction
+
+| Parameter | |
+| :--- | :--- |
+| `x` | the code as the selection admits it |
+| `w` | the width |
+| `store` | whether it stores them, else loads them |
+| **returns** | whether it does |
 
 ### width_of
 
