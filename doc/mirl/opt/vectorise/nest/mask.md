@@ -27,8 +27,8 @@ Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md).
 | [`numbered`](#numbered) | whether each lane keeps the number of the place it left to |
 | [`extras`](#extras) | the vectors a level carries where its lanes part, in order, none where no lane leaves for itself |
 | [`plan`](#plan) | add the mask's steps to the plan of an inner trip, false where the target does not compute one of them packed |
-| [`test_length`](#test_length) | the instructions the test that two lanes are still in takes at `c` lanes (`going`) past its compare and branch: the sums of the pieces the mask is held in and of the lanes of the last, none where the target does not compute it packed |
-| [`going`](#going) | whether two lanes or more are in by mask `live`, made where the builder is: a lane in is minus one, so their sum is below minus one |
+| [`test_length`](#test_length) | the instructions the test that two lanes are still in takes at `c` lanes (`going`) past its compare and branch, none where the target does not compute it packed |
+| [`going`](#going) | whether two lanes or more of `c` are in by mask `live`, made where the builder is (`Reading`) |
 | [`begun`](#begun) | what each vector the header takes for `list` is on the first trip, made where the builder is: every lane is in, a parameter is what the loop is entered with, and the rest is read on no trip before it is made |
 
 ---
@@ -112,19 +112,19 @@ add the mask's steps to the plan of an inner trip, false where the target does n
 pub fun test_length(x: *Run, p: *Parting, c: u32) res[opt[u64], mirl.pass.refusal.Error]
 ```
 
-the instructions the test that two lanes are still in takes at `c` lanes (`going`) past its compare and branch: the
-sums of the pieces the mask is held in and of the lanes of the last, none where the target does not compute it packed
+the instructions the test that two lanes are still in takes at `c` lanes (`going`) past its compare and branch, none
+where the target does not compute it packed
 
 ### going
 
 ```mach
-pub fun going(x: *Run, st: *Site, p: *Parting, live: Value) res[Value, mirl.pass.refusal.Error]
+pub fun going(x: *Run, st: *Site, p: *Parting, live: Value, c: u32) res[Value, mirl.pass.refusal.Error]
 ```
 
-whether two lanes or more are in by mask `live`, made where the builder is: a lane in is minus one, so their sum is
-below minus one. a lane alone goes round faster as a scalar, whatever the trips it has left: one of its trips is never
-more work than the vectors' trip that holds it, while two lanes one after the other may take twice what they do
-together. so one is the most that may be left to the turns with nothing known of the data
+whether two lanes or more of `c` are in by mask `live`, made where the builder is (`Reading`). a lane alone goes round
+faster as a scalar, whatever the trips it has left: one of its trips is never more work than the vectors' trip that
+holds it, while two lanes one after the other may take twice what they do together. so one is the most that may be
+left to the turns with nothing known of the data
 
 ### begun
 

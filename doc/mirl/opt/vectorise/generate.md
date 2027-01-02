@@ -20,6 +20,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`splats`](#splats) | start a level with one splat per invariant operand or stored value and the plan's constants in order |
 | [`vector_align`](#vector_align) | the alignment a vector of `c` lanes of stream `a` states at an index the loop's start plus a whole number of `c` lanes: the stream's safe element alignment (`Stream.align`), raised to what the base's alignment, the index's constant and a constant start prove of the vector's first byte, at most the vector's size |
 | [`load_vector`](#load_vector) | the vector of `c` lanes load `a` reads at index `at`, made where the builder is, `phased` as `lanes_body` reads it |
+| [`shuffle`](#shuffle) | the shuffle giving a vector of type `to`, of `c` lanes, every `step`-th lane of `low` and `high` joined from lane `first` on |
 | [`slide`](#slide) | the shuffle taking lanes `by` onward of `low` and `high` joined, `c` of them: the slide of `mirl.ir.form` |
 | [`steps_made`](#steps_made) | the steps of a plan at `c` lanes, made where the builder is, each vector noted for the value it stands for |
 | [`lanes_body`](#lanes_body) | the vector form of the trip's loads, the plan's steps and the trip's stores at index `at`, made where the builder is |
@@ -121,6 +122,14 @@ pub fun load_vector(x: *Run, st: *Site, s: *Shape, a: *Access, c: u32, at: Value
 ```
 
 the vector of `c` lanes load `a` reads at index `at`, made where the builder is, `phased` as `lanes_body` reads it
+
+### shuffle
+
+```mach
+pub fun shuffle(x: *Run, st: *Site, low: Value, high: Value, to: Type, c: u32, first: u32, step: u32) res[Value, mirl.pass.refusal.Error]
+```
+
+the shuffle giving a vector of type `to`, of `c` lanes, every `step`-th lane of `low` and `high` joined from lane `first` on
 
 ### slide
 

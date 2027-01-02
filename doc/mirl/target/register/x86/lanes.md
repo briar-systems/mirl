@@ -146,7 +146,8 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `N_REDUCE_ADD` | `[1]Node` | `[1]Node{...}` | the patterns of one node: the reductions, the lane operations and a splat |
+| `N_LANE_SIGNS` | `[1]Node` | `[1]Node{...}` | the patterns of one node: the reductions, the lane operations and a splat |
+| `N_REDUCE_ADD` | `[1]Node` | `[1]Node{...}` |  |
 | `N_REDUCE_AND` | `[1]Node` | `[1]Node{...}` |  |
 | `N_REDUCE_FADD_ANY` | `[1]Node` | `[1]Node{...}` |  |
 | `N_REDUCE_FADD_SEQ` | `[1]Node` | `[1]Node{...}` |  |
@@ -468,6 +469,21 @@ Source: [`src/target/register/x86/lanes.mach`](../../../../../src/target/registe
 | `E_ANY_MASK_EQ` | `[4]Emit` | `[4]Emit{...}` |  |
 | `E_ANY_VPTEST_Y` | `[3]Emit` | `[3]Emit{...}` |  |
 | `E_ANY_VPTEST_Y_EQ` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_SIGNS_W8_16` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SIGNS_W16_16` | `[4]Emit` | `[4]Emit{...}` |  |
+| `E_SIGNS_W32_16` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SIGNS_W64_16` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SIGNS_W8_32` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SIGNS_W16_32` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_SIGNS_W32_32` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SIGNS_W64_32` | `[1]Emit` | `[1]Emit{...}` |  |
+| `E_SIGNS_W8_4` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SIGNS_W16_4` | `[4]Emit` | `[4]Emit{...}` |  |
+| `E_SIGNS_W32_4` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SIGNS_W8_8` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SIGNS_W16_8` | `[4]Emit` | `[4]Emit{...}` |  |
+| `E_SIGNS_W32_8` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SIGNS_W64_8` | `[2]Emit` | `[2]Emit{...}` |  |
 
 ## Functions
 
