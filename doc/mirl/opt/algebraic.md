@@ -135,6 +135,10 @@ only ahead of the legalisations, which take a wide shuffle apart (`Context.famil
 a `select` whose condition is constant takes the chosen arm even where that arm is not constant. this includes
 a condition decided by the ranges of a comparison, as when a masked shift count is capped before truncation.
 
+a `cbr` on a truth that stands above its block, as common subexpression elimination leaves the second of two tests,
+branches on the constant the facts at its block give that truth (`range.range_at`), as where a branch on it dominates
+the block, and folding makes it a jump. one on a compare of its own block is decided at the compare.
+
 truths (`mirl.opt.truth`): an equality or inequality of a truth widened by `ext.u` or `ext.s` against zero or its true
 value is the truth or its negation, an equality or inequality with a constant of a `select` whose arms are constants,
 or selects of them in turn, is the condition, its negation or a constant, and of nested ones the select of the
@@ -175,7 +179,7 @@ Uses types from [`mirl.pass.refusal`](../pass/refusal.md).
 | Functions | |
 | :--- | :--- |
 | [`shortened`](#shortened) | how many instructions fewer some blocks hold once the code is legal and each bit select and majority in them has taken its shorter form, each of which takes one fewer, so a pass that weighs code by its length ahead of that weighs the code there will be whichever way a source spells one |
-| [`settle`](#settle) | simplify the instructions `seeds` of one function and what their rewrites reach, as common subexpression elimination asks of the operations its merges left with one value for both operands |
+| [`settle`](#settle) | simplify the instructions `seeds` of one function and what their rewrites reach, as common subexpression elimination asks of the operations its merges left with one value for both operands, or a compare or branch under an earlier test of what it reads |
 
 ---
 
@@ -213,7 +217,8 @@ pub fun settle(u: *Unit, seeds: Slice[Instruction]) res[bool, mirl.pass.refusal.
 ```
 
 simplify the instructions `seeds` of one function and what their rewrites reach, as common subexpression elimination
-asks of the operations its merges left with one value for both operands
+asks of the operations its merges left with one value for both operands, or a compare or branch under an earlier test of
+what it reads
 
 | Parameter | |
 | :--- | :--- |

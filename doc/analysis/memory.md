@@ -74,7 +74,9 @@ argument summary (`arguments.Footprint`, found by `mirl.opt.effects` for the bod
 neither escape the call nor come back in its result. the addresses list a slot's loans once for each parameter of each
 callee (`slots.loans`), so a query costs the callees a slot is lent to, however many calls lend it. nothing but the
 accesses whose address is formed from a private slot and the calls it is lent to reaches it, and no root value points
-into it, so a root's place never aliases one. an access that touches memory through no address, as a call, touches
+into it, so a root's place never aliases one. a root the function was given (`Place.given`), a parameter of its entry,
+points into no slot of the function at all, since the caller formed it before any was made, so its place aliases no
+escaped slot either. an access that touches memory through no address, as a call, touches
 every byte but those of a private slot, and a call lent one names the slot among its places as well (`lend`), so it
 meets every access of the slot. an access of an unknown allocation may still be formed from one, and stays a place
 that may alias any other.
