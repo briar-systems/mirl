@@ -20,7 +20,7 @@ Uses types from [`mirl.ir.id`](../../../ir/id.md), [`mirl.machine.function`](../
 | [`named`](#named) | settle the register of the result of a `renamed` instruction, which a variable bound to it is read in |
 | [`register`](#register) | the virtual register a value is held in, made when first asked for, the operand's for a `renamed` value |
 | [`transfer_of`](#transfer_of) | how machine instruction `at` transfers control, or why it is undecided |
-| [`made`](#made) | append an instruction to block `b` under the configuration state it runs under, stating `clobbered` at it when it is a call |
+| [`made`](#made) | append an instruction to block `b` under the configuration state it runs under, stating what it leaves undefined, `lost`, at it when it is a call |
 | [`put`](#put) | append an instruction to block `b` that runs under no configuration state and calls nothing (`made`) |
 | [`imply`](#imply) | state the implicit locations gathered in `st.implied` on an instruction |
 | [`note`](#note) | gather an implicit location of the instruction being made in `st.implied` |
@@ -125,11 +125,11 @@ how machine instruction `at` transfers control, or why it is undecided
 ### made
 
 ```mach
-pub fun made(st: *State, b: u32, op: mirl.machine.instruction.Opcode, operands: *Operand, count: u32, md: Metadata, declassifies: bool, state: opt[mirl.machine.vstate.State], clobbered: Slice[masc.core.register.Id]) res[Instruction, *Error]
+pub fun made(st: *State, b: u32, op: mirl.machine.instruction.Opcode, operands: *Operand, count: u32, md: Metadata, declassifies: bool, state: opt[mirl.machine.vstate.State], lost: Lost) res[Instruction, *Error]
 ```
 
 append an instruction to block `b` under the configuration state it runs
-under, stating `clobbered` at it when it is a call
+under, stating what it leaves undefined, `lost`, at it when it is a call
 
 ### put
 

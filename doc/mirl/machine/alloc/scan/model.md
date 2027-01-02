@@ -253,6 +253,7 @@ pub rec Scratch {
     weight:    std.collections.vector.Vector[u64];
     size:      std.collections.vector.Vector[u64];
     span:      std.collections.vector.Vector[u32];
+    needs:     std.collections.vector.Vector[u64];
     marked:    std.collections.vector.Vector[bool];
     pin:       std.collections.vector.Vector[u32];
     minimal:   std.collections.vector.Vector[bool];
@@ -318,6 +319,7 @@ next: each empties every table it takes
 | `weight` | `std.collections.vector.Vector[u64]` | each bundle's weight |
 | `size` | `std.collections.vector.Vector[u64]` | the positions each bundle covers |
 | `span` | `std.collections.vector.Vector[u32]` | each bundle's span |
+| `needs` | `std.collections.vector.Vector[u64]` | the low bits of its register each bundle's values have to find again after a call, 0 for the whole of it (`live.needed`) |
 | `marked` | `std.collections.vector.Vector[bool]` | whether a bundle is listed as a conflict |
 | `pin` | `std.collections.vector.Vector[u32]` | each bundle's pin, NONE for none and CLASH for several |
 | `minimal` | `std.collections.vector.Vector[bool]` | whether a bundle's members each live only beside one instruction, so giving it up frees no location |
@@ -434,6 +436,7 @@ pub rec Scan {
     weight:    *std.collections.vector.Vector[u64];
     size:      *std.collections.vector.Vector[u64];
     span:      *std.collections.vector.Vector[u32];
+    needs:     *std.collections.vector.Vector[u64];
     widest:    u32;
     marked:    *std.collections.vector.Vector[bool];
     pin:       *std.collections.vector.Vector[u32];

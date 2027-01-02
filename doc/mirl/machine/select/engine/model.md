@@ -136,8 +136,9 @@ pub rec State {
     own:       *Registers;
     clobbers:  *std.collections.vector.Vector[Clobber];
     masks:     *std.collections.vector.Vector[u64];
+    left:      *std.collections.vector.Vector[Left];
     words:     u32;
-    sets:      std.collections.vector.Vector[Slice[masc.core.register.Id]];
+    sets:      std.collections.vector.Vector[Lost];
     labels:    u32;
     layout:    Layout;
     implied:   std.collections.vector.Vector[Implicit];
@@ -187,8 +188,9 @@ the state of one function's selection
 | `own` | `*Registers` | the registers of the row the function is under, which its entry, its returns and its inline assembly read, nil for a selection with no convention row, where a rule naming one of its registers is refused when it emits |
 | `clobbers` | `*std.collections.vector.Vector[Clobber]` | the clobbers stated so far |
 | `masks` | `*std.collections.vector.Vector[u64]` | the mask of each clobber set stated so far |
+| `left` | `*std.collections.vector.Vector[Left]` | the registers of each set stated so far whose low bits it leaves |
 | `words` | `u32` | the words of one set's mask, 0 before the first set |
-| `sets` | `std.collections.vector.Vector[Slice[masc.core.register.Id]]` | the list of registers each set was made of, so a list the function's calls state again is located once |
+| `sets` | `std.collections.vector.Vector[Lost]` | what each set was made of, so what the function's calls state again is located once |
 | `labels` | `u32` | how many labels partner operands name so far |
 | `layout` | `Layout` | the target's data layout, which sizes slots |
 | `implied` | `std.collections.vector.Vector[Implicit]` | the implicit locations of the instruction being made |
