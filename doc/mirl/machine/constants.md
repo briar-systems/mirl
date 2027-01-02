@@ -12,14 +12,15 @@ every operand naming its register names the first's. the blocks are walked down 
 instruction that stays dominates every one it stands for, and the instructions forming a constant are found through
 a table keyed by what they form, scoped to the tree, never by comparing pairs. a value built from constants, one
 such instruction that reads registers holding values built so (`formed.built`), is shared alike, its reads named by
-the registers standing for them as the walk reaches it, so two that read one value build one. a constant made by
-several instructions that write one register one after the other, as risc-v's auipc and addi form an address, is
-shared as one (`run`), and where the first carries a label the last names, the label stands for the dropped one's too.
+the registers standing for them as the walk reaches it, so two that read one value build one. where a dropped
+instruction carries a label another names, as risc-v's addi names its auipc's, the label of the one that stands for it
+is named too.
 
 a value built inside a loop is then moved to the end of the block that immediately dominates the header of the
 outermost loop holding it, ahead of what leaves that block, where every register it reads is written by then, so it
 is built once before the loop and not on every trip. it reads only constants, so it may run where the loop is not
-entered. one made by several instructions stays (`movable`).
+entered. an address whose first part carries a label stays: constant hoisting has carried those out that the loop's
+registers have room for (`mirl.opt.hoist`).
 
 this runs before allocation, so the one register is a value the allocator carries like any other, and where it has
 no room for it the allocator forms it again by its instruction at each run of its reads instead of storing it
