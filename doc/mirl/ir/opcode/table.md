@@ -211,6 +211,7 @@ Source: [`src/ir/opcode/table.mach`](../../../../src/ir/opcode/table.mach)
 | `UMAX` | `Opcode` | `169` | the greater of two integers read as unsigned, made as `smin` is |
 | `MUL_WORDS_U` | `Opcode` | `170` | the exact product of two operands read as unsigned as two words of their width, low word first |
 | `MUL_WORDS_S` | `Opcode` | `171` | the exact product of two operands read as signed, made and held as `mul.words.u` is |
+| `LANE_SIGNS` | `Opcode` | `172` | the top bit of each lane of a vector of integers as an integer of the type it names, lane k's at bit k and zeros above the last, which that type has a bit for each lane to hold |
 | `REGISTER_ROWS` | `[4]*Row` | `[4]*Row{...}` | the rows a family of register machines lists, an inline assembly block, which it reads in its set's dialect, and the timing switch, which its selection places from its set's switch, so a target whose family lists neither refuses them by declaration |
 | `WASM_ROWS` | `[1]*Row` | `[1]*Row{...}` | the rows the wasm family owns, an inline assembly block, which mirl.target.wasm.assembly reads in wasm's text |
 
@@ -219,7 +220,7 @@ Source: [`src/ir/opcode/table.mach`](../../../../src/ir/opcode/table.mach)
 ### Rows
 
 ```mach
-pub def Rows: [172]Row
+pub def Rows: [173]Row
 ```
 
 the row of every opcode, at its number

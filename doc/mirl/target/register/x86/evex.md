@@ -242,4 +242,8 @@ Source: [`src/target/register/x86/evex.mach`](../../../../../src/target/register
 | `E_SHUFFLE_QWORDS` | `[2]Emit` | `[2]Emit{...}` |  |
 | `E_VINSERT_FS_TIMED` | `[4]Emit` | `[4]Emit{...}` |  |
 | `E_VINSERT_FD_HIGH_TIMED` | `[3]Emit` | `[3]Emit{...}` |  |
+| `E_SIGNS_W8_64` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SIGNS_W16_64` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SIGNS_W32_64` | `[2]Emit` | `[2]Emit{...}` |  |
+| `E_SIGNS_W64_64` | `[2]Emit` | `[2]Emit{...}` |  |
 

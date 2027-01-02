@@ -53,6 +53,9 @@ join:       a shuffle of two vectors giving every lane of the first and then
             every lane of the second, reading the two
 cut:        a shuffle giving some lanes of its first operand, a run of them
             in order past the first, reading that operand
+seconds:    a shuffle of two vectors of its own lane count taking the second
+            of each pair of lanes of the two joined, in order, reading the
+            two: the high halves of lanes twice as wide
 
 Source: [`src/ir/form.mach`](../../../src/ir/form.mach)
 
@@ -106,9 +109,10 @@ Source: [`src/ir/form.mach`](../../../src/ir/form.mach)
 | `SHR_S_ONE` | `Form` | `13` |  |
 | `JOIN` | `Form` | `14` |  |
 | `CUT` | `Form` | `15` |  |
+| `SECONDS` | `Form` | `16` |  |
 | `MOST_PARTS` | `u32` | `5` | the most parts and leaves a form has |
 | `MOST_LEAVES` | `u32` | `4` |  |
-| `SHAPES` | `[16]Shape` | `[16]Shape{...}` |  |
+| `SHAPES` | `[17]Shape` | `[17]Shape{...}` |  |
 
 ## Types
 

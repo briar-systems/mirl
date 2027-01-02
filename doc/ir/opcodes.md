@@ -178,6 +178,7 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 | `umax` | `lhs`, `rhs` | none | lanewise | propagates |
 | `mul.words.u` | `lhs`, `rhs` | none | none | propagates |
 | `mul.words.s` | `lhs`, `rhs` | none | none | propagates |
+| `lane.signs` | `operand` | `to` a type | none | propagates |
 
 ### `add`
 
@@ -2662,6 +2663,22 @@ Operand names are the names the text form gives them. A subject such as `lhs` is
 - results:
   - one result of the type of `lhs`
   - one result of the type of `lhs`
+- effects: speculatable, mergeable
+- secrecy: propagates
+- vector: none
+- made: by a pass of mirl only, so a module given to a schedule that holds it is refused
+
+### `lane.signs`
+
+- operands: `operand`
+- immediates: `to` a type
+- targets: 0
+- typing:
+  - `operand` is a vector of lanes other than conditions
+  - the type in `to` is an integer
+  - the type in `to` is an integer, a float or a pointer
+- results:
+  - one result of the type in `to`
 - effects: speculatable, mergeable
 - secrecy: propagates
 - vector: none

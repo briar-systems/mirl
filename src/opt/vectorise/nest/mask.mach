@@ -11,10 +11,12 @@
 use mirl.build.builder;
 use mirl.fold.word;
 use mirl.ir.form;
+use mirl.ir.form.Form;
 use mirl.ir.function.Body;
 use mirl.ir.id.Instruction;
 use mirl.ir.id.Value;
 use mirl.ir.instruction.InstructionData;
+use mirl.ir.opcode.row.Opcode;
 use mirl.ir.opcode.table;
 use mirl.ir.type.table.Type;
 use mirl.ir.type.table.integer_bits;
@@ -22,6 +24,7 @@ use mirl.ir.value.Def;
 use mirl.opt.vectorise.base.body_of;
 use mirl.opt.vectorise.base.held_of;
 use mirl.opt.vectorise.base.push;
+use mirl.opt.vectorise.generate;
 use mirl.opt.vectorise.generate.vector_type;
 use mirl.opt.vectorise.model.Asked;
 use mirl.opt.vectorise.model.Carried;
@@ -324,29 +327,169 @@ pub fun plan(x: *Run, nest: *Nest, p: *Parting, by: *Plan, c: u32) res[bool, ref
     ret res[bool, refusal.Error].ok{true};
 }
 
-# the instructions the test that two lanes are still in takes at `c` lanes (`going`) past its compare and branch: the
-# sums of the pieces the mask is held in and of the lanes of the last, none where the target does not compute it packed
-pub fun test_length(x: *Run, p: *Parting, c: u32) res[opt[u64], refusal.Error] {
-    val none: res[opt[u64], refusal.Error] = res[opt[u64], refusal.Error].ok{opt[u64].none{}};
-    if (p.own == 0) { ret res[opt[u64], refusal.Error].ok{opt[u64].some{0}}; }
-    val res_piece: res[u32, refusal.Error] = packs.piece_of(x.c, x.f, p.mask, c);
-    if (sel res_piece.err) { ret res[opt[u64], refusal.Error].err{res_piece.err}; }
-    if (res_piece.ok == 0) { ret none; }
-    var one:     [1]Type                        = [1]Type{p.mask};
-    val res_sum: res[opt[Price], refusal.Error] = packs.price_any(x.c, x.f, table.REDUCE_ADD, form.WHOLE, p.mask, p.mask, Slice[Type]{data: ?one[0], size: $length_of(one)}, res_piece.ok);
-    if (sel res_sum.err)     { ret res[opt[u64], refusal.Error].err{res_sum.err}; }
-    if (sel res_sum.ok.none) { ret none; }
-    ret res[opt[u64], refusal.Error].ok{opt[u64].some{(c / res_piece.ok - 1)::u64 + res_sum.ok.some.packed::u64}};
+# how the test that two lanes are still in reads the mask
+#
+# a lane in is minus one. their sum is then below minus one where two are, and it takes the sums of the pieces the mask
+# is held in and of the lanes of the last. their top bits in a scalar (`lane.signs`) have two set where the scalar and
+# one less share a bit, and take a read of each piece and a shift and an or for each past the first. a read takes two
+# pieces at once as the high halves of their lanes, where the target computes that vector.
+# ---
+# signs:  it reads the lanes' top bits, and sums the lanes otherwise
+# halved: a read takes the high halves of the lanes of two pieces
+# each:   the lanes of a piece of the sum, and of a read of the bits
+# lane:   the type of the lanes a read takes
+# bits:   the integer type of the bits
+# length: the instructions it takes past its compare and branch
+rec Reading {
+    signs:  bool;
+    halved: bool;
+    each:   u32;
+    lane:   Type;
+    bits:   Type;
+    length: u64;
 }
 
-# whether two lanes or more are in by mask `live`, made where the builder is: a lane in is minus one, so their sum is
-# below minus one. a lane alone goes round faster as a scalar, whatever the trips it has left: one of its trips is never
-# more work than the vectors' trip that holds it, while two lanes one after the other may take twice what they do
-# together. so one is the most that may be left to the turns with nothing known of the data
-pub fun going(x: *Run, st: *Site, p: *Parting, live: Value) res[Value, refusal.Error] {
-    val res_one: res[Value, refusal.Error] = emit.signed_constant(st, p.mask, -1);
+# the bits the lanes of a mask are read into: a general register's low half holds one for each of most counts
+val FEW:  u32 = 32;
+val MOST: u32 = 64;
+
+# what an operation that reads lanes of `lane` takes over `count` of them, none where the target does not compute it packed
+fun reading_price(x: *Run, code: Opcode, named: Form, lane: Type, to: Type, count: u32) res[opt[u64], refusal.Error] {
+    var one:       [1]Type                        = [1]Type{lane};
+    val res_price: res[opt[Price], refusal.Error] = packs.price_formed(x.c, x.f, code, named, lane, to, Slice[Type]{data: ?one[0], size: $length_of(one)}, count);
+    if (sel res_price.err)     { ret res[opt[u64], refusal.Error].err{res_price.err}; }
+    if (sel res_price.ok.none) { ret res[opt[u64], refusal.Error].ok{opt[u64].none{}}; }
+    ret res[opt[u64], refusal.Error].ok{opt[u64].some{res_price.ok.some.packed::u64}};
+}
+
+# keep the reading of the mask's bits by `each` lanes at a time in `best` where the target computes it in no more than
+# what `best` holds: of two as long, the bits leave the vectors first
+fun consider_signs(x: *Run, p: *Parting, c: u32, each: u32, halved: bool, best: *opt[Reading]) err[refusal.Error] {
+    val none: err[refusal.Error] = err[refusal.Error].ok{};
+    if (each == 0 || c % each != 0 || c > MOST || (c > FEW && each <= FEW)) { ret none; }
+    var width: u32 = FEW;
+    if (c > FEW) { width = MOST; }
+    val res_bits: res[Type, refusal.Error] = integer_type(x, width);
+    if (sel res_bits.err) { ret err[refusal.Error].err{res_bits.err}; }
+
+    var lane: Type = p.mask;
+    var read: u64  = 0;
+    if (halved) {
+        val half: u32 = lane_bits(x, p.mask) / 2;
+        if (half < 8) { ret none; }
+        val res_half: res[Type, refusal.Error] = integer_type(x, half);
+        if (sel res_half.err) { ret err[refusal.Error].err{res_half.err}; }
+        lane = res_half.ok;
+        val res_halves: res[opt[u64], refusal.Error] = reading_price(x, table.VSHUFFLE, form.SECONDS, lane, lane, each);
+        if (sel res_halves.err)     { ret err[refusal.Error].err{res_halves.err}; }
+        if (sel res_halves.ok.none) { ret none; }
+        read = res_halves.ok.some;
+    }
+    val res_signs: res[opt[u64], refusal.Error] = reading_price(x, table.LANE_SIGNS, form.WHOLE, lane, res_bits.ok, each);
+    if (sel res_signs.err)     { ret err[refusal.Error].err{res_signs.err}; }
+    if (sel res_signs.ok.none) { ret none; }
+
+    # the bits less one are one more, and the and sets what the branch reads
+    val reads:  u64 = (c / each)::u64;
+    val length: u64 = reads * (read + res_signs.ok.some) + 2 * (reads - 1) + 1;
+    if (sel best.some && length > best.some.length) { ret none; }
+    @best = opt[Reading].some{Reading{signs: true, halved: halved, each: each, lane: lane, bits: res_bits.ok, length: length}};
+    ret none;
+}
+
+# the shortest way the target has to test that two of `c` lanes are still in, none where it computes none packed
+fun reading(x: *Run, p: *Parting, c: u32) res[opt[Reading], refusal.Error] {
+    var best:      opt[Reading]            = opt[Reading].none{};
+    val res_piece: res[u32, refusal.Error] = packs.piece_of(x.c, x.f, p.mask, c);
+    if (sel res_piece.err) { ret res[opt[Reading], refusal.Error].err{res_piece.err}; }
+    val piece: u32 = res_piece.ok;
+    if (piece == 0) { ret res[opt[Reading], refusal.Error].ok{best}; }
+    val res_sum: res[opt[u64], refusal.Error] = reading_price(x, table.REDUCE_ADD, form.WHOLE, p.mask, p.mask, piece);
+    if (sel res_sum.err)     { ret res[opt[Reading], refusal.Error].err{res_sum.err}; }
+    if (sel res_sum.ok.some) { best = opt[Reading].some{Reading{signs: false, halved: false, each: piece, lane: p.mask, bits: p.mask, length: (c / piece - 1)::u64 + res_sum.ok.some}}; }
+    val err_halved: err[refusal.Error] = consider_signs(x, p, c, piece * 2, true, ?best);
+    if (sel err_halved.err) { ret res[opt[Reading], refusal.Error].err{err_halved.err}; }
+    val err_whole: err[refusal.Error] = consider_signs(x, p, c, piece, false, ?best);
+    if (sel err_whole.err) { ret res[opt[Reading], refusal.Error].err{err_whole.err}; }
+    ret res[opt[Reading], refusal.Error].ok{best};
+}
+
+# the instructions the test that two lanes are still in takes at `c` lanes (`going`) past its compare and branch, none
+# where the target does not compute it packed
+pub fun test_length(x: *Run, p: *Parting, c: u32) res[opt[u64], refusal.Error] {
+    if (p.own == 0) { ret res[opt[u64], refusal.Error].ok{opt[u64].some{0}}; }
+    val res_reading: res[opt[Reading], refusal.Error] = reading(x, p, c);
+    if (sel res_reading.err)     { ret res[opt[u64], refusal.Error].err{res_reading.err}; }
+    if (sel res_reading.ok.none) { ret res[opt[u64], refusal.Error].ok{opt[u64].none{}}; }
+    ret res[opt[u64], refusal.Error].ok{opt[u64].some{res_reading.ok.some.length}};
+}
+
+# lanes `from` to `from + count - 1` of mask `live` of `c` lanes, as lanes of `lane`, which are as wide or half as wide
+fun piece_from(x: *Run, st: *Site, p: *Parting, live: Value, c: u32, from: u32, count: u32, lane: Type) res[Value, refusal.Error] {
+    var piece: Value = live;
+    if (count != c) {
+        val res_ty: res[Type, refusal.Error] = vector_type(x, p.mask, count);
+        if (sel res_ty.err) { ret res[Value, refusal.Error].err{res_ty.err}; }
+        val res_cut: res[Value, refusal.Error] = generate.shuffle(x, st, live, live, res_ty.ok, count, from, 1);
+        if (sel res_cut.err) { ret res_cut; }
+        piece = res_cut.ok;
+    }
+    if (lane == p.mask) { ret res[Value, refusal.Error].ok{piece}; }
+    val res_to: res[Type, refusal.Error] = vector_type(x, lane, count * 2);
+    if (sel res_to.err) { ret res[Value, refusal.Error].err{res_to.err}; }
+    ret res[Value, refusal.Error].ok{emit.convert(st, table.BITCAST, piece, res_to.ok)};
+}
+
+# the bits of a mask `live` of `c` lanes, lane k's at bit k, as `by` reads them
+fun bits_of(x: *Run, st: *Site, p: *Parting, by: *Reading, live: Value, c: u32) res[Value, refusal.Error] {
+    var all:  Value = 0;
+    var from: u32   = 0;
+    for (from < c) {
+        var lanes: Value = 0;
+        if (by.halved) {
+            val half:    u32                       = by.each / 2;
+            val res_low: res[Value, refusal.Error] = piece_from(x, st, p, live, c, from, half, by.lane);
+            if (sel res_low.err) { ret res_low; }
+            val res_high: res[Value, refusal.Error] = piece_from(x, st, p, live, c, from + half, half, by.lane);
+            if (sel res_high.err) { ret res_high; }
+            val res_halves: res[Value, refusal.Error] = generate.shuffle(x, st, res_low.ok, res_high.ok, body_of(x).values.data[res_low.ok].type, by.each, 1, 2);
+            if (sel res_halves.err) { ret res_halves; }
+            lanes = res_halves.ok;
+        }
+        or {
+            val res_piece: res[Value, refusal.Error] = piece_from(x, st, p, live, c, from, by.each, by.lane);
+            if (sel res_piece.err) { ret res_piece; }
+            lanes = res_piece.ok;
+        }
+        var bits: Value = emit.convert(st, table.LANE_SIGNS, lanes, by.bits);
+        if (from != 0) {
+            val res_by: res[Value, refusal.Error] = emit.constant(st, by.bits, word.small(from::u64));
+            if (sel res_by.err) { ret res_by; }
+            bits = emit.binary(st, table.OR, all, emit.binary(st, table.SHL, bits, res_by.ok));
+        }
+        all  = bits;
+        from = from + by.each;
+    }
+    ret res[Value, refusal.Error].ok{all};
+}
+
+# whether two lanes or more of `c` are in by mask `live`, made where the builder is (`Reading`). a lane alone goes round
+# faster as a scalar, whatever the trips it has left: one of its trips is never more work than the vectors' trip that
+# holds it, while two lanes one after the other may take twice what they do together. so one is the most that may be
+# left to the turns with nothing known of the data
+pub fun going(x: *Run, st: *Site, p: *Parting, live: Value, c: u32) res[Value, refusal.Error] {
+    val res_reading: res[opt[Reading], refusal.Error] = reading(x, p, c);
+    if (sel res_reading.err)     { ret res[Value, refusal.Error].err{res_reading.err}; }
+    if (sel res_reading.ok.none) { ret res[Value, refusal.Error].err{refusal.Error.defect{"the lanes of a nest part where the target tests no mask of them"}}; }
+    var by:      Reading                   = res_reading.ok.some;
+    val res_one: res[Value, refusal.Error] = emit.signed_constant(st, by.bits, -1);
     if (sel res_one.err) { ret res_one; }
-    ret res[Value, refusal.Error].ok{emit.binary(st, table.LT_S, emit.unary(st, table.REDUCE_ADD, live), res_one.ok)};
+    if (!by.signs)       { ret res[Value, refusal.Error].ok{emit.binary(st, table.LT_S, emit.unary(st, table.REDUCE_ADD, live), res_one.ok)}; }
+    val res_bits: res[Value, refusal.Error] = bits_of(x, st, p, ?by, live, c);
+    if (sel res_bits.err) { ret res_bits; }
+    val res_none: res[Value, refusal.Error] = emit.constant(st, by.bits, word.small(0));
+    if (sel res_none.err) { ret res_none; }
+    ret res[Value, refusal.Error].ok{emit.binary(st, table.NE, emit.binary(st, table.AND, res_bits.ok, emit.binary(st, table.ADD, res_bits.ok, res_one.ok)), res_none.ok)};
 }
 
 # what each vector the header takes for `list` is on the first trip, made where the builder is: every lane is in, a
