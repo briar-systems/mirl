@@ -31,8 +31,8 @@ pub fun take(x: *Run, ind: *Inductions, n: u32, heads: *std.collections.map.Map[
 
 run the outer trips of loop `n` in lanes, where it is a nest the form reads and a count of them pays, answering
 whether it did. the lanes run what comes after the inner loop together where they can, and take turns at it otherwise,
-which fits whatever the lanes can do together and more. a nest it reads and does not take is given a remark of why
-(`told`)
+which fits whatever the lanes can do together and more. a nest it takes is said to run in lanes, and how many, and one
+it reads and does not take is given a remark of why (`told`)
 
 | Parameter | |
 | :--- | :--- |

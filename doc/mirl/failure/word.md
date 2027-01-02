@@ -25,6 +25,7 @@ Uses types from [`mirl.ct`](../ct.md), [`mirl.ir.module`](../ir/module.md), [`mi
 | [`refused_verify`](#refused_verify) | report a verifier refusal: the rule it broke, the fact, the source place of the instruction it names, and the symbol it is in |
 | [`detail`](#detail) | a verifier refusal under another headline: the rule, the fact, the source place of the instruction it names, and the symbol it is in |
 | [`remark`](#remark) | a remark under the line `o` leads with: what was missed and why, its function and place, and the evidence of its cause, each line of its own |
+| [`applied`](#applied) | what was made under the line `o` leads with: the optimization and how far it went, its function and place |
 
 ---
 
@@ -137,4 +138,12 @@ pub fun remark(o: *Out, m: *mirl.ir.module.Module, r: mirl.target.remark.Remark)
 
 a remark under the line `o` leads with: what was missed and why, its function and place, and the evidence of its
 cause, each line of its own
+
+### applied
+
+```mach
+pub fun applied(o: *Out, m: *mirl.ir.module.Module, a: mirl.target.remark.Applied)
+```
+
+what was made under the line `o` leads with: the optimization and how far it went, its function and place
 

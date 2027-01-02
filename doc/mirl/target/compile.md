@@ -39,7 +39,7 @@ Source: [`src/target/compile.mach`](../../../src/target/compile.mach)
 | [`dnit`](#dnit) | give back what `init` made, once no module is being compiled over it |
 | [`compile`](#compile) | compile a module for a prepared target |
 | [`widen`](#widen) | the selection each function of `m` stands on, the module's table made in place of `w` before the schedule, which the schedule and the back end read |
-| [`compiled_dnit`](#compiled_dnit) | give back what a compilation made: its object, its warnings and its remarks |
+| [`compiled_dnit`](#compiled_dnit) | give back what a compilation made: its object, its warnings, its remarks and what it says it made |
 | [`optimise`](#optimise) | run the pass schedule a prepared target runs over a module, without compiling it: the neutral prefix and the family's rows over the build |
 | [`write`](#write) | write an object in the object format of the target's system, through the build's format registry: as the object it is, or where the output is the final image and the object is relocatable, as the module mink's link makes of it alone |
 
@@ -83,6 +83,7 @@ pub rec Compiled {
     object:   mink.model.object.Object;
     warnings: std.collections.vector.Vector[Warning];
     remarks:  std.collections.vector.Vector[Remark];
+    applied:  std.collections.vector.Vector[Applied];
 }
 ```
 
@@ -94,6 +95,7 @@ caller owns and gives back with `compiled_dnit`
 | `object` | `mink.model.object.Object` | mink's object in memory |
 | `warnings` | `std.collections.vector.Vector[Warning]` | the warnings the compilation gave, in the order it gave them |
 | `remarks` | `std.collections.vector.Vector[Remark]` | the remarks the schedule gave (`mirl.target.remark`), empty where the build asked for none |
+| `applied` | `std.collections.vector.Vector[Applied]` | the optimizations it made that it says so of (`mirl.target.remark.Applied`), empty as `remarks` is |
 
 ## Functions
 
@@ -189,12 +191,12 @@ refused, so its text never names a build other than the one it is compiled by
 pub fun compiled_dnit(c: *Compiled)
 ```
 
-give back what a compilation made: its object, its warnings and its remarks
+give back what a compilation made: its object, its warnings, its remarks and what it says it made
 
 ### optimise
 
 ```mach
-pub fun optimise(p: *Prepared, m: *Module, o: Options, w: *Widenings, warnings: *std.collections.vector.Vector[Warning], remarks: *std.collections.vector.Vector[Remark]) err[Error]
+pub fun optimise(p: *Prepared, m: *Module, o: Options, w: *Widenings, warnings: *std.collections.vector.Vector[Warning], remarks: *std.collections.vector.Vector[Remark], applied: *std.collections.vector.Vector[Applied]) err[Error]
 ```
 
 run the pass schedule a prepared target runs over a module, without
@@ -211,6 +213,7 @@ after it. the caller upholds that rule, so an unchecked build reads neither
 | `w` | the module's table, from `widen`, whose function passes each read the selection their function stands on |
 | `warnings` | the list the schedule's passes append the warnings they give to |
 | `remarks` | the list the schedule's passes append the remarks they give to, nil for none |
+| `applied` | the list they append what they made to, nil for none |
 | **returns** | ok, or why the schedule refused the module |
 
 ### write

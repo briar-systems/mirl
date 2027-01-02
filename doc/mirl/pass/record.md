@@ -47,6 +47,7 @@ Uses types from [`mirl.pass.refusal`](refusal.md).
 | [`did`](#did) | add `n` to what the running pass did to function `f`, as many of what its record's `counts` names |
 | [`remarking`](#remarking) | whether the build asks for remarks, so a pass looks for what it would give one of |
 | [`remarked`](#remarked) | give remark `r`, replacing the previous decision at this instruction |
+| [`applied`](#applied) | say that an optimization was made |
 | [`withdrawn`](#withdrawn) | take back the decision that `missed` was missed at instruction `i` of function `f`, as the optimization was made there after all |
 | [`changed`](#changed-1) | mark function `f` as one the run changed |
 | [`applies`](#applies-1) | whether a pass applies to a build on this ground |
@@ -123,6 +124,7 @@ pub rec Context {
     floats:   Relaxations;
     warnings: *std.collections.vector.Vector[Warning];
     remarks:  *std.collections.vector.Vector[Remark];
+    applied:  *std.collections.vector.Vector[Applied];
     tally:    *Tally;
     clean:    opt[Clean];
     folds:    opt[Folds];
@@ -144,6 +146,7 @@ what a run of a pass reads
 | `floats` | `Relaxations` | the float relaxations the build permits, none for exact semantics |
 | `warnings` | `*std.collections.vector.Vector[Warning]` | the list a pass appends the warnings it gives to |
 | `remarks` | `*std.collections.vector.Vector[Remark]` | the list a pass appends the remarks it gives to (`remarked`), nil where the build asks for none. no pass reads it |
+| `applied` | `*std.collections.vector.Vector[Applied]` | the list a pass appends what it made to (`applied`), nil where the build asks for no remarks |
 | `tally` | `*Tally` | where a pass that counts what it does adds its counts (`did`), nil where the build asks for no report |
 | `clean` | `opt[Clean]` | the cleanup the row of a module run states for scratch functions (`Clean`), none for any other run |
 | `folds` | `opt[Folds]` | whether the family's code names an address in the memory operand of its access (`mirl.target.folding`), none where nothing is told |
@@ -426,6 +429,14 @@ pub fun remarked(c: *Context, r: Remark) err[std.allocator.Error]
 
 give remark `r`, replacing the previous decision at this instruction.
 nothing where the build asks for none
+
+### applied
+
+```mach
+pub fun applied(c: *Context, a: Applied) err[std.allocator.Error]
+```
+
+say that an optimization was made. nothing where the build asks for no remarks
 
 ### withdrawn
 

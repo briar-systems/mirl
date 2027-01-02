@@ -437,7 +437,9 @@ relaxation is needed.
   address's width, or the wider counter's, as a narrow counter holds neither side. the nest also runs the outer
   trips the levels leave.
 
-Where the function asks for it, a nest not taken has a remark of its own (`remark.Missed.nest`) about its outer loop: what
+Where the function asks for it, a nest taken is told of with the lanes of its widest level (`remark.Applied`), a record
+apart from the remarks of what was missed, so no requirement reads it and nothing withdraws it. one not taken has a
+remark of its own (`remark.Missed.nest`) about its outer loop: what
 stopped the reading, each reason in `nest.why`, or that no form fits its loops. one that the inner loop stays scalar stands
 beside it and is about that loop's own trips. in any other function a loop that holds another has none. Where a later pass runs the inner loop out, as the lane form (`mirl.opt.lanes`) and unrolling (`mirl.opt.unroll`) do
 one of few trips, the outer loop is left an innermost one, and its remark says that it held a loop when the vectoriser

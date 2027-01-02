@@ -2,7 +2,8 @@
 
 # mirl.target.remark
 
-missed loop optimizations and why, retained only while the instructions they are about remain in a loop
+missed loop optimizations and why, retained only while the instructions they are about remain in a loop, and the
+optimizations a function asks for that were made
 
 a remark is one record whatever pass gives it: the optimization it missed, the instruction it is about, and its
 cause, which is one of three. a fact is missing: the optimization needed something true of a pointer or a value that
@@ -10,6 +11,8 @@ no promise or proof gave, and the remark names the fact, what it is about and th
 it. no pass handles the shape: the loop or instruction is not one any form the pass knows fits, named in static text.
 the cost model declined: the pass weighed the forms it could make and kept the scalar one, and the remark carries
 both costs. a front end renders all three in one place, from the record alone
+
+an optimization made is a record of its own (`Applied`), which no requirement reads and nothing withdraws
 
 Source: [`src/target/remark.mach`](../../../src/target/remark.mach)
 
@@ -24,10 +27,13 @@ Source: [`src/target/remark.mach`](../../../src/target/remark.mach)
 | [`Cause`](#cause) | `tag` | why an optimization was missed |
 | [`Subject`](#subject) | `rec` | the instruction a remark is about |
 | [`Remark`](#remark) | `rec` | one remark a compilation gave |
+| [`Made`](#made) | `tag` | an optimization that was made |
+| [`Applied`](#applied) | `rec` | what a compilation says of one optimization it made, as `Remark` does of one it missed |
 
 | Functions | |
 | :--- | :--- |
 | [`same_missed`](#same_missed) | whether two remarks miss the same optimization |
+| [`subject_of`](#subject_of) | instruction `i` of function `f` of body `b`, as the subject of a remark |
 | [`of`](#of) | the remark that optimization `missed` was missed at instruction `i` of function `f` of body `b`, for `cause` |
 | [`whole`](#whole) | the cause that no form of a pass fits a shape as a whole |
 | [`stopped`](#stopped) | the cause that no form of a pass fits a shape for one instruction of it |
@@ -212,6 +218,36 @@ one remark a compilation gave
 | `subject` | `Subject` | the instruction it is about |
 | `cause` | `Cause` | why it was missed |
 
+### Made
+
+```mach
+pub tag Made: u8 {
+    nest: u32;
+}
+```
+
+an optimization that was made
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `nest` | `u32` | the outer trips of a loop around another run in lanes, this many at once in the widest of its vector forms (`mirl.opt.vectorise.nest`). it is about the outer loop's header branch |
+
+### Applied
+
+```mach
+pub rec Applied {
+    made:    Made;
+    subject: Subject;
+}
+```
+
+what a compilation says of one optimization it made, as `Remark` does of one it missed
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `made` | `Made` | the optimization, and how far it went |
+| `subject` | `Subject` | the instruction it is about, as it stood before |
+
 ## Functions
 
 ### same_missed
@@ -221,6 +257,14 @@ pub fun same_missed(a: Missed, b: Missed) bool
 ```
 
 whether two remarks miss the same optimization
+
+### subject_of
+
+```mach
+pub fun subject_of(f: Function, b: *Body, i: Instruction) Subject
+```
+
+instruction `i` of function `f` of body `b`, as the subject of a remark
 
 ### of
 
