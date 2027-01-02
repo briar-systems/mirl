@@ -9,6 +9,23 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.36.1] - 2027-01-02
+
+### Changed
+
+- A float or vector value stays in a register over a call where the call keeps the bits it needs (#1738). aapcs64 keeps the low 64 bits of `v8` to `v15`, win64 the low 128 of `ymm6` to `ymm15`, and such a register counted as lost whole. A loop's float constants stay there too, and where no register is kept the instruction that reads one takes it from memory.
+- A load from a constant global that nothing outside the module can write is made once over a call, and leaves a loop that calls (#1757).
+- A vector made of scalars that no unit builds whole is built from its two halves, in about half the instructions at 256 and 512 bits (#1761).
+- A packed and-not is one instruction on x86, on aarch64 and on riscv64 with Zvkb, and aarch64 takes a packed or-not and a bit select in one as well (#1681).
+- The allocator charges for making a constant again what the target states of its instruction, and no longer one move whatever it is (#1752). A 64-bit constant on x86-64 is kept over one of 32 bits.
+- A stack frame is rounded up once, at its bottom (#1743). It was rounded twice, so a small function that calls could take 96 bytes at `x86-64-v3` where 64 are enough.
+
+### Fixed
+
+- On riscv64 an lp64f or lp64d function that calls one of a convention that keeps less of `fs0` to `fs11` saves them first, so its own caller's values stand (#1738).
+- A constant vector of conditions that is not all zero no longer fails to compile for `x86-64-v4` (#1765).
+- A constant-time function keeps an operation on a secret vector whole where the instruction for its width takes the same time for every value (#1770). The complement of 256 and 512 bits and some widenings were split into scalars.
+
 ## [0.36.0] - 2027-01-02
 
 ### Added
