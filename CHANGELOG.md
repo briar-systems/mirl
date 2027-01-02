@@ -9,6 +9,22 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.37.0] - 2027-01-02
+
+### Added
+
+- The inner loops of a nest under `#[vectorise(uneven)]` may run different counts of trips and have several ways out (#1673). The lanes go round together until fewer than two are in, and a lane that has left keeps the values of the trip it left on. By cycles on a Ryzen 5800X3D, a mandelbrot kernel takes 0.30 of the scalar time on x86-64 and 0.16 on `x86-64-v3`. A nest of very few inner trips gets slower, by up to 1.8 times.
+- A nest left scalar under that fact has a remark of its own (`Missed.nest`), and a shape refused for a call names the function called (`Stop.callee`). A nest that runs in lanes is told of as well (`Compiled.applied`, `driver.Options.applied`). `compile.optimise` takes the list for those as its last argument, and `driver.Options` states in `takes` whether the target reads a vector from memory in the operation that reads it.
+
+### Changed
+
+- A value made again, as a constant or a global's address, opens a register a call preserves where making it at its reads costs more than the save and restore (#1778). Where an inner loop runs only a trip or two, that can take the register from a value the loop around it reads more often, as nothing tells how seldom the inner one runs.
+- A branch on a condition an earlier branch decided goes one way, also where a repeated load stood between the two (#1795). A store through a pointer now drops only the loads it may reach. With both changes a lookup in mach-std's `Map` takes 4 percent fewer instructions on x86-64, and mach-bench as a whole 0.06 percent fewer.
+
+### Fixed
+
+- A nest under `#[vectorise(uneven)]` with a call or a division that may keep the program from its later outer trips is not run in lanes where those trips' inner loops would run ahead of it (#1673). Such a program could hang where it should have stopped.
+
 ## [0.36.2] - 2027-01-02
 
 ### Changed
