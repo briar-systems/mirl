@@ -38,6 +38,7 @@ Uses types from [`mirl.target.remark`](../../../target/remark.md).
 | `CROWDED` | `str` | `"more pairs of its accesses may overlap than are tested ahead of a loop"` | more pairs of accesses than the pass tests ahead of one loop |
 | `STRAY` | `str` | `"a lane that has left the inner loop would go on with the others and load what its trip never does"` | a load a lane past its last trip would make, or one past a way out the trip may take |
 | `DECIDED` | `str` | `"a secret decides when a lane leaves the inner loop, and what is read after it would be chosen by that secret"` | a lane that leaves by a secret is kept out of the vectors by a mask of it, and all that mask chooses is secret |
+| `MASKED` | `str` | `"what a comparison gives is passed to the next trip of the inner loop or out of it, and lanes hold it as a mask alone"` | lanes hold what a comparison gives as its mask, which only what tests it on the same trip reads |
 | `DIVIDING` | `str` | `"a lane that has left the inner loop would go on with the others and divide by what its trip never does"` | a division such a lane would make |
 | `UNPAID` | `str` | `"the target's vectors hold no count of its outer trips that can be made and pays"` | no count of lanes of the nest can be made, or none costs less than the nest as it is, or the loop is too short for one |
 

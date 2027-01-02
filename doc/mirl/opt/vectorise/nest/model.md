@@ -158,6 +158,7 @@ pub rec Parting {
     places: u32;
     mask:   Type;
     frozen: std.collections.vector.Vector[Frozen];
+    passed: opt[Value];
 }
 ```
 
@@ -175,6 +176,7 @@ own, as they all take it in that copy
 | `places` | `u32` | how many places those lead to. where there is more than one each lane keeps the number of its own |
 | `mask` | `Type` | the type of the mask's lanes, integers as wide as the first own way out compares |
 | `frozen` | `std.collections.vector.Vector[Frozen]` | what is kept of the trip a lane left on |
+| `passed` | `opt[Value]` | the header's test where no lane takes that way out for itself and what runs after the loop reads it: a lane that left had passed it on that trip, so it is what it is on a trip that goes on and nothing is kept of it |
 
 ### Nest
 
