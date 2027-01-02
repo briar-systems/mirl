@@ -97,7 +97,8 @@ values of those three prove it. for e, f, g counting from 000 to 111,
   that ^ g         0 1 0 1 0 0 1 1
 
 it keeps its four where the target has an and-not at the width (`mirl.target.capability.AndNot`), which computes them
-in three instructions, one step shallower. no vector unit states an and-not, so a packed select always shortens.
+in three instructions, one step shallower. a packed select always shortens, since the shorter form is the one a target
+with a bit select takes whole, as aarch64's bsl, and three instructions where a target has an and-not alone.
 
 a majority `(a & b) ^ (a & c) ^ (b & c)`, or the same three joined by two ors, becomes `((b ^ c) & a) ^ (b & c)`, four
 operations for five. for a, b, c counting from 000 to 111,

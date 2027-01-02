@@ -156,7 +156,7 @@ fits the state
 pub rec Request {
     at:        *Locations;
     context:   *masc.core.state.Context;
-    clobbered: Slice[masc.core.register.Id];
+    clobbered: Lost;
     allowed:   Slice[Physical];
     rules:     *StateRules;
     code:      *Admitted;
@@ -169,7 +169,7 @@ what the insertion reads beside the framed function
 | :--- | :--- | :--- |
 | `at` | `*Locations` | the locations of the target |
 | `context` | `*masc.core.state.Context` | the selection's context |
-| `clobbered` | `Slice[masc.core.register.Id]` | the registers a call clobbers, which a function writes freely |
+| `clobbered` | `Lost` | what a call leaves undefined, which a function writes freely where the call leaves none of it |
 | `allowed` | `Slice[Physical]` | the locations the allocator was allowed to assign |
 | `rules` | `*StateRules` | how the set establishes its state, nil for a set with none |
 | `code` | `*Admitted` | the target's frame code bound to the selection, which saves and restores a register scavenged for a scratch |

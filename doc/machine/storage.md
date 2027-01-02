@@ -66,6 +66,6 @@ A call leaves undefined what the convention row it runs under states for its cal
 - The configure step reads the state in force within a block only. A block always starts with the state unknown, so a loop of vector instructions establishes its state again in every iteration.
 - A literal prints in the machine text as `bytes(...)`.
 - No rule source makes a list or a literal yet. A member whose selection emits one builds that source. An address is built by `Source.address` (see select.md) and, in a loop, by a step's `address` source.
-- A call clobbers a register it keeps only in part, as lp64f's fs0 on a 64-bit float file, whole. A value whose view lies within the kept bits could stay there across the call, which needs liveness to read a clobber per view.
+- A call clobbers a tuple of registers whole, though it may keep the low bits of each member, since a clobber names one run of low bits. Its members are kept one by one.
 - No RISC-V row states descriptor clobbers, since its table makes no TLSDESC call.
 - A function under a row other than the default is refused, since the frame reads the default row.
