@@ -14,7 +14,9 @@ eight lanes without avx-512dq, which has no kmovb, is kmovw cut to its byte by m
 
 a lane of a mask is read through a general register by kmovq, shr and and, written by btr, shl and or before kmovq
 takes it back, and splat from a condition's 0 or 1 negated to every bit. the low half of a mask is the mask itself
-and the high half is kshiftrq. a constant mask is kxorq for zero and otherwise its bits, lane k at bit k, moved in
+and the high half is kshiftrq. two masks of 8, 16 or 32 lanes are put together by the kunpck of that width, which
+reads no bit past them, and two of fewer by kunpckbw once the low one stands at the top of its byte, brought down after
+by kshiftrq. a constant mask is kxorq for zero and otherwise its bits, lane k at bit k, moved in
 through a general register, never a load of its bytes. a masked load or store is the vmovdqu or vmovup of its lanes
 under the mask, a load merging into its passthrough. a vector narrower than its zmm register gets its mask cut to
 its lanes first, kshiftlq and kshiftrq clearing every bit past them, since a mask a comparison of a narrow vector
@@ -26,6 +28,11 @@ Source: [`src/target/register/x86/kmask.mach`](../../../../../src/target/registe
 | :--- | :--- |
 | [`high_half`](#high_half) | a shuffle of a mask with itself that takes its high half in order, which kshiftrq brings down |
 | [`half_lanes`](#half_lanes) | the shift that brings the high half of the mask the root reads down (`high_half`) |
+| [`joins_8`](#joins_8) | a shuffle that puts two masks of 8 lanes together in order, which kunpckbw does |
+| [`joins_16`](#joins_16) | a shuffle that puts two masks of 16 lanes together in order, which kunpckwd does |
+| [`joins_32`](#joins_32) | a shuffle that puts two masks of 32 lanes together in order, which kunpckdq does |
+| [`joins_few`](#joins_few) | a shuffle that puts two masks of fewer than 8 lanes together in order |
+| [`below_byte`](#below_byte) | the shift that moves a mask of fewer than 8 lanes, the root's operand 0, to the top of its byte |
 | [`cut`](#cut) | the shift kshiftlq and kshiftrq cut a 64-bit mask to the lanes of a masked access's mask by, its operand 1 |
 | [`whole_load`](#whole_load) | a masked load of a vector that fills its zmm register, whose mask has no bit past its lanes to cut |
 | [`whole_store`](#whole_store) | a masked store of a vector that fills its zmm register |
@@ -156,13 +163,17 @@ Source: [`src/target/register/x86/kmask.mach`](../../../../../src/target/registe
 | `TM_O00_W32_X00_MASK` | `[2]Test` | `[2]Test{...}` |  |
 | `TM_O00_MASK_X00_W64` | `[2]Test` | `[2]Test{...}` |  |
 | `TM_O00_W64_X00_MASK` | `[2]Test` | `[2]Test{...}` |  |
-| `EM_VEXTRACT` | `[3]Emit` | `[3]Emit{...}` | a lane read and written, a mask made whole, its integer and its upper half, and accesses under a mask |
+| `EM_VEXTRACT` | `[3]Emit` | `[3]Emit{...}` | a lane read and written, a mask made whole, its integer and its upper half, two put together, and accesses under a mask |
 | `EM_VINSERT` | `[7]Emit` | `[7]Emit{...}` |  |
 | `EM_SPLAT` | `[4]Emit` | `[4]Emit{...}` |  |
 | `EM_ZERO` | `[1]Emit` | `[1]Emit{...}` |  |
 | `EM_CONSTANT` | `[2]Emit` | `[2]Emit{...}` |  |
 | `EM_BITS_W8_W` | `[2]Emit` | `[2]Emit{...}` |  |
 | `EM_HIGH_HALF` | `[1]Emit` | `[1]Emit{...}` |  |
+| `EM_JOIN_8` | `[1]Emit` | `[1]Emit{...}` |  |
+| `EM_JOIN_16` | `[1]Emit` | `[1]Emit{...}` |  |
+| `EM_JOIN_32` | `[1]Emit` | `[1]Emit{...}` |  |
+| `EM_JOIN_FEW` | `[3]Emit` | `[3]Emit{...}` |  |
 | `EM_LOAD_W8` | `[3]Emit` | `[3]Emit{...}` |  |
 | `EM_LOAD_W8_WHOLE` | `[1]Emit` | `[1]Emit{...}` |  |
 | `EM_STORE_W8` | `[3]Emit` | `[3]Emit{...}` |  |
@@ -221,6 +232,46 @@ pub fun half_lanes(mt: *Match) opt[i64]
 ```
 
 the shift that brings the high half of the mask the root reads down (`high_half`)
+
+### joins_8
+
+```mach
+pub fun joins_8(s: *Shuffle) bool
+```
+
+a shuffle that puts two masks of 8 lanes together in order, which kunpckbw does
+
+### joins_16
+
+```mach
+pub fun joins_16(s: *Shuffle) bool
+```
+
+a shuffle that puts two masks of 16 lanes together in order, which kunpckwd does
+
+### joins_32
+
+```mach
+pub fun joins_32(s: *Shuffle) bool
+```
+
+a shuffle that puts two masks of 32 lanes together in order, which kunpckdq does
+
+### joins_few
+
+```mach
+pub fun joins_few(s: *Shuffle) bool
+```
+
+a shuffle that puts two masks of fewer than 8 lanes together in order
+
+### below_byte
+
+```mach
+pub fun below_byte(mt: *Match) opt[i64]
+```
+
+the shift that moves a mask of fewer than 8 lanes, the root's operand 0, to the top of its byte
 
 ### cut
 

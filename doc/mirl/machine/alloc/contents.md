@@ -63,6 +63,9 @@ reader of the value reads.
   that instruction but for the register it writes (`remade.again`). the
   address or constant is one value through the function, so the other places
   holding it keep it: they hold it only where a write put it there.
+- a call leaves undefined what its convention lists (`convention.Lost`), each register but for the low bits it states
+  kept there. the proof reads the list by the instruction of the input selection stated it for, and never the masks
+  nor the width rule the allocator asks of them (`live.clobbered`), so a wrong one is refused here.
 - a read of a virtual register is proved when each of its places holds every
   bit of its part of the register's value, or when no path to the read writes
   the value, a read of storage nothing wrote, as a copy into one member of a
@@ -114,6 +117,7 @@ pub rec Given {
     sources:   Slice[u32];
     result:    *Function;
     emitted:   Slice[u32];
+    clobbers:  Clobbers;
     at:        *Locations;
     locations: Slice[u32];
     l:         *Live;
@@ -135,6 +139,7 @@ what the proof is of
 | `sources` | `Slice[u32]` | each instruction of the form's instruction of the input, NONE for one the allocator inserted |
 | `result` | `*Function` | the function the form was rewritten to, its operands the places the form's are at |
 | `emitted` | `Slice[u32]` | each instruction of the form's instruction of the result, NONE for one it leaves out |
+| `clobbers` | `Clobbers` | what the input's instructions leave undefined beyond their rows, as selection stated it |
 | `at` | `*Locations` | the locations of the target |
 | `locations` | `Slice[u32]` | each virtual register's location, NONE for one with none |
 | `l` | `*Live` | the form's liveness, as the checker computed it |
