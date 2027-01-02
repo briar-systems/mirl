@@ -37,12 +37,14 @@ Uses types from [`mirl.machine.instruction`](instruction.md), [`mirl.machine.ope
 | Functions | |
 | :--- | :--- |
 | [`nothing`](#nothing) | whether no member of `s` is set |
+| [`reads_named_cells`](#reads_named_cells) | whether row `r` of `d` reads memory and every read of it is of a cell a symbol among its operands names, so no write of memory changes what it reads |
 | [`formed`](#formed-1) | the value `d` of function `f` forms from constants alone, none where it is no such instruction |
-| [`built`](#built) | the value `d` of function `f` builds from constants: one it forms (`formed`), or one it forms as `formed` does but from registers too, each of which `constant` marks as holding a value built so, as aarch64's fmov of a word movz formed into a float register |
+| [`built`](#built) | the value `d` of function `f` builds from constants: one it forms (`formed`), or one it forms as `formed` does but from registers too, each of which `held` says holds a value built so, as aarch64's fmov of a word movz formed into a float register |
 | [`derived`](#derived) | the value `d` of an expansion derives from constants alone, whatever marks it carries: as `built` does, and also through a register that holds a cell's address, and by the low part of an address naming the instruction of its high part, as risc-v's `addi` after `auipc` |
 | [`addresses`](#addresses) | whether the value `x` that `d` derives (`derived`) is a cell's address, or the high part of one: `d` accesses no memory and reads nothing but symbols naming cells, the partner of one and registers `held` says hold such an address |
 | [`names_own`](#names_own) | whether operand `n` of `d` names the register `x` writes, which a self-constant operation reads as well |
 | [`same`](#same) | whether two constant forming instructions form the same value: one row, one configuration state or none, and the same operands but the written ones, which write registers of one class and width |
+| [`alike`](#alike) | whether two constant forming instructions form the same value (`same`), where a partner of `a` that names label `mark_a` and one of `b` that names `mark_b` name the same, as the low parts of two addresses name the high part each of them is added to |
 | [`written`](#written) | the virtual register operand `n` of `d` writes, none where it writes none |
 | [`count`](#count) | add one to `counts`, by virtual register, for each operand of `d` that writes one |
 
@@ -72,6 +74,7 @@ the value a constant forming instruction writes: the operand that writes it and 
 pub rec Held {
     constant: *std.collections.vector.Vector[bool];
     cells:    *std.collections.vector.Vector[bool];
+    labels:   bool;
 }
 ```
 
@@ -80,7 +83,8 @@ what is known of the virtual registers an instruction reads
 | Field | Type | |
 | :--- | :--- | :--- |
 | `constant` | `*std.collections.vector.Vector[bool]` | per virtual register, whether it holds a value built from constants, nil where none is asked |
-| `cells` | `*std.collections.vector.Vector[bool]` | per virtual register, whether it holds the address of a cell, nil outside an expansion, whose reader follows its instructions in order (`derived`) |
+| `cells` | `*std.collections.vector.Vector[bool]` | per virtual register, whether it holds the address of a cell, nil where the reader does not ask (`derived`) |
+| `labels` | `bool` | whether the reader follows labels, so an instruction that carries one, or names another's by a partner, may form a value, as risc-v's auipc and addi |
 
 ## Functions
 
@@ -91,6 +95,16 @@ pub fun nothing(s: masc.core.effect.Set) bool
 ```
 
 whether no member of `s` is set
+
+### reads_named_cells
+
+```mach
+pub fun reads_named_cells(m: *Module, d: *InstructionData, r: *masc.core.row.Row) bool
+```
+
+whether row `r` of `d` reads memory and every read of it is of a cell a symbol among its operands names, so no write
+of memory changes what it reads. the symbol alone says so, whatever register holds the rest of the address, as
+aarch64's load adds the low bits of a symbol to the page of it
 
 ### formed
 
@@ -110,19 +124,19 @@ the value `d` of function `f` forms from constants alone, none where it is no su
 ### built
 
 ```mach
-pub fun built(m: *Module, f: *Function, d: *InstructionData, constant: *std.collections.vector.Vector[bool], room: *mirl.machine.instruction.Room) opt[Formed]
+pub fun built(m: *Module, f: *Function, d: *InstructionData, held: Held, room: *mirl.machine.instruction.Room) opt[Formed]
 ```
 
 the value `d` of function `f` builds from constants: one it forms (`formed`), or one it forms as `formed` does but
-from registers too, each of which `constant` marks as holding a value built so, as aarch64's fmov of a word movz
-formed into a float register
+from registers too, each of which `held` says holds a value built so, as aarch64's fmov of a word movz formed into a
+float register
 
 | Parameter | |
 | :--- | :--- |
 | `m` | the module `f` is selected from |
 | `f` | the function |
 | `d` | the instruction |
-| `constant` | per virtual register, whether it holds a value built from constants |
+| `held` | what the registers it reads hold |
 | **returns** | the value, or none |
 
 ### derived
@@ -169,6 +183,16 @@ pub fun same(f: *Function, a: *InstructionData, at_a: Formed, b: *InstructionDat
 
 whether two constant forming instructions form the same value: one row, one configuration state or none, and the
 same operands but the written ones, which write registers of one class and width
+
+### alike
+
+```mach
+pub fun alike(f: *Function, a: *InstructionData, at_a: Formed, mark_a: u32, b: *InstructionData, at_b: Formed, mark_b: u32) bool
+```
+
+whether two constant forming instructions form the same value (`same`), where a partner of `a` that names label
+`mark_a` and one of `b` that names `mark_b` name the same, as the low parts of two addresses name the high part each
+of them is added to
 
 ### written
 
