@@ -123,13 +123,14 @@ why the checker refused an allocation
 
 ```mach
 pub rec Of {
-    input:   *Function;
-    module:  *Module;
-    origin:  Slice[u32];
-    sources: Slice[u32];
-    dropped: Slice[bool];
-    unset:   Slice[u32];
-    stores:  Slice[*masc.core.row.Row];
+    input:    *Function;
+    module:   *Module;
+    origin:   Slice[u32];
+    sources:  Slice[u32];
+    dropped:  Slice[bool];
+    clobbers: Clobbers;
+    unset:    Slice[u32];
+    stores:   Slice[*masc.core.row.Row];
 }
 ```
 
@@ -142,6 +143,7 @@ what the form is of, which the contents proof reads
 | `origin` | `Slice[u32]` | each virtual register of the form's register of the input |
 | `sources` | `Slice[u32]` | each instruction of the form's instruction of the input, NONE for one the allocator inserted |
 | `dropped` | `Slice[bool]` | each instruction of the form, whether the result leaves it out as a copy its destination needs no write of, which the contents proof proves |
+| `clobbers` | `Clobbers` | what the input's instructions leave undefined beyond their rows, as selection stated it |
 | `unset` | `Slice[u32]` | the locations that hold no value at the function's entry, as the allocation's liveness read them |
 | `stores` | `Slice[*masc.core.row.Row]` | the frame code's store row of each class at each size, by class key times 64 plus bytes less one (`stored.plain`) |
 
