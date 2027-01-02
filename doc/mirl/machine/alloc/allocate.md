@@ -10,7 +10,8 @@ spills a bundle or gives a half a value of its own adds that to the plan:
 a spilled virtual register of the input is carried in pieces from then on,
 a spilled piece gives every read of its run a reload of its own, and a half
 given its own value keeps it. the plan only grows and every round that does
-not settle adds to it, so the rounds end. the round that settles is
+not settle adds to it, or starts it over with more that stands
+(`plan.restart`), so the rounds end. the round that settles is
 rewritten under its assignment, and in a checked compilation the checker
 proves the result, so a wrong assignment is a refusal and never a
 miscompile. in an optimised compilation the value map first finds the

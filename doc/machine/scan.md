@@ -176,4 +176,6 @@ the registers the frame saves whatever is allocated, as the link register of a
 function that calls. there one register given up may save nothing and two
 together save an instruction at each end. of each class those that earn least
 are given up first, as many as cost least in all, and the next round carries
-their bundles in pieces.
+their bundles in pieces. every value spilled until then was spilled while
+those bundles held their registers, so that round starts from this decision
+alone and decides the rest again (`plan.restart`).

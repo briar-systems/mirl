@@ -180,6 +180,7 @@ pub rec Result {
     dead:      std.collections.vector.Vector[u32];
     forms:     std.collections.vector.Vector[Formed];
     retie:     std.collections.vector.Vector[u32];
+    closed:    bool;
 }
 ```
 
@@ -193,6 +194,7 @@ what a round decided
 | `dead` | `std.collections.vector.Vector[u32]` | the plan's loop ranges whose trial found no location |
 | `forms` | `std.collections.vector.Vector[Formed]` | the instructions whose tie is a choice that take another form than the one they stand in |
 | `retie` | `std.collections.vector.Vector[u32]` | the choices whose destination took none of its options' locations, which the next round ties as they stand |
+| `closed` | `bool` | whether the round placed every value and what it spills are the values of preserved registers it gave up (`earn.close_saves`) |
 
 ### Trial
 

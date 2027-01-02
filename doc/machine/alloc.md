@@ -23,7 +23,7 @@ What follows the frame (zeroing, cleaning, copy lowering, configuration, layout)
 
 Two loops go back, and both are bounded and carry a stated fact forward, never a back channel:
 
-- **Rounds.** Allocation runs rounds until one settles. A round that does not settle adds decisions to the plan, and the plan only grows, so the rounds end (`alloc.plan`). holds.
+- **Rounds.** Allocation runs rounds until one settles. A round that does not settle adds decisions to the plan, and the plan only grows, so the rounds end (`alloc.plan`). A round that placed every value and gives up a preserved register its values do not earn starts the plan over with what it decided of those values, which stands from then on, so the starts end too (`plan.restart`). holds.
 - **Unkept.** The frame refuses `unkept` when it needs the frame pointer or base register the allowed set gave away, for a slot the allocation or the scavenger added, and the function is allocated once more with it withheld. That happens at most once (frame.md). holds.
 
 ### Inside allocation
@@ -77,7 +77,7 @@ Each analysis is linear in the function's instructions, blocks and edges, plus t
 
 - **Linear order.** Each loop's blocks stand together from its header on, every other edge running forward. It is one walk of the loop forest, each loop's blocks placed in reverse postorder within it, linear in the blocks. The sort by depth-long keys it replaced measured 0.01% of mach's self-build.
 - **Liveness.** A round's liveness is the sparse backward solve of `mirl.ir.cfg.flow` over per-block summaries, then one walk that builds intervals. Every round computes it whole, so a function that needs several rounds pays its whole size in each. A round that costs only what its new decisions changed is #1105's.
-- **Rounds.** The plan only grows, and each round adds at least one decision. The rounds a function took are counted (`Allocation.rounds`), and a member that changes how decisions are added states its effect on that count. A round decides all it can on its own form. It walks even when it gives halves values of their own, leaving to the next round only the bundles those halves change. It tries each loop range of a value it spills as a trial bundle over the loop's positions, so a range no location takes is refused with the spill. A trial takes only a free location and never evicts, since it stands for a value the next round may not make. A range's trial is placed only once the trial around it has failed, so a nest of loops is decided inward in one round, not one round per level.
+- **Rounds.** The plan only grows, and each round adds at least one decision. What stands over a start only grows as well, and each start adds to it. The rounds a function took are counted (`Allocation.rounds`), and a member that changes how decisions are added states its effect on that count. A round decides all it can on its own form. It walks even when it gives halves values of their own, leaving to the next round only the bundles those halves change. It tries each loop range of a value it spills as a trial bundle over the loop's positions, so a range no location takes is refused with the spill. A trial takes only a free location and never evicts, since it stands for a value the next round may not make. A range's trial is placed only once the trial around it has failed, so a nest of loops is decided inward in one round, not one round per level.
 
 ## The allocation model
 

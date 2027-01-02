@@ -5,7 +5,8 @@
 whether each preserved register a round uses earns its save: once the round has placed every value and carries none in
 pieces that it did not already, the values placed in one register are weighed together against the save and the
 restore the frame makes for it. a value saves its stores and loads there, less the moves that stay because it is kept.
-a register that earns less is given up, and the next round carries its values in pieces.
+a register that earns less is given up, and the next round carries its values in pieces. that round starts over from
+this decision alone (`plan.restart`), as the values spilled until then were spilled while these held their registers.
 
 the walk places one value at a time and can not ask this, as it does not know then which values will share the
 register after this one, nor at which locations the other ends of its copies will lie.

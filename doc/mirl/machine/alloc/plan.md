@@ -19,6 +19,13 @@ copy back just after it, so the half can sit in a location its row fixes or
 its tie needs while the value lives elsewhere. a decision is only ever
 added, so the rounds end.
 
+a round that placed every value may still give up a preserved register its
+values do not earn (`mirl.machine.alloc.scan.earn`). every other decision was
+made while they held it, so the ones made for want of a register may not be
+needed any more. the plan then starts over with what was decided of those
+values alone (`restart`). they never go back either, and each start adds to
+them, so the starts end as well.
+
 in an optimised compilation a value in pieces may hold loop ranges: across
 a loop whose every instruction names it only as a plain read or an address
 register, it is one value of its own, reloaded once at the end of the
@@ -54,6 +61,8 @@ Uses types from [`mirl.machine.alloc.stored`](stored.md).
 | :--- | :--- |
 | [`init`](#init) | a plan of no function, holding no storage, for `reset` to fill |
 | [`reset`](#reset) | a plan of function `f` with every virtual register whole and no half on its own, in place of what it held, its storage kept, and each register's candidate loop ranges when `optimized` |
+| [`stand`](#stand) | let the mode of input virtual register `v` stand when the plan starts over |
+| [`restart`](#restart) | start over: every decision forgotten but the modes that stand and the calls their values are cut at |
 | [`range`](#range-1) | a candidate range |
 | [`range_count`](#range_count) | the number of candidate ranges |
 | [`ranges_of`](#ranges_of) | an input virtual register's candidate ranges, outer loops first |
@@ -149,6 +158,8 @@ pub rec Plan {
     making:  std.collections.vector.Vector[u64];
     frames:  mirl.machine.alloc.stored.Frames;
     homes:   std.collections.vector.Vector[Home];
+    unhomed: std.collections.vector.Vector[bool];
+    stands:  std.collections.vector.Vector[bool];
     ranges:  std.collections.vector.Vector[Range];
     held:    Lists[u32];
     entered: Lists[u32];
@@ -170,7 +181,9 @@ the decisions of the rounds
 | `remade` | `std.collections.vector.Vector[Made]` | what each virtual register is made again from, its frame address or the constant every write of it gives (`remade.of`), found once by the first form that is not the input |
 | `making` | `std.collections.vector.Vector[u64]` | what making each such value once costs, found with `remade` |
 | `frames` | `mirl.machine.alloc.stored.Frames` | the input's frame reading, found with `remade` (`stored.frames`) |
-| `homes` | `std.collections.vector.Vector[Home]` | each virtual register's home, the bytes a plain store of the input leaves it in where it is reloaded, found with `remade` in an optimised compilation (`stored.homes`), and refused where no location holds the piece its write opens up to the store (`unhome`) |
+| `homes` | `std.collections.vector.Vector[Home]` | each virtual register's home, the bytes a plain store of the input leaves it in where it is reloaded, found with `remade` in an optimised compilation (`stored.homes`) |
+| `unhomed` | `std.collections.vector.Vector[bool]` | whether each is refused its home, as no location holds the piece its write opens up to the store (`unhome`) |
+| `stands` | `std.collections.vector.Vector[bool]` | whether each virtual register's mode stands when the plan starts over, as it gave up its register (`stand`) |
 | `ranges` | `std.collections.vector.Vector[Range]` | every candidate loop range, outer loops first |
 | `held` | `Lists[u32]` | each input virtual register's candidate ranges, outer loops first |
 | `entered` | `Lists[u32]` | each block's ranges it is the preheader of |
@@ -196,6 +209,33 @@ pub fun reset(p: *Plan, f: *Function, sh: *Shape, optimized: bool) err[std.alloc
 a plan of function `f` with every virtual register whole and no half on its
 own, in place of what it held, its storage kept, and each register's
 candidate loop ranges when `optimized`
+
+### stand
+
+```mach
+pub fun stand(p: *Plan, v: Virtual)
+```
+
+let the mode of input virtual register `v` stand when the plan starts over
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the plan |
+| `v` | a virtual register whose preserved register a round that placed every value gave up |
+
+### restart
+
+```mach
+pub fun restart(p: *Plan) err[std.allocator.Error]
+```
+
+start over: every decision forgotten but the modes that stand and the calls their values are cut at. what the plan
+read of the input is kept
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the plan |
+| **returns** | ok, or the allocator's refusal |
 
 ### range
 
