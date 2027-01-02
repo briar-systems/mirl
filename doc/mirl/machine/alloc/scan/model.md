@@ -203,6 +203,7 @@ pub rec Trial {
     to:    u32;
     range: u32;
     over:  u32;
+    enter: u64;
 }
 ```
 
@@ -219,6 +220,7 @@ are tried in the same round
 | `to` | `u32` | the position past the loop's last |
 | `range` | `u32` | the plan's range |
 | `over` | `u32` | the trial of the nearest range around it the same carrier carries, NONE for none |
+| `enter` | `u64` | how often the loop is entered, and so a value made or loaded ahead of it |
 
 ### Room
 
@@ -269,6 +271,8 @@ pub rec Scratch {
     failed:    std.collections.vector.Vector[bool];
     owned:     std.collections.vector.Vector[bool];
     clashed:   std.collections.vector.Vector[bool];
+    ahead:     std.collections.vector.Vector[u64];
+    lifted:    std.collections.vector.Vector[bool];
     weight:    std.collections.vector.Vector[u64];
     size:      std.collections.vector.Vector[u64];
     span:      std.collections.vector.Vector[u32];
@@ -339,6 +343,8 @@ next: each empties every table it takes
 | `failed` | `std.collections.vector.Vector[bool]` | each trial, whether it found no location |
 | `owned` | `std.collections.vector.Vector[bool]` | each virtual register, whether the round gave a half of it or tied to it a value of its own |
 | `clashed` | `std.collections.vector.Vector[bool]` | whether any two of a bundle's members meet |
+| `ahead` | `std.collections.vector.Vector[u64]` | what each virtual register made again saves where it is made ahead of a loop in place of at each run of its reads in it (`bundle.lift_makings`) |
+| `lifted` | `std.collections.vector.Vector[bool]` | each trial, whether its loop or one around it is one of those |
 | `weight` | `std.collections.vector.Vector[u64]` | each bundle's weight |
 | `size` | `std.collections.vector.Vector[u64]` | the positions each bundle covers |
 | `span` | `std.collections.vector.Vector[u32]` | each bundle's span |
@@ -465,6 +471,8 @@ pub rec Scan {
     failed:    *std.collections.vector.Vector[bool];
     owned:     *std.collections.vector.Vector[bool];
     clashed:   *std.collections.vector.Vector[bool];
+    ahead:     *std.collections.vector.Vector[u64];
+    lifted:    *std.collections.vector.Vector[bool];
     weight:    *std.collections.vector.Vector[u64];
     size:      *std.collections.vector.Vector[u64];
     span:      *std.collections.vector.Vector[u32];
