@@ -35,10 +35,13 @@ piece's fixed part reaches and its bytes per unit the most any scaled part
 reaches, rounded to the stack's alignment, so every piece of every call
 lies within it and every slot above it sits that many bytes per unit
 further from the stack pointer
-every part is rounded so the stack pointer keeps the row's alignment at each
-call. a leaf that keeps no frame pointer and fits the row's red zone takes it
-and never moves the stack pointer. incoming stack arguments are at the
-canonical frame address plus their offsets.
+the whole is rounded once, at the bottom, so the stack pointer keeps the row's
+alignment at each call, and where no call needs it the alignment the slots
+there do (`bottom_of`). the saves are rounded apart from the slots below them
+only where the stack pointer stops between the two, to what it keeps wherever
+it stands. a leaf that keeps no frame pointer and fits the row's red zone
+takes it and never moves the stack pointer. incoming stack arguments are at
+the canonical frame address plus their offsets.
 
 every emergency slot of the stack pointer's kind lies where the frame code
 reaches it with no scratch, as the frame code itself answers: off the frame

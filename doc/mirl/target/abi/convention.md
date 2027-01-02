@@ -100,6 +100,7 @@ Uses types from [`mirl.target.abi.piece`](piece.md), [`mirl.target.abi.view`](vi
 | [`requirements_within`](#requirements_within) | whether every requirement a row and the rows it brings beside it state names only atoms below `atoms`, as `mirl.target.capability.stated.conditions_within` tests a target's declarations |
 | [`unresolved`](#unresolved) | the fact a row did not resolve on, for diagnostics |
 | [`call_align`](#call_align) | the alignment the stack pointer keeps at a call under a resolved row: its frame's, or the widest raise its build admits, 0 for a row with no stack in memory |
+| [`rest_align`](#rest_align) | the alignment the stack pointer keeps wherever it stands under a resolved row, a prologue's stops among them: its frame's, which no build raises, 0 for a row with no stack in memory |
 | [`held`](#held) | a resolved row's registers, nil for a row with no register file |
 | [`bank`](#bank-1) | the registers of the first bank of a kind, empty when the list has none |
 | [`width`](#width) | the width in bits of a register through the selection, none when its scale is unfixed |
@@ -1383,6 +1384,16 @@ pub fun call_align(r: *Resolved) u64
 the alignment the stack pointer keeps at a call under a resolved row: its
 frame's, or the widest raise its build admits, 0 for a row with no stack
 in memory
+
+### rest_align
+
+```mach
+pub fun rest_align(r: *Resolved) u64
+```
+
+the alignment the stack pointer keeps wherever it stands under a resolved
+row, a prologue's stops among them: its frame's, which no build raises, 0
+for a row with no stack in memory
 
 ### held
 
