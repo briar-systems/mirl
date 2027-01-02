@@ -15,7 +15,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.target.rema
 
 | Functions | |
 | :--- | :--- |
-| [`unserved`](#unserved) | why no plan of a loop is computed packed, by the operation of the narrowest plan refused at one, NO_INSTRUCTION where every plan was refused at a splat, a reduction or an access |
+| [`unserved`](#unserved) | why no plan of a loop is computed packed, by what the plan that came furthest was refused |
 | [`cheaper`](#cheaper) | whether `count` lanes a trip of `length` instructions takes cost less than as many trips' worth of `least` lanes a trip of `than` instructions takes: a level against the scalar loop, one lane a trip, or against a wider level |
 | [`choose`](#choose) | select legal widths and guards before rewriting the loop |
 
@@ -75,11 +75,10 @@ vectorisation decisions fixed before the first IR edit
 ### unserved
 
 ```mach
-pub fun unserved(x: *Run, refused: Instruction) mirl.target.remark.Cause
+pub fun unserved(x: *Run, at: Asked) mirl.target.remark.Cause
 ```
 
-why no plan of a loop is computed packed, by the operation of the narrowest plan refused at one, NO_INSTRUCTION where
-every plan was refused at a splat, a reduction or an access
+why no plan of a loop is computed packed, by what the plan that came furthest was refused
 
 ### cheaper
 

@@ -40,6 +40,8 @@ Uses types from [`mirl.target.remark`](../../../target/remark.md).
 | `DECIDED` | `str` | `"a secret decides when a lane leaves the inner loop, and what is read after it would be chosen by that secret"` | a lane that leaves by a secret is kept out of the vectors by a mask of it, and all that mask chooses is secret |
 | `MASKED` | `str` | `"what a comparison gives is passed to the next trip of the inner loop or out of it, and lanes hold it as a mask alone"` | lanes hold what a comparison gives as its mask, which only what tests it on the same trip reads |
 | `DIVIDING` | `str` | `"a lane that has left the inner loop would go on with the others and divide by what its trip never does"` | a division such a lane would make |
+| `UNMASKED` | `str` | `"the target keeps no mask of the lanes still in the inner loop at the widths of what it computes and tests"` | the mask of the lanes still in is held in lanes as wide as what goes round the inner loop, and what a way out tests is brought to that width, neither of which every target computes |
+| `UNCOUNTED` | `str` | `"the target has no sum of a vector's lanes, which tells how many are still in the inner loop"` | each trip of the inner loop asks whether two lanes are still in, by the sum of their mask |
 | `UNPAID` | `str` | `"the target's vectors hold no count of its outer trips that can be made and pays"` | no count of lanes of the nest can be made, or none costs less than the nest as it is, or the loop is too short for one |
 
 ## Functions

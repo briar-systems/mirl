@@ -31,13 +31,13 @@ Uses types from [`mirl.pass.refusal`](../../../pass/refusal.md), [`mirl.target.r
 
 ```mach
 pub rec Chosen {
-    levels:  std.collections.vector.Vector[Level];
-    refused: Instruction;
-    cost:    opt[mirl.target.remark.Cost];
-    entry:   i64;
-    trip:    i64;
-    around:  i64;
-    bits:    u32;
+    levels:   std.collections.vector.Vector[Level];
+    furthest: Reached;
+    cost:     opt[mirl.target.remark.Cost];
+    entry:    i64;
+    trip:     i64;
+    around:   i64;
+    bits:     u32;
 }
 ```
 
@@ -46,7 +46,7 @@ what choosing the lanes of a nest found
 | Field | Type | |
 | :--- | :--- | :--- |
 | `levels` | `std.collections.vector.Vector[Level]` | the levels, the widest first, none where no count pays |
-| `refused` | `Instruction` | the operation of the inner loop the target computes no vector form of at any count tried, NO_INSTRUCTION for none |
+| `furthest` | `Reached` | how far the plan that came furthest of those given up came, over the parts in the order they are planned |
 | `cost` | `opt[mirl.target.remark.Cost]` | what the count that came first to being planned costs, none where none was |
 | `entry` | `i64` | the instructions ahead of the levels, for as many outer trips as the narrowest of them runs at once, in the measure of `Work`, as the two after it are |
 | `trip` | `i64` | what each inner trip saves that many outer trips at it |
