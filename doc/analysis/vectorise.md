@@ -352,7 +352,8 @@ relaxation is needed.
 
 - The nest is read (`nest.read`): an outer loop counted by its header, one block up to the inner loop (the prefix), an
   inner loop with no exit but its header's and a start and a bound the outer loop does not define, so it has one count
-  for every lane, and one block after it (the suffix), entered from the inner header alone. the loops a form may take
+  for every lane, and one block after it (the suffix), entered from the inner header alone. an inner loop with other
+  ways out, or a start or a bound of each lane's own, is read only as one whose lanes part, below. the loops a form may take
   are straightened first (`straighten_loops`), so a chain of blocks is one. either loop's compare is strict, as a closed
   test of a constant already is (`mirl.opt.recount`).
 - Each value differs by outer trip in one of four ways (`nest.way`): the same on every trip, a constant step further on
@@ -392,8 +393,32 @@ relaxation is needed.
   may not return or that writes, a volatile or ordered access. so beside one of those its bytes and alignment are proved
   by its storage and its ranges, as by a slot or a global array and a bounded index (`nest.ahead.safe`). a nest a turn
   may leave is refused, as the loop over the lanes has no way out but its end.
+- Where the inner loops of two lanes may run different counts of trips, by a way out a lane's own data decide or by a start
+  or bound of its own, the lanes part (`nest.parting`). the loop they share carries a mask of the lanes still in
+  (`nest.mask`), which each such way out clears by its comparison, in the order the source tests them. a lane that is out
+  goes on computing with the others, and what its turn reads of the trip it left on is held by a choice the mask makes at
+  the trip's end: a parameter as it was at that trip's start, and what the trip made as it was made. where such ways out
+  lead to different places, or pass different values, the number of the one each lane took is held by the same masks, so
+  the first that holds in the source's order wins and its values come from the same trip. a way out whose condition is the
+  same for every lane stays a scalar branch.
+- A lane past its last trip only computes (`nest.parting.stray`). a loop whose lanes part is refused where a load of it
+  has an address of each lane's own or comes after a way out a lane takes for itself, or where it divides, and the lanes'
+  operations state none of the facts the source states of theirs. the refusal of loads is the largest limit of the form:
+  a walk over a table or a string for each lane stays scalar, also where its index is bounded by the lane's own count, as
+  no range is known of a lane past its end.
+- The shared loop is left once fewer than two lanes are in, which one sum of the mask tells, or where a way out all take
+  holds. each lane then takes its turn, which holds the inner loop too: a lane still in goes round the rest of its trips
+  there as a scalar, and one that is out enters what the way out it took leads to. one lane is the most to leave to scalar
+  code without knowing the data: a scalar trip is never more work than the vectors' trip that holds it, while two lanes
+  finished one after the other may take twice what they take together. lanes that are out are not filled again.
+- Nothing tells how uneven the counts are, so a nest whose lanes part is taken where a trip with every lane in takes fewer
+  instructions for each. it is entered where lanes that all run to the limit they share would earn it back, and where each
+  has a limit of its own, where its outer trips fill a level. it can lose where inner loops run few trips, as doc/ir.md
+  6.8 says of the statement.
 - The lanes double from two (`nest.width`) for as long as an inner trip's vectors take fewer instructions for each lane than
-  at the count before and the vectors it holds at once fit the target's registers, or each fills one. every count that pays
+  at the count before. where a vector fills several registers and the trip holds more than there are at once, the loads
+  and stores of what lies in memory are counted too (`nest.crowd`), but for a load the target's operations make
+  themselves, which its rules tell (`mirl.target.folding.Takes`). every count that pays
   is a level, the widest first, and each level's block runs its lanes, its inner loop (`nest.emit.inner`) the scalar
   count and compare of the first lane.
 - The nest is entered as it was where its trips fill no level, where a test ahead finds two accesses that may meet, and
