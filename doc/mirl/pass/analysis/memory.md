@@ -155,7 +155,7 @@ an offset in bytes: scale times a value, plus a constant
 | `constant` | `i64` | the constant added |
 | `bits` | `u32` | the width of the address space's pointer, which the sum is taken to stay within as a signed number |
 | `unsigned` | `bool` | the value is read as an unsigned number of its own width, which a value narrower than the pointer is when a zero extension widened it |
-| `exact` | `bool` | two offsets of this form differ by a multiple of the scale as numbers and not only at the pointer's width. an address step multiplies as numbers do, since no program may rely on an address outside its space, while a product the program forms itself at the pointer's width may wrap |
+| `exact` | `bool` | two offsets of this form differ by a multiple of the scale as numbers and not only at the pointer's width. an address step multiplies as numbers do, since no program may rely on an address outside its space, while a product the program forms itself at the pointer's width may wrap, and a `ptr.add` cuts a value wider than the pointer off |
 
 ### Place
 
