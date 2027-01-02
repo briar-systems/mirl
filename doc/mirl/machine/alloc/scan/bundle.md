@@ -15,8 +15,9 @@ Source: [`src/machine/alloc/scan/bundle.mach`](../../../../../src/machine/alloc/
 | [`form_bundles`](#form_bundles) | form the bundles from the tie unions and the trials: each bundle's members and its segments, sorted with the touching merged, the positions they cover, and whether any two of its members meet |
 | [`split_clashes`](#split_clashes) | give a half of every tie inside a bundle whose members meet a value of its own |
 | [`free_pins`](#free_pins) | give every pinned half of a bundle's members, but a half's own value, a value of its own |
-| [`held_of`](#held_of) | how virtual register `v` is held once spilled: made again where it is a whole value of the input `remade.of` makes again, loaded from the slot a store of the input puts it in where it is a whole value with a home, loaded from the slot its write stores it to where it is the piece that write opened, else stored |
-| [`describe_bundles`](#describe_bundles) | describe each bundle: its weight, its pin, its span, and whether it is only values of a half's own or holds members of more than one class |
+| [`held_of`](#held_of) | how virtual register `v` is held once spilled: made again where it is a whole value of the input `remade.of` makes again or a piece or range of one, loaded from the slot a store of the input puts it in where it is a whole value with a home, loaded from the slot it is at all the same where it is any other piece or range, else stored |
+| [`charge`](#charge) | what giving up bundle `b` costs at the uses of its members over a list of segments: the stores and reloads its values need there instead, less what enters a value from its home, which goes with it |
+| [`describe_bundles`](#describe_bundles) | describe each bundle: its weight, its pin, its span, and whether each member lives only beside one instruction or it holds members of more than one class |
 
 ---
 
@@ -99,8 +100,25 @@ pub fun held_of(s: *Scan, v: u32) u8
 ```
 
 how virtual register `v` is held once spilled: made again where it is a whole value of the input `remade.of` makes
-again, loaded from the slot a store of the input puts it in where it is a whole value with a home, loaded from the
-slot its write stores it to where it is the piece that write opened, else stored
+again or a piece or range of one, loaded from the slot a store of the input puts it in where it is a whole value with
+a home, loaded from the slot it is at all the same where it is any other piece or range, else stored
+
+### charge
+
+```mach
+pub fun charge(s: *Scan, b: u32, over: Slice[Segment]) u64
+```
+
+what giving up bundle `b` costs at the uses of its members over a list of segments: the stores and reloads its values
+need there instead, less what enters a value from its home, which goes with it. a trial is charged for its
+carrier's uses in its loop alone
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the scan, its bundles formed |
+| `b` | the bundle |
+| `over` | the segments, sorted and disjoint |
+| **returns** | the cost |
 
 ### describe_bundles
 
@@ -108,9 +126,9 @@ slot its write stores it to where it is the piece that write opened, else stored
 pub fun describe_bundles(s: *Scan) err[Error]
 ```
 
-describe each bundle: its weight, its pin, its span, and whether it is only values of a half's own or holds members
-of more than one class. a bundle whose members are pinned to different locations has its pins given values of their
-own and holds no pin
+describe each bundle: its weight, its pin, its span, and whether each member lives only beside one instruction or it
+holds members of more than one class. a bundle whose members are pinned to different locations has its pins given
+values of their own and holds no pin
 
 | Parameter | |
 | :--- | :--- |
