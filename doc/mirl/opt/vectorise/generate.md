@@ -12,6 +12,8 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | :--- | :--- |
 | [`vector_type`](#vector_type) | the vector of a lane type and count |
 | [`as_origin`](#as_origin) | the next instructions read as `origin` and carry its flags |
+| [`laned`](#laned) | scalar `one`, which stands for value `v`, as a lane holds `v` (`held_of`), made where the builder is |
+| [`filled`](#filled) | `c` lanes of scalar `one`, which stands for value `v`, each held as the vector loop holds `v` (`held_of`), made where the builder is |
 | [`splat`](#splat) | a splat of `v` at `c` lanes where the loop does not define it and none was made, made where the builder is |
 | [`constants`](#constants) | the vector of each constant of a plan at `c` lanes, in its order, made where the builder is |
 | [`splats_read`](#splats_read) | a splat of each value the loop does not define that a step of a plan reads (`splat`), made where the builder is |
@@ -41,6 +43,23 @@ pub fun as_origin(x: *Run, st: *Site, origin: Instruction)
 ```
 
 the next instructions read as `origin` and carry its flags
+
+### laned
+
+```mach
+pub fun laned(x: *Run, st: *Site, v: Value, one: Value) Value
+```
+
+scalar `one`, which stands for value `v`, as a lane holds `v` (`held_of`), made where the builder is
+
+### filled
+
+```mach
+pub fun filled(x: *Run, st: *Site, v: Value, one: Value, c: u32) res[Value, mirl.pass.refusal.Error]
+```
+
+`c` lanes of scalar `one`, which stands for value `v`, each held as the vector loop holds `v` (`held_of`), made where
+the builder is
 
 ### splat
 

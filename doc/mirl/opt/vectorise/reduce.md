@@ -28,7 +28,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 | [`multiplied`](#multiplied) | the step of widening product `code` standing for multiply `i`, reading its factors in place of the extensions (`factor_sources`) |
 | [`tallied`](#tallied) | the condition accumulator `a` counts, none where it counts none: it chooses by no condition and sums the zero extension of a condition of the trip (`condition_bits`), read by nothing else, as `n + ext.u(c)` |
 | [`deferred_by`](#deferred_by) | whether accumulator `a` sums runs of the operand of extension `i` widened in the extension's place (`deferred`) |
-| [`accumulators`](#accumulators) | the accumulators of the loop onto `into`: every header parameter but the index, false where one is not an accumulator |
+| [`accumulators`](#accumulators) | the accumulators of the loop onto `into`: every header parameter but the index, false where one is not an accumulator, and where one is an i1, which no lane holds but as its byte (`held_of`) |
 
 ---
 
@@ -191,11 +191,12 @@ pub fun accumulators(x: *Run, s: *Shape, acc: *Accesses, into: *std.collections.
 ```
 
 the accumulators of the loop onto `into`: every header parameter but the index, false where one is not an
-accumulator. an accumulator is read by nothing else of the latch, and is one of two. its latch reads it in an
-operation of the latch's that combines it with one other value and that `mirl.transform.reduction.reduction_of`
-takes, and the branch back passes the operation's result, read by nothing else. or the branch back passes a select,
-read by nothing else, of the parameter and either that operation's result, read by nothing but the select, by a
-condition of the latch (`condition_bits`), the operation an integer sum, or or exclusive or, whose identity zero
-leaves a value as it is, or a value a comparison, read by nothing but the select, orders the integer parameter
-against, the select then keeping the greater or the lesser of the two (`mirl.transform.reduction.extreme_of`)
+accumulator, and where one is an i1, which no lane holds but as its byte (`held_of`). an accumulator is read by
+nothing else of the latch, and is one of two. its latch reads it in an operation of the latch's that combines it with
+one other value and that `mirl.transform.reduction.reduction_of` takes, and the branch back passes the operation's
+result, read by nothing else. or the branch back passes a select, read by nothing else, of the parameter and either
+that operation's result, read by nothing but the select, by a condition of the latch, an operation's or a loaded i1,
+the operation an integer sum, or or exclusive or, whose identity zero leaves a value as it is, or a value a
+comparison, read by nothing but the select, orders the integer parameter against, the select then keeping the greater
+or the lesser of the two (`mirl.transform.reduction.extreme_of`)
 

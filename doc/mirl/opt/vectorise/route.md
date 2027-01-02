@@ -10,7 +10,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 
 | Functions | |
 | :--- | :--- |
-| [`condition_bits`](#condition_bits) | the bits of the lanes a condition's mask is formed at: those a comparison compares, or for an `and`, `or` or `xor` of two conditions or a `not` of one, a condition of one bit, those its operands' masks are formed at, which must be the same, so the masks combine lane for lane (an extracted search's chain of tests, `extract`) |
+| [`condition_bits`](#condition_bits) | the bits of the lanes a condition's mask is formed at: those a comparison compares (`held_of`), or for an `and`, `or` or `xor` of two conditions or a `not` of one, a condition of one bit, those its operands' masks are formed at, which must be the same, so the masks combine lane for lane (an extracted search's chain of tests, `extract`) |
 | [`lane_bits`](#lane_bits) | the bits one lane of a scalar type takes, zero for a type no lane is |
 | [`integer_type`](#integer_type) | the integer type of a width |
 | [`length_formed`](#length_formed) | the instructions a step of the vector loop takes over its `c` lanes, as the vector legalisation takes it: over the runs of its widest lane type, of two as wide the one of shorter pieces, each run a whole piece of its result, or for a narrowing a part of one the runs are joined into (`length_joined`), each operand's run cut from the piece holding it by a packed shuffle where that piece is wider, and a unit computing the operation over the run (`mirl.transform.packs.price_formed`) |
@@ -36,10 +36,10 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md).
 pub fun condition_bits(x: *Run, v: Value, depth: u32) u32
 ```
 
-the bits of the lanes a condition's mask is formed at: those a comparison compares, or for an `and`, `or` or `xor`
-of two conditions or a `not` of one, a condition of one bit, those its operands' masks are formed at, which must be
-the same, so the masks combine lane for lane (an extracted search's chain of tests, `extract`). zero for any other
-value
+the bits of the lanes a condition's mask is formed at: those a comparison compares (`held_of`), or for an `and`,
+`or` or `xor` of two conditions or a `not` of one, a condition of one bit, those its operands' masks are formed at,
+which must be the same, so the masks combine lane for lane (an extracted search's chain of tests, `extract`). zero
+for any other value
 
 ### lane_bits
 
