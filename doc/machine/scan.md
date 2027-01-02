@@ -129,13 +129,17 @@ nothing and below the first that saves a preserved register the group may
 share, since the member cannot follow it there and the copies between them
 would stay. a free location that would make the frame save one more
 preserved register is taken only when no free one costs nothing, the lowest
-such first, but never for a bundle that is one value made again, a frame
-address every write of which forms one slot and displacement or a constant
-every write of it gives (`remade`), not pinned and not yet carried in pieces: carried in pieces it is formed
-anew at each run of its reads and no register holds it between them, so
-no preserved register is saved and restored only to keep it, as across a
-call that clobbers every other register. such a bundle is split instead,
-and its copies' location is taken only on the same terms. with none free,
+such first. one value made again, a frame address every write of which forms
+one slot and displacement or a constant every write of it gives (`remade`),
+not pinned and not yet carried in pieces, is weighed against that save first
+(`place.remakes_cheaper`). carried in pieces it is formed anew at each run of
+its reads, the reads of one block between two calls, and a read that is a
+copy or that its tie consumes takes it formed in place, which saves the move.
+kept, it is formed once at each write that forms it, and the frame saves and
+restores the register. it is split where forming it again costs no more, as
+where code that runs once reads it across a call, and keeps the register
+where a loop over a call reads it each time round. a split bundle's copies'
+location is taken only on the same terms. with none free,
 the location whose conflicting bundles are
 the least dense at their densest is found among those it stands at, the
 lowest number breaking a tie, and those bundles are evicted. a location is
