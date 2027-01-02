@@ -24,6 +24,7 @@ Uses types from [`mirl.pass.refusal`](../../pass/refusal.md), [`mirl.target.rema
 | [`unlaned`](#unlaned) | why value `v`, which an access loads or stores, can be no lane of a vector, none where it can |
 | [`in_ops`](#in_ops) | whether instruction `i` is one of the latch's operations the vector loop carries |
 | [`op_of`](#op_of) | the instruction of the latch whose one result a value is, none for any other value |
+| [`push`](#push) | add an entry to a list |
 
 ---
 
@@ -157,4 +158,12 @@ pub fun op_of(x: *Run, acc: *Accesses, v: Value) opt[Instruction]
 ```
 
 the instruction of the latch whose one result a value is, none for any other value
+
+### push
+
+```mach
+pub fun push[T](into: *std.collections.vector.Vector[T], t: T) err[mirl.pass.refusal.Error]
+```
+
+add an entry to a list
 

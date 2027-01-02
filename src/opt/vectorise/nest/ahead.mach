@@ -1,0 +1,500 @@
+# the lanes of a nest that take turns at what runs after its inner loop, and what they may do ahead of their turns
+#
+# the lanes run the inner loop together, and what its start and its trips read of the prefix before it (`needed`). all
+# else of their outer trips each lane runs in its turn, in the source's order, the lanes one after the other (`Turn`), so
+# the turns may store, call, trap and pass a value on from trip to trip as the source does.
+#
+# the rule: what a lane does ahead of its turn, it does before the turns of the lanes ahead of it and before the rest of
+# its own, and the program may not tell. so ahead of the turns a lane does three things only.
+#
+# - it computes. an operation that reads and writes nothing and cannot stop the program is seen by nobody
+#   (`mirl.opt.vectorise.nest.read.kept_back`).
+# - it goes round the inner loop, which steps by one up to a limit its header tests on every trip, so it ends. one that
+#   may not would hide what the turns before it do.
+# - it makes a plain load that no write of a turn may meet, whichever lane's (`met`). its fault is the one thing of it
+#   the program can see. the fault may come before or after any other plain access (doc/ir.md 6.1), so it holds no plain
+#   store of a turn back. anything else a turn does that is seen from outside comes first in the source: a trap, a call
+#   that may not return or that writes, a volatile, ordered or kept access (`seen`). where a turn holds one, the load
+#   must not fault at all, so its bytes are proved readable from their storage (`safe`). a load of one address on
+#   every outer trip is an exception, as the first lane makes it at the same point of its own trip as the source does,
+#   unless what is seen stands ahead of the inner loop.
+
+use mirl.ir.cfg.graph;
+use mirl.ir.cfg.loops;
+use mirl.ir.cfg.membership.block_of;
+use mirl.ir.cfg.membership.defines;
+use mirl.ir.function.Body;
+use mirl.ir.id.Block;
+use mirl.ir.id.Instruction;
+use mirl.ir.id.NO_INSTRUCTION;
+use mirl.ir.id.Value;
+use mirl.ir.instruction;
+use mirl.ir.instruction.InstructionData;
+use mirl.ir.opcode.table;
+use ir_together: mirl.ir.together;
+use mirl.ir.type.table.DEFAULT_SPACE;
+use mirl.opt.instance;
+use mirl.opt.vectorise.base.body_of;
+use mirl.opt.vectorise.base.held_of;
+use mirl.opt.vectorise.base.outside;
+use mirl.opt.vectorise.base.push;
+use mirl.opt.vectorise.model.Run;
+use mirl.opt.vectorise.nest.apart.hold;
+use mirl.opt.vectorise.nest.apart.place_of;
+use mirl.opt.vectorise.nest.apart.reached;
+use mirl.opt.vectorise.nest.model.Nest;
+use mirl.opt.vectorise.nest.model.Part;
+use mirl.opt.vectorise.nest.model.Turn;
+use mirl.opt.vectorise.nest.model.Way;
+use mirl.opt.vectorise.nest.way.back_to;
+use mirl.opt.vectorise.nest.way.block_ways;
+use mirl.opt.vectorise.nest.way.say;
+use mirl.opt.vectorise.nest.way.way_of;
+use mirl.opt.vectorise.route.lane_bits;
+use mirl.opt.vectorise.shape.address_bits;
+use mirl.pass.analysis.memory;
+use mirl.pass.analysis.memory.Effect;
+use mirl.pass.analysis.memory.Motion;
+use mirl.pass.analysis.memory.Place;
+use mirl.pass.refusal;
+use mirl.target.remark;
+use mirl.transform.reach;
+use std.allocator;
+use std.collections.map;
+use std.collections.slice.Slice;
+use std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+
+# a turn may leave the outer loop, and the loop over the lanes has no way out but its end
+val LEAVING: str = "the loop's trips may not run side by side, as one may leave it before its count is done";
+
+# the blocks hold what no copy of them may
+val UNCOPIED: str = "the loop's trips may not run side by side, as what runs around its inner loop cannot be copied";
+
+# a turn reads what no lane keeps for it
+val UNKEPT: str = "the loop's trips may not run side by side, as what runs after its inner loop reads a value of it no lane can keep";
+
+# what a turn writes may be what a lane loads ahead of it
+val WRITTEN: str = "the loop's trips may not run side by side, as what runs around its inner loop may write what a later trip loads";
+
+# a lane's load may fault where the source stops, or is seen to do something, first
+val FAULTING: str = "the loop's trips may not run side by side, as a later trip may fault on a load before an earlier one is done with what is seen from outside";
+
+# the answer that stands for no refusal
+fun fits() res[opt[remark.Cause], refusal.Error] {
+    ret res[opt[remark.Cause], refusal.Error].ok{opt[remark.Cause].none{}};
+}
+
+# the answer that the lanes may not take turns, for instruction `i`
+fun refused(x: *Run, what: str, i: Instruction) res[opt[remark.Cause], refusal.Error] {
+    ret res[opt[remark.Cause], refusal.Error].ok{opt[remark.Cause].some{remark.stopped(what, body_of(x), i)}};
+}
+
+# the answer that memory refused
+fun failed(e: refusal.Error) res[opt[remark.Cause], refusal.Error] {
+    ret res[opt[remark.Cause], refusal.Error].err{e};
+}
+
+# read what each lane of a nest runs in its turn onto `nest.turn`
+# ---
+# x:    the run
+# nest: the nest, its blocks known
+# ret:  why the lanes may not take turns at it, none where nothing of its shape stands against it
+pub fun turn_of(x: *Run, nest: *Nest) res[opt[remark.Cause], refusal.Error] {
+    val b:     *Body             = body_of(x);
+    val exits: Slice[graph.Edge] = loops.exits(x.l, nest.n);
+    var e:     usize             = 0;
+    for (e < exits.size) {
+        if (exits.data[e].from != nest.outer.head) { ret refused(x, LEAVING, b.blocks.data[exits.data[e].from].last); }
+        e = e + 1;
+    }
+    # the lanes keep what they pass their turns in memory, by the number of each
+    val opt_bits: opt[u32] = address_bits(x, DEFAULT_SPACE);
+    if (!(sel x.c.t.caps.addressing.physical) || sel opt_bits.none) { ret refused(x, UNKEPT, b.blocks.data[nest.inner.head].last); }
+
+    var turn:  Turn       = Turn{blocks: vector.init[Block](x.a), given: vector.init[Value](x.a)};
+    val whole: Slice[u32] = loops.body(x.l, nest.n);
+    var k:     usize      = 0;
+    for (k < whole.size) {
+        val at: Block = whole.data[k];
+        k = k + 1;
+        if (at == nest.outer.head || loops.contains(x.l, nest.m, at)) { cnt; }
+        val opt_fixed: opt[Instruction] = uncopied(x, at);
+        if (sel opt_fixed.some) { ret refused(x, UNCOPIED, opt_fixed.some); }
+        if (at == nest.prefix)  { cnt; }
+        val err_kept: err[refusal.Error] = push[Block](?turn.blocks, at);
+        if (sel err_kept.err) { ret failed(err_kept.err); }
+        var i: Instruction = b.blocks.data[at].first;
+        for (i != NO_INSTRUCTION) {
+            val res_read: res[bool, refusal.Error] = given_by(x, nest, i, ?turn.given);
+            if (sel res_read.err) { ret failed(res_read.err); }
+            if (!res_read.ok)     { ret refused(x, UNKEPT, i); }
+            i = b.instructions.data[i].next;
+        }
+    }
+    val res_left: res[bool, refusal.Error] = given_in(x, nest, back_to(b, nest.inner.head, nest.suffix), ?turn.given);
+    if (sel res_left.err) { ret failed(res_left.err); }
+    if (!res_left.ok)     { ret refused(x, UNKEPT, b.blocks.data[nest.inner.head].last); }
+    nest.turn = opt[Turn].some{turn};
+    ret fits();
+}
+
+# the first instruction of block `k` a copy of it may not hold: a slot, which each copy would make another of, text that may
+# define a label, or an op the invocations of a shader run together
+fun uncopied(x: *Run, k: Block) opt[Instruction] {
+    val b: *Body       = body_of(x);
+    var i: Instruction = b.blocks.data[k].first;
+    for (i != NO_INSTRUCTION) {
+        val op: u32 = b.instructions.data[i].opcode;
+        if (op == table.ALLOCA || op == table.ASM) { ret opt[Instruction].some{i}; }
+        i = b.instructions.data[i].next;
+    }
+    if (sel x.c.t.caps.ops.catalog) {
+        if (ir_together.held(b, ?x.c.m.types, k)) { ret opt[Instruction].some{b.blocks.data[k].last}; }
+    }
+    ret opt[Instruction].none{};
+}
+
+# add the inner loop's parameters instruction `i` reads to `given`, false where it reads another value of that loop
+fun given_by(x: *Run, nest: *Nest, i: Instruction, given: *vector.Vector[Value]) res[bool, refusal.Error] {
+    val d:            *InstructionData         = ?body_of(x).instructions.data[i];
+    val res_operands: res[bool, refusal.Error] = given_in(x, nest, Slice[Value]{data: d.operands.data, size: d.operands.len}, given);
+    if (sel res_operands.err) { ret res_operands; }
+    if (!res_operands.ok)     { ret res_operands; }
+    var e: usize = 0;
+    for (e < d.edges.len) {
+        val res_passed: res[bool, refusal.Error] = given_in(x, nest, Slice[Value]{data: d.edges.data[e].arguments.data, size: d.edges.data[e].arguments.len}, given);
+        if (sel res_passed.err) { ret res_passed; }
+        if (!res_passed.ok)     { ret res_passed; }
+        e = e + 1;
+    }
+    ret res_operands;
+}
+
+# the same for the values of a list
+fun given_in(x: *Run, nest: *Nest, values: Slice[Value], given: *vector.Vector[Value]) res[bool, refusal.Error] {
+    val b: *Body = body_of(x);
+    var k: usize = 0;
+    for (k < values.size) {
+        val v: Value = values.data[k];
+        k = k + 1;
+        if (!defines(b, x.l, nest.m, v))                                                                                                          { cnt; }
+        if (!held_in(Slice[Value]{data: b.blocks.data[nest.inner.head].parameters.data, size: b.blocks.data[nest.inner.head].parameters.len}, v)) { ret res[bool, refusal.Error].ok{false}; }
+        val err_kept: err[refusal.Error] = push_once(given, v);
+        if (sel err_kept.err) { ret res[bool, refusal.Error].err{err_kept.err}; }
+    }
+    ret res[bool, refusal.Error].ok{true};
+}
+
+# whether a list holds value `v`
+fun held_in(values: Slice[Value], v: Value) bool {
+    var k: usize = 0;
+    for (k < values.size) {
+        if (values.data[k] == v) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# add value `v` to a list that does not hold it
+fun push_once(into: *vector.Vector[Value], v: Value) err[refusal.Error] {
+    if (held_in(Slice[Value]{data: into.data, size: into.len}, v)) { ret err[refusal.Error].ok{}; }
+    ret push[Value](into, v);
+}
+
+# say how the values of the blocks the lanes take turns at differ by outer trip, where a store among them moves. one
+# read ahead of where it is said is carried, which holds nothing apart
+pub fun turn_ways(x: *Run, nest: *Nest, turn: *Turn) err[refusal.Error] {
+    val b: *Body = body_of(x);
+    var k: usize = 0;
+    if (nest.suffix != nest.outer.head) {
+        val args: Slice[Value] = back_to(b, nest.inner.head, nest.suffix);
+        for (k < args.size) {
+            val err_said: err[refusal.Error] = say(nest, b.blocks.data[nest.suffix].parameters.data[k], way_of(x, nest, args.data[k]));
+            if (sel err_said.err) { ret err_said; }
+            k = k + 1;
+        }
+    }
+    k = 0;
+    for (k < turn.blocks.len) {
+        val err_ways: err[refusal.Error] = block_ways(x, nest, turn.blocks.data[k]);
+        if (sel err_ways.err) { ret err_ways; }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# the instructions of the prefix the inner loop needs: each that gives what the loop is entered with or reads, or what
+# another of them reads
+pub fun needed(x: *Run, nest: *Nest) res[map.Map[Instruction, bool], refusal.Error] {
+    val b:     *Body                      = body_of(x);
+    var out:   map.Map[Instruction, bool] = map.init[Instruction, bool](x.a);
+    var reads: map.Map[Value, bool]       = map.init[Value, bool](x.a);
+    val whole: Slice[u32]                 = loops.body(x.l, nest.m);
+    var k:     usize                      = 0;
+    for (k < whole.size) {
+        var i: Instruction = b.blocks.data[whole.data[k]].first;
+        for (i != NO_INSTRUCTION) {
+            val err_read: err[refusal.Error] = reading(b, i, ?reads);
+            if (sel err_read.err) { ret res[map.Map[Instruction, bool], refusal.Error].err{err_read.err}; }
+            i = b.instructions.data[i].next;
+        }
+        k = k + 1;
+    }
+    val last:        Instruction        = b.blocks.data[nest.prefix].last;
+    val err_entered: err[refusal.Error] = reading(b, last, ?reads);
+    if (sel err_entered.err) { ret res[map.Map[Instruction, bool], refusal.Error].err{err_entered.err}; }
+
+    # from the last, so what reads a value is asked before what gives it
+    var i: Instruction = b.instructions.data[last].prev;
+    for (i != NO_INSTRUCTION) {
+        val d:    *InstructionData = ?b.instructions.data[i];
+        var read: bool             = false;
+        k = 0;
+        for (k < d.results.len) {
+            var v: Value = d.results.data[k];
+            read = read || map.contains[Value, bool](?reads, ?v);
+            k    = k + 1;
+        }
+        if (read) {
+            val res_kept: res[bool, allocator.Error] = map.insert[Instruction, bool](?out, i, true);
+            if (sel res_kept.err) { ret res[map.Map[Instruction, bool], refusal.Error].err{refusal.Error.alloc{res_kept.err}}; }
+            val err_read: err[refusal.Error] = reading(b, i, ?reads);
+            if (sel err_read.err) { ret res[map.Map[Instruction, bool], refusal.Error].err{err_read.err}; }
+        }
+        i = d.prev;
+    }
+    ret res[map.Map[Instruction, bool], refusal.Error].ok{out};
+}
+
+# add what instruction `i` reads to `reads`
+fun reading(b: *Body, i: Instruction, reads: *map.Map[Value, bool]) err[refusal.Error] {
+    val d: *InstructionData = ?b.instructions.data[i];
+    var k: usize            = 0;
+    for (k < d.operands.len) {
+        val res_kept: res[bool, allocator.Error] = map.insert[Value, bool](reads, d.operands.data[k], true);
+        if (sel res_kept.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_kept.err}}; }
+        k = k + 1;
+    }
+    var e: usize = 0;
+    for (e < d.edges.len) {
+        k = 0;
+        for (k < d.edges.data[e].arguments.len) {
+            val res_kept: res[bool, allocator.Error] = map.insert[Value, bool](reads, d.edges.data[e].arguments.data[k], true);
+            if (sel res_kept.err) { ret err[refusal.Error].err{refusal.Error.alloc{res_kept.err}}; }
+            k = k + 1;
+        }
+        e = e + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# whether value `v` is made ahead of the inner loop and differs by outer trip, so what reads it as a vector reads one
+# the lanes made of it there
+pub fun ahead(x: *Run, nest: *Nest, v: Value) bool {
+    if (outside(x, nest.n, v) || defines(body_of(x), x.l, nest.m, v)) { ret false; }
+    val w: Way = way_of(x, nest, v);
+    ret !(sel w.same);
+}
+
+# list what the inner loop reads as vectors of what is made ahead of it (`ahead`) onto `nest.lent`: an operand of an
+# operation that differs by lane, and what a parameter of one value for each lane is passed
+pub fun lend(x: *Run, nest: *Nest) err[refusal.Error] {
+    val b: *Body = body_of(x);
+    var k: usize = 0;
+    for (k < nest.within.acc.ops.len) {
+        val d: *InstructionData = ?b.instructions.data[nest.within.acc.ops.data[k]];
+        var j: usize            = 0;
+        for (j < d.operands.len) {
+            if (ahead(x, nest, d.operands.data[j])) {
+                val err_lent: err[refusal.Error] = push_once(?nest.lent, d.operands.data[j]);
+                if (sel err_lent.err) { ret err_lent; }
+            }
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    val froms: [2]Block = [2]Block{nest.prefix, nest.inner.latch};
+    k = 0;
+    for (k < $length_of(froms)) {
+        val args: Slice[Value] = back_to(b, froms[k], nest.inner.head);
+        var j:    usize        = 0;
+        for (j < args.size) {
+            val w: Way = way_of(x, nest, b.blocks.data[nest.inner.head].parameters.data[j]);
+            if (sel w.lanes) {
+                if (ahead(x, nest, args.data[j])) {
+                    val err_lent: err[refusal.Error] = push_once(?nest.lent, args.data[j]);
+                    if (sel err_lent.err) { ret err_lent; }
+                }
+            }
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    ret err[refusal.Error].ok{};
+}
+
+# whether what instruction `i` of a turn does is seen from outside as it happens, so nothing that may fault comes ahead of
+# it: it may stop the program, or never come back, or it writes or orders memory and is no plain store. the marks of a
+# slot's storage are seen by nobody
+fun seen(x: *Run, i: Instruction) res[bool, refusal.Error] {
+    val b: *Body            = body_of(x);
+    val d: *InstructionData = ?b.instructions.data[i];
+    if (instance.may_stop(x.c.m, b, d)) { ret res[bool, refusal.Error].ok{true}; }
+    if (table.marks(d.opcode))          { ret res[bool, refusal.Error].ok{false}; }
+    val res_effect: res[Effect, refusal.Error] = memory.effect_of(x.mem, i);
+    if (sel res_effect.err) { ret res[bool, refusal.Error].err{res_effect.err}; }
+    var e: Effect = res_effect.ok;
+    fin { memory.dnit(?e); }
+    ret res[bool, refusal.Error].ok{e.ordered || e.kept || (e.writes && d.opcode != table.STORE)};
+}
+
+# whether load `i` cannot fault on a trip its lanes make, whether or not the source comes to it: its bytes are readable
+# from their storage wherever its block runs, and its address is aligned as it states. what the block's ranges say of a
+# value the lanes compute holds ahead of the turns too, as they come from the value and from the tests of the two loops,
+# which the lanes make, and from nothing a turn does (`mirl.pass.analysis.range`). a slot's storage stands where the source
+# reads it, and a mark of a turn that begins or ends it touches what the load reads (`met`)
+fun safe(x: *Run, i: Instruction) res[bool, refusal.Error] {
+    val b:         *Body                          = body_of(x);
+    val res_place: res[opt[Place], refusal.Error] = place_of(x, i);
+    if (sel res_place.err)     { ret res[bool, refusal.Error].err{res_place.err}; }
+    if (sel res_place.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+    val p: *Place = ?res_place.ok.some;
+    if (!p.sized) { ret res[bool, refusal.Error].ok{false}; }
+    val at:        Motion                       = Motion{address: p.address, size: p.size, at: block_of(b, i), edge: nil};
+    val res_align: res[opt[u64], refusal.Error] = memory.moved(x.mem, at, true);
+    if (sel res_align.err)     { ret res[bool, refusal.Error].err{res_align.err}; }
+    if (sel res_align.ok.none) { ret res[bool, refusal.Error].ok{false}; }
+    ret res[bool, refusal.Error].ok{res_align.ok.some >= instruction.alignment(?b.instructions.data[i])};
+}
+
+# whether instruction `write` of a turn, which is no plain store, may touch what load `i` of the lanes reads on any trip,
+# or orders memory the load reads
+fun touched(x: *Run, write: Instruction, i: Instruction) res[bool, refusal.Error] {
+    val res_place: res[opt[Place], refusal.Error] = place_of(x, i);
+    if (sel res_place.err)     { ret res[bool, refusal.Error].err{res_place.err}; }
+    if (sel res_place.ok.none) { ret res[bool, refusal.Error].ok{true}; }
+    var at: Place = res_place.ok.some;
+    if (at.fixed) { ret res[bool, refusal.Error].ok{false}; }
+    val res_effect: res[Effect, refusal.Error] = memory.effect_of(x.mem, write);
+    if (sel res_effect.err) { ret res[bool, refusal.Error].err{res_effect.err}; }
+    var e: Effect = res_effect.ok;
+    fin { memory.dnit(?e); }
+    if (e.ordered)  { ret res[bool, refusal.Error].ok{true}; }
+    if (!e.writes)  { ret res[bool, refusal.Error].ok{false}; }
+    if (e.anywhere) { ret res[bool, refusal.Error].ok{!at.private}; }
+    var k: usize = 0;
+    for (k < e.places.len) {
+        if (!memory.independent(x.mem, memory.region(?e.places.data[k]), memory.region(?at))) { ret res[bool, refusal.Error].ok{true}; }
+        k = k + 1;
+    }
+    ret res[bool, refusal.Error].ok{false};
+}
+
+# why instruction `i` of a turn, in the prefix or after the inner loop, may write what a load of part `p` reads, none
+# where nothing does. what a test ahead of the nest holds apart is in `nest.clashes`
+fun met(x: *Run, nest: *Nest, over: *reach.Nest, i: Instruction, prefix: bool, p: *Part) res[opt[remark.Cause], refusal.Error] {
+    val b:     *Body            = body_of(x);
+    val d:     *InstructionData = ?b.instructions.data[i];
+    val plain: bool             = d.opcode == table.STORE && !d.metadata.flags.volatile && !d.metadata.flags.kept;
+    var k:     usize            = 0;
+    for (k < p.order.len) {
+        val load: Instruction = p.order.data[k];
+        k = k + 1;
+        if (b.instructions.data[load].opcode != table.LOAD) { cnt; }
+        if (plain) {
+            val res_held: res[bool, refusal.Error] = hold(x, nest, over, i, load, prefix);
+            if (sel res_held.err) { ret failed(res_held.err); }
+            if (!res_held.ok)     { ret refused(x, WRITTEN, i); }
+            cnt;
+        }
+        val res_touched: res[bool, refusal.Error] = touched(x, i, load);
+        if (sel res_touched.err) { ret failed(res_touched.err); }
+        if (res_touched.ok)      { ret refused(x, WRITTEN, i); }
+    }
+    ret fits();
+}
+
+# why a turn and what the lanes do ahead of it may not change places, none where they may: the rule this module states
+# ---
+# x:    the run
+# nest: the nest, its parts read
+# turn: what each lane runs in its turn
+# need: the instructions of the prefix the lanes run ahead (`needed`)
+# ret:  why they may not, none where they may
+pub fun crossed(x: *Run, nest: *Nest, turn: *Turn, need: *map.Map[Instruction, bool]) res[opt[remark.Cause], refusal.Error] {
+    val b:     *Body      = body_of(x);
+    var over:  reach.Nest = reached(x, nest);
+    var parts: [2]*Part   = [2]*Part{?nest.before, ?nest.within};
+    var early: bool       = false;
+    var late:  bool       = false;
+    var k:     usize      = 0;
+    for (k <= turn.blocks.len) {
+        # the prefix first
+        val prefix: bool  = k == 0;
+        var at:     Block = nest.prefix;
+        if (!prefix) { at = turn.blocks.data[k - 1]; }
+        k = k + 1;
+        var i: Instruction = b.blocks.data[at].first;
+        for (i != NO_INSTRUCTION) {
+            val this: Instruction = i;
+            i = b.instructions.data[i].next;
+            var key: Instruction = this;
+            if (prefix && map.contains[Instruction, bool](need, ?key)) { cnt; }
+            val res_seen: res[bool, refusal.Error] = seen(x, this);
+            if (sel res_seen.err) { ret failed(res_seen.err); }
+            early = early || (prefix && res_seen.ok);
+            late  = late || res_seen.ok;
+            var p: usize = 0;
+            for (p < $length_of(parts)) {
+                val res_met: res[opt[remark.Cause], refusal.Error] = met(x, nest, ?over, this, prefix, parts[p]);
+                if (sel res_met.err)     { ret res_met; }
+                if (sel res_met.ok.some) { ret res_met; }
+                p = p + 1;
+            }
+        }
+    }
+    if (!late) { ret fits(); }
+
+    # what is seen from outside comes after no load that may fault
+    k = 0;
+    for (k < $length_of(parts)) {
+        var j: usize = 0;
+        for (j < parts[k].order.len) {
+            val i: Instruction      = parts[k].order.data[j];
+            val d: *InstructionData = ?b.instructions.data[i];
+            j = j + 1;
+            if (d.opcode != table.LOAD) { cnt; }
+            val w: Way = way_of(x, nest, d.operands.data[0]);
+            if (sel w.same && !early) { cnt; }
+            val res_safe: res[bool, refusal.Error] = safe(x, i);
+            if (sel res_safe.err) { ret failed(res_safe.err); }
+            if (!res_safe.ok)     { ret refused(x, FAULTING, i); }
+        }
+        k = k + 1;
+    }
+    ret fits();
+}
+
+# the parameter of the inner loop a turn reads that no lane can keep for it, none where each can be kept: one each lane has
+# a value of its own of lies in memory until the turn, and only a value of whole bytes does
+pub fun unkept(x: *Run, nest: *Nest, turn: *Turn) opt[remark.Cause] {
+    val b: *Body = body_of(x);
+    var k: usize = 0;
+    for (k < turn.given.len) {
+        val w: Way = way_of(x, nest, turn.given.data[k]);
+        if (sel w.lanes) {
+            val bits: u32 = lane_bits(x, held_of(x, turn.given.data[k]));
+            if (bits == 0 || bits % 8 != 0) { ret opt[remark.Cause].some{remark.stopped(UNKEPT, b, b.blocks.data[nest.inner.head].last)}; }
+        }
+        k = k + 1;
+    }
+    ret opt[remark.Cause].none{};
+}
