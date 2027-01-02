@@ -24,7 +24,7 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 | [`Source`](#source) | `tag` | an operand of a step of the vector loop |
 | [`Ramp`](#ramp) | `rec` | the lanes of the stepping parameter plus a constant at a lane type: lane k of a vector trip at index `at` holds `at + k + offset`, wrapped to the lane |
 | [`Step`](#step) | `rec` | one operation of the vector loop, over vectors of the loop's lane count |
-| [`Plan`](#plan) | `rec` | the steps of the vector loop in order, the scalar value of the latch each stands for, and the constants they read |
+| [`Plan`](#plan) | `rec` | the steps of the vector loop in order, what stands for the scalar values of the latch, and the constants they read |
 | [`Constant`](#constant) | `rec` | a constant the vector loop reads, the same integer in every lane |
 | [`Factors`](#factors) | `rec` | the extensions a multiply `i` of the latch multiplies, none where it is no product of widened lanes: each operand either the result of an extension of the latch, read by nothing but the multiply, the stepping parameter or its step (`counted_by`) whose every lane fits the extended type under the extension's kind (`ramp_fits`), or a constant that fits it (`narrow_constant`), at least one an extension and every extension of one kind from one lane type |
 | [`Accumulator`](#accumulator) | `rec` | an accumulator of the loop: a header parameter each trip combines one value into by an operation the pass may regroup, or, where a select chooses the parameter's next value, combines a value into only where a condition holds |
@@ -250,6 +250,7 @@ pub rec Run {
     a:      *std.allocator.Allocator;
     nans:   Slice[Nans];
     search: opt[Search];
+    byte:   Type;
     was:    Set;
 }
 ```
@@ -266,6 +267,7 @@ one run over a function
 | `a` | `*std.allocator.Allocator` | storage for one loop's lists |
 | `nans` | `Slice[Nans]` | the nan rules the folder reads |
 | `search` | `opt[Search]` | the search extracted from a loop that the run takes, none where it takes a loop of the function |
+| `byte` | `Type` | the integer type of a byte, which an i1 is held as in a lane (`mirl.opt.vectorise.base.held_of`) |
 | `was` | `Set` | the analyses pinned before the run pinned the ones it reads (`cache.pin`), which a search it takes releases them to before it reads them again |
 
 ### Frame
@@ -415,19 +417,19 @@ one operation of the vector loop, over vectors of the loop's lane count
 pub rec Plan {
     steps:     std.collections.vector.Vector[Step];
     from:      std.collections.vector.Vector[Value];
-    to:        std.collections.vector.Vector[u32];
+    to:        std.collections.vector.Vector[Source];
     constants: std.collections.vector.Vector[Constant];
     refused:   Instruction;
 }
 ```
 
-the steps of the vector loop in order, the scalar value of the latch each stands for, and the constants they read
+the steps of the vector loop in order, what stands for the scalar values of the latch, and the constants they read
 
 | Field | Type | |
 | :--- | :--- | :--- |
 | `steps` | `std.collections.vector.Vector[Step]` | the steps |
-| `from` | `std.collections.vector.Vector[Value]` | the values of the latch a step stands for |
-| `to` | `std.collections.vector.Vector[u32]` | the step each stands for, in the same order |
+| `from` | `std.collections.vector.Vector[Value]` | the values of the latch a step or a load's vector stands for |
+| `to` | `std.collections.vector.Vector[Source]` | what stands for each, in the same order, a step or the load |
 | `constants` | `std.collections.vector.Vector[Constant]` | the constants a step reads (`Source.constant`) |
 | `refused` | `Instruction` | the operation of the latch the target computes no vector form of, NO_INSTRUCTION where there is none |
 
