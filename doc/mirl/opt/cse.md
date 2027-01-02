@@ -20,9 +20,10 @@ writes none and states no memory ordering is a candidate too, and its
 instance stands for an earlier one only while nothing between them may write
 what it reads. the memory analysis states what each instruction may touch.
 the loads still available are indexed by the group of the place they read,
-so a write is asked of the loads of its own group alone, and an ordered
-access or a write whose place has no group ends the availability of every
-load. a write that may reach anywhere, as a call, ends every load but those
+so a write is asked of the loads of its own group alone. it ends those whose
+place has no group by the kind of base they have (`memory.classes_alias`), and
+an ordered access or a write whose place has no group ends the availability of
+every load. a write that may reach anywhere, as a call, ends every load but those
 of a slot whose address never escapes, which it cannot reach. a load of bytes nothing writes during the call
 (`mirl.pass.analysis.memory.fixed_read`) is a computation of its address alone, as one that touches no memory, so
 nothing ends it. only a scalar is taken so: an aggregate is moved from memory to memory by the store that reads it
@@ -36,9 +37,10 @@ or ordered access, and a kept write, are never merged, and a write that is
 kept ends availability as any other.
 
 a merge can leave an operation reading the survivor for both of its operands, as `eq(x, x)` of two loads of one
-place, which algebraic simplification ran before and could not see. once the walk ends the pass hands those
-operations, and nothing else, to algebraic simplification (`mirl.opt.algebraic.settle`), so the settling costs
-nothing where no merge made one.
+place, and a compare or a two-way branch that reads the survivor stands under the tests of it that came before, as the
+second of two tests of one loaded value, neither of which algebraic simplification, which ran before, could see. once
+the walk ends the pass hands those operations, and nothing else, to algebraic simplification
+(`mirl.opt.algebraic.settle`), so the settling costs nothing where no merge made one.
 
 the survivor keeps its own metadata. both of two merged instructions are
 equal in secrecy, so no public use comes to read a secret value, and the
