@@ -60,6 +60,7 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | [`covers`](#covers) | whether an earlier access proves both the new chain and the requested bytes and alignment |
 | [`effect_of`](#effect_of) | what an instruction does to memory in its own block |
 | [`effect_at`](#effect_at) | what an instruction does to memory with the ranges and proofs at another block |
+| [`fixed_read`](#fixed_read) | whether an effect only reads, unordered, through places every byte of which nothing writes during the call |
 | [`dnit`](#dnit) | give back the storage of an effect |
 | [`conflicts`](#conflicts) | whether two instructions' effects must keep their order |
 | [`barriers_init`](#barriers_init) | no barriers, taking storage from `a` |
@@ -194,7 +195,7 @@ can cancel only after proving a narrow operation does not wrap. ask again at the
 | `memory` | `opt[u32]` | the memory the address's space reaches, as the target states it, none where the address is no pointer the target holds a space of |
 | `apart` | `u64` | for an allocation of a root value or a fresh object, the fresh objects the pointer it is never points into, by their bits |
 | `proved` | `u64` | the sides of the body's proofs the access stands on whose entry dominates its block, the bits of `Metadata.proved` |
-| `fixed` | `bool` | it lies within the bytes the declaration promises ref of a parameter, so no byte of it is written during the call by anyone (`mirl.ir.function.Fact.ref`) |
+| `fixed` | `bool` | it lies within the bytes the declaration promises ref of a parameter (`mirl.ir.function.Fact.ref`), or within a fixed global (`mirl.ir.module.fixed`), so no byte of it is written during the call by anyone |
 
 ### Alias
 
@@ -841,6 +842,14 @@ what an instruction does to memory with the ranges and proofs at another block
 | `i` | the instruction, with the same operands |
 | `at` | the block where the effect is needed |
 | **returns** | its effect there, or why the query was refused |
+
+### fixed_read
+
+```mach
+pub fun fixed_read(e: Effect) bool
+```
+
+whether an effect only reads, unordered, through places every byte of which nothing writes during the call
 
 ### dnit
 
