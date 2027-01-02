@@ -43,9 +43,12 @@ refuses nothing. a row is relatively timed for integer lanes under a set of
 timing modes when no rule selection can take for it depends on a value of
 the match, as selection asks it (`quiet`), or every rule of the
 lane-by-lane form does too. selection takes a dependent rule for a secret
-only where every rule that matches depends, so a total rule with no hook
-and room for every lane the unit holds that depends on none shields the
-row, and a hooked one, which may hold for some lane counts alone, does not. the sets are those
+only where every rule that matches depends, so the row is shielded where a
+total rule that depends on none matches at every lane count. no rule
+matches a count past its room, so past the room of every dependent total
+rule each of the rules that together serve the row depends on none, whatever
+its hook, and up to there one with no hook and as much room matches
+(`Shield`). the sets are those
 `mirl.ct` reads a constant-time function's code under: a soft function's
 under the modes the system states and again under those its set can lift,
 a hard function's under the modes the build guarantees. a function takes
