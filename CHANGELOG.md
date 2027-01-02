@@ -9,6 +9,25 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.36.0] - 2027-01-02
+
+### Added
+
+- `#[vectorise(uneven)]`, a fact a function may state, lets the vectoriser run the outer trips of its loop nests in lanes, each lane going round the whole inner loop (#1685). A float sum keeps the source's order in each lane. Every inner loop of a nest must still run one count of trips.
+- The lanes of such a nest take turns at what they cannot run together (#1673). Code around the inner loop may branch, call, trap, store and carry values from trip to trip, and each lane runs it in the source's order.
+
+### Changed
+
+- A loop over `i1` elements is vectorised on every target, its lanes held as the bytes memory holds (#1745). Copies become block copies, and counts, selects and inversions run in lanes. Only AVX-512 had lanes for them. Runs of about 12 elements of the last three take about a tenth longer, as they pay for the tests ahead of the lanes and never reach them.
+- A value takes a register from others only where giving those up costs less over the positions it needs (#1740). A loop with one value more than the registers its calls preserve keeps one value in memory, where it kept five.
+- `jam` reads how far a nest's stores lie apart from the range of its counter as well, and so takes more nests (#1685, #1741).
+
+### Fixed
+
+- `jam` no longer fuses a nest whose stores meet once an address wraps (#1741). On a 32-bit target, or with a counter wider than the address, the program could compute something else.
+- A vectorised loop keeps a division whose result nothing reads, so one by zero still stops the program (#1741).
+- A function with inline assembly that needs most registers ahead of a 16-byte `cmpxchg` is no longer refused by the register allocator (#1754).
+
 ## [0.35.22] - 2027-01-02
 
 ### Changed
