@@ -102,7 +102,7 @@ add the mask's steps to the plan of an inner trip, false where the target does n
 | `x` | the run |
 | `nest` | the nest |
 | `p` | how its lanes part |
-| `by` | the plan, which holds the trip's own steps. its `passed` is given what each vector carried is on the next trip |
+| `by` | the plan, which holds the trip's own steps. its `passed` is given what each vector carried is on the next trip, and where a step is not computed it tells of the way out it was reached at |
 | `c` | the lanes |
 | **returns** | whether they can be made |
 

@@ -25,6 +25,8 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 | [`Source`](#source) | `tag` | an operand of a step of the vector loop |
 | [`Ramp`](#ramp) | `rec` | the lanes of the stepping parameter plus a constant at a lane type: lane k of a vector trip at index `at` holds `at + k + offset`, wrapped to the lane |
 | [`Step`](#step) | `rec` | one operation of the vector loop, over vectors of the loop's lane count |
+| [`Asked`](#asked) | `tag` | what a plan asks the target to compute packed |
+| [`Reached`](#reached) | `rec` | how far a plan came |
 | [`Plan`](#plan) | `rec` | the steps of the vector loop in order, what stands for the scalar values of the latch, and the constants they read |
 | [`Constant`](#constant) | `rec` | a constant the vector loop reads, the same integer in every lane |
 | [`Factors`](#factors) | `rec` | the extensions a multiply `i` of the latch multiplies, none where it is no product of widened lanes: each operand either the result of an extension of the latch, read by nothing but the multiply, the stepping parameter or its step (`counted_by`) whose every lane fits the extended type under the extension's kind (`ramp_fits`), or a constant that fits it (`narrow_constant`), at least one an extension and every extension of one kind from one lane type |
@@ -41,6 +43,7 @@ Uses types from [`mirl.pass.analysis.induction`](../../pass/analysis/induction.m
 | Functions | |
 | :--- | :--- |
 | [`read`](#read) | operand `k` of a step, below its count |
+| [`further`](#further) | keep the one of two that came further in `best`, `here` where they came as far |
 
 ---
 
@@ -434,6 +437,45 @@ one operation of the vector loop, over vectors of the loop's lane count
 | `lanes` | `u32` | its result's lane count, the loop's but for a widening sum's (`summed`) |
 | `origin` | `Instruction` | the instruction of the latch it reads as |
 
+### Asked
+
+```mach
+pub tag Asked: u8 {
+    operation: Instruction;
+    reduction: Instruction;
+    exit:      Instruction;
+    lanes;
+    other;
+}
+```
+
+what a plan asks the target to compute packed
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `operation` | `Instruction` | an operation of the latch |
+| `reduction` | `Instruction` | what puts the lanes of an accumulator together after the loop, by the operation that combines into it |
+| `exit` | `Instruction` | the test that some lane leaves, by the branch it leaves at |
+| `lanes` |  | how many lanes of a nest are still in its inner loop |
+| `other` |  | a vector of a value the loop loads, stores or reads, or what is asked before the first operation is |
+
+### Reached
+
+```mach
+pub rec Reached {
+    passed: usize;
+    at:     Asked;
+}
+```
+
+how far a plan came. of several given up, the one that came furthest tells what keeps the loop scalar, as the target
+computes what stopped the others at its count
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `passed` | `usize` | how many things it asked and was given before |
+| `at` | `Asked` | what it asked last, and was refused where it was given up |
+
 ### Plan
 
 ```mach
@@ -443,7 +485,7 @@ pub rec Plan {
     to:        std.collections.vector.Vector[Source];
     constants: std.collections.vector.Vector[Constant];
     passed:    std.collections.vector.Vector[Source];
-    refused:   Instruction;
+    reached:   Reached;
 }
 ```
 
@@ -456,7 +498,7 @@ the steps of the vector loop in order, what stands for the scalar values of the 
 | `to` | `std.collections.vector.Vector[Source]` | what stands for each, in the same order, a step or the load |
 | `constants` | `std.collections.vector.Vector[Constant]` | the constants a step reads (`Source.constant`) |
 | `passed` | `std.collections.vector.Vector[Source]` | what each vector the form carries is on the next trip (`Carried`), by its position |
-| `refused` | `Instruction` | the operation of the latch the target computes no vector form of, NO_INSTRUCTION where there is none |
+| `reached` | `Reached` | how far it came |
 
 ### Constant
 
@@ -675,4 +717,12 @@ pub fun read(s: *Step, k: usize) Source
 ```
 
 operand `k` of a step, below its count
+
+### further
+
+```mach
+pub fun further(best: *Reached, here: Reached)
+```
+
+keep the one of two that came further in `best`, `here` where they came as far
 
