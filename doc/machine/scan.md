@@ -22,7 +22,11 @@ The scan's parts are modules under it, each working on the records of `scan.mode
 
 virtual registers a tie joins are one bundle, given one location: a bundle
 is the union of its members' segments, its weight their weights summed and
-its density that weight over the positions it covers. a tie whose two
+its density that weight over the positions it covers. a member's weight
+is what giving it up adds: a store at each write and a reload at each
+read, or the making again of a value made again. a piece or a loop's own
+value was entered from its home already, so giving it up adds no store and
+saves the one reload that entered it (`bundle.charge`). a tie whose two
 halves meet, or a bundle whose members meet, cannot be one location, so
 the round gives the source half of each such tie a value of its own, or the
 destination half when the source is already one, and stops there. so do
@@ -132,12 +136,18 @@ call that clobbers every other register. such a bundle is split instead,
 and its copies' location is taken only on the same terms. with none free,
 the location whose conflicting bundles are
 the least dense at their densest is found among those it stands at, the
-lowest number breaking a tie, and those bundles are evicted when the
-current one is denser, or when
-it is made only of values of a half's own, which are never carried any
-other way. otherwise the current bundle is split: a pinned one's pins get
-values of their own, and any other is spilled, carried in pieces in the
-next round. a bundle that can be neither placed nor split refuses the
-function. an evicted or spilled bundle holds nothing for the rest of the
-round, and the round's assignment stands only when nothing was spilled or
-given a value of its own.
+lowest number breaking a tie, and those bundles are evicted. a location is
+weighed so only where the current bundle is denser than the bundles there
+and where giving them up costs less, over the positions the current one
+covers, than giving up the current one (`place.outweighed`). density alone
+lets a value of a short span push out a longer one that is read as often
+there, and the longer one comes back in pieces that push out the next, until
+every such value is at home. a bundle whose members each live only beside
+one instruction, a half's own value or a piece one instruction alone reads,
+frees no location when given up, so it takes the location whatever it costs
+and is never evicted. otherwise the current bundle is split: a pinned
+one's pins get values of their own, and any other is spilled, carried in
+pieces in the next round. a bundle that can be neither placed nor split
+refuses the function. an evicted or spilled bundle holds nothing for the
+rest of the round, and the round's assignment stands only when nothing
+was spilled or given a value of its own.
