@@ -134,6 +134,7 @@ pub rec Sizes {
     slots:    std.collections.vector.Vector[opt[SlotData]];
     carried:  std.collections.vector.Vector[u64];
     stores:   std.collections.vector.Vector[*masc.core.row.Row];
+    paired:   std.collections.vector.Vector[bool];
 }
 ```
 
@@ -145,6 +146,7 @@ the storage and slot a member of each class needs, by class key
 | `slots` | `std.collections.vector.Vector[opt[SlotData]]` | by class key, none when the class's storage is no slot's size |
 | `carried` | `std.collections.vector.Vector[u64]` | by class key, the sizes of 1 to 64 bytes the frame code both loads and stores a register of the class at, bit n - 1 for n bytes |
 | `stores` | `std.collections.vector.Vector[*masc.core.row.Row]` | by class key times 64 plus n - 1, the row the frame code stores a register of the class at n bytes by, nil where it carries none, so a store of the input by that row is a spill of the register (`stored.plain`) |
+| `paired` | `std.collections.vector.Vector[bool]` | by class key, whether the frame code stores two registers of the class in one instruction and loads them in one |
 
 ### Run
 

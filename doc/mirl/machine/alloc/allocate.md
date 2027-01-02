@@ -142,6 +142,8 @@ pub rec Request {
     checked:   bool;
     optimized: bool;
     unset:     Slice[u32];
+    pairs:     bool;
+    standing:  Slice[u32];
     joinings:  Joinings;
     ties:      Slice[mirl.machine.tie.Choice];
 }
@@ -166,6 +168,8 @@ what an allocation is given beside the function
 | `checked` | `bool` | whether the checker proves the result |
 | `optimized` | `bool` | whether copies whose places hold one value are dropped and a value only read in a loop may hold a range of its own there (`plan.reset`) |
 | `unset` | `Slice[u32]` | the locations that hold no value at the function's entry, ascending (`allowed.unset`) |
+| `pairs` | `bool` | whether the frame saves registers two by two (`mirl.machine.frame.pairs`) |
+| `standing` | `Slice[u32]` | the locations of the registers the frame saves whatever is allocated (`mirl.machine.frame.standing`) |
 | `joinings` | `Joinings` | the joinings the function is fused by after allocation (`mirl.machine.fuse`) |
 | `ties` | `Slice[mirl.machine.tie.Choice]` | the forms the function's tied instructions may take beside the ones they stand in, which allocation chooses among by the locations it gives (`mirl.machine.tie`) |
 
