@@ -170,6 +170,8 @@ Uses types from [`mirl.ir.cfg.flow`](../../ir/cfg/flow.md), [`mirl.machine.alloc
 | [`uses`](#uses) | a virtual register's uses, in position order |
 | [`span`](#span) | a virtual register's span, the registers of its class its value covers from its location, one but for a list's first member, since a tuple's location is one register whose storage is its members' |
 | [`holds`](#holds) | a location's holds, sorted and disjoint, but for the clobber marks |
+| [`together`](#together) | whether positions `a` and `b`, `a` the lower, are in one block with no clobber mark between them, so a register any call leaves undefined may hold a value from the one to the other |
+| [`unmarked`](#unmarked) | whether no clobber mark lies from position `from` up to position `to` |
 | [`marks`](#marks) | the clobber marks, ascending by position, each holding every location of its set over its position |
 | [`left_in`](#left_in) | how many low bits of location `at` clobber set `set` leaves as they were, 0 for none of them (`left_of`) |
 | [`clobbered`](#clobbered) | whether clobber set `set` leaves a value in the low `bits` of a location undefined, 0 for one in the whole of it |
@@ -840,6 +842,23 @@ pub fun holds(l: *Live, at: u32) Slice[Hold]
 ```
 
 a location's holds, sorted and disjoint, but for the clobber marks
+
+### together
+
+```mach
+pub fun together(l: *Live, a: u32, b: u32) bool
+```
+
+whether positions `a` and `b`, `a` the lower, are in one block with no clobber mark between them, so a register any
+call leaves undefined may hold a value from the one to the other
+
+### unmarked
+
+```mach
+pub fun unmarked(l: *Live, from: u32, to: u32) bool
+```
+
+whether no clobber mark lies from position `from` up to position `to`
 
 ### marks
 

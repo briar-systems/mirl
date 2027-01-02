@@ -17,6 +17,9 @@ Source: [`src/machine/alloc/scan/bundle.mach`](../../../../../src/machine/alloc/
 | [`free_pins`](#free_pins) | give every pinned half of a bundle's members, but a half's own value, a value of its own |
 | [`held_of`](#held_of) | how virtual register `v` is held once spilled: made again where it is a whole value of the input `remade.of` makes again or a piece or range of one, loaded from the slot a store of the input puts it in where it is a whole value with a home, loaded from the slot it is at all the same where it is any other piece or range, else stored |
 | [`charge`](#charge) | what giving up bundle `b` costs at the uses of its members over a list of segments: the stores and reloads its values need there instead, less what enters a value from its home, which goes with it |
+| [`making_kept`](#making_kept) | what making virtual register `v`, a value made again, once at each of its writes costs, to be kept in a register |
+| [`remaking`](#remaking) | what making virtual register `v`, a value made again, costs over the whole function: at each run of its reads, or once ahead of a loop no call is in, where a register calls leave undefined carries it through |
+| [`lift_makings`](#lift_makings) | find the loops a value made again is made ahead of in place of at each run of its reads in them: the outermost of its trials' loops that no call is in and that are entered less than they make it |
 | [`describe_bundles`](#describe_bundles) | describe each bundle: its weight, its pin, its span, and whether each member lives only beside one instruction or it holds members of more than one class |
 
 ---
@@ -119,6 +122,41 @@ carrier's uses in its loop alone
 | `b` | the bundle |
 | `over` | the segments, sorted and disjoint |
 | **returns** | the cost |
+
+### making_kept
+
+```mach
+pub fun making_kept(s: *Scan, v: u32) u64
+```
+
+what making virtual register `v`, a value made again, once at each of its writes costs, to be kept in a register
+
+### remaking
+
+```mach
+pub fun remaking(s: *Scan, v: u32) u64
+```
+
+what making virtual register `v`, a value made again, costs over the whole function: at each run of its reads, or once
+ahead of a loop no call is in, where a register calls leave undefined carries it through
+
+### lift_makings
+
+```mach
+pub fun lift_makings(s: *Scan) err[std.allocator.Error]
+```
+
+find the loops a value made again is made ahead of in place of at each run of its reads in them: the outermost of its
+trials' loops that no call is in and that are entered less than they make it. the trials stand outer loops first
+and name the nearest around them, so a loop inside one lifted is never charged again. two natural loops hold one
+another or share no block, and the linear order keeps each loop's blocks together (`mirl.machine.shape`), so the
+positions of two that do not hold one another never meet. a run of reads ends with its block, so none crosses a loop's
+first or last position. each read is then saved at most once, and a value's `ahead` is at most its makings
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the scan, its bundles formed |
+| **returns** | the allocator's refusal |
 
 ### describe_bundles
 
