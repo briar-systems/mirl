@@ -41,7 +41,7 @@ Source: [`src/machine/cost.mach`](../../../src/machine/cost.mach)
 
 ```mach
 pub rec Prices {
-    rows: std.collections.map.Map[u64, u32];
+    rows: std.collections.map.Map[usize, u32];
 }
 ```
 
@@ -49,7 +49,7 @@ what a target states each instruction costs that makes a constant alone
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `rows` | `std.collections.map.Map[u64, u32]` | by the address of the instruction's row, the cost of the constant rule whose expansion is that instruction |
+| `rows` | `std.collections.map.Map[usize, u32]` | by the address of the instruction's row, the cost of the constant rule whose expansion is that instruction |
 
 ## Functions
 
