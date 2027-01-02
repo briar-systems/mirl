@@ -86,7 +86,8 @@ Uses types from [`mirl.pass.refusal`](../refusal.md).
 | `FRESH_BASE` | `u32` | `4` | the base is a call's fresh object |
 | `UNKNOWN_BASE` | `u32` | `5` | the base is a pointer the walk back stopped at, not known to be formed from a private slot |
 | `INSIDE_PRIVATE` | `u32` | `6` | the base is such a pointer formed from a private slot, which only the slot's own places reach |
-| `CLASSES` | `u32` | `7` | how many kinds of base there are |
+| `GIVEN_BASE` | `u32` | `7` | the base is a root value the function was given (`Place.given`), which points into none of its slots |
+| `CLASSES` | `u32` | `8` | how many kinds of base there are |
 
 ## Types
 
@@ -170,6 +171,7 @@ pub rec Place {
     sized:      bool;
     size:       u64;
     private:    bool;
+    given:      bool;
     space:      u32;
     memory:     opt[u32];
     apart:      u64;
@@ -191,6 +193,7 @@ can cancel only after proving a narrow operation does not wrap. ask again at the
 | `sized` | `bool` | the access states how many bytes it covers |
 | `size` | `u64` | that many bytes |
 | `private` | `bool` | the allocation is a slot whose address never escapes, or escapes only to calls that keep it within the call (`kept_by_calls`), which an access through no address never reaches but such a call, which names it |
+| `given` | `bool` | the allocation is a root value the function was given, a parameter of its entry. the caller formed it before any slot of the function was made, so it points into none of them, an escaped one among them |
 | `space` | `u32` | the address space of the address, the default where it is no pointer |
 | `memory` | `opt[u32]` | the memory the address's space reaches, as the target states it, none where the address is no pointer the target holds a space of |
 | `apart` | `u64` | for an allocation of a root value or a fresh object, the fresh objects the pointer it is never points into, by their bits |
@@ -343,6 +346,7 @@ and over how many steps
 pub rec Region {
     allocation: Base;
     private:    bool;
+    given:      bool;
     memory:     opt[u32];
     proved:     u64;
 }
@@ -354,6 +358,7 @@ facts that hold across every execution of a memory access
 | :--- | :--- | :--- |
 | `allocation` | `Base` | what the access is formed from (`Place.allocation`) |
 | `private` | `bool` | the allocation is a private slot (`Place.private`) |
+| `given` | `bool` | the allocation is a root value the function was given (`Place.given`) |
 | `memory` | `opt[u32]` | target memory containing the access |
 | `proved` | `u64` | proof sides in scope at the access |
 
@@ -440,7 +445,8 @@ the group a place belongs to, for indexing accesses, told by its allocation
 
 two places of different groups never alias, so a table of accesses by group
 is asked about the group of a place alone. a place with no group may alias
-any place of any group, and so must be asked of every access.
+any place of any group, and so must be asked of every access, or of the kinds of
+base they have (`classes_alias`), which no group's number is among.
 
 ### class_of
 
