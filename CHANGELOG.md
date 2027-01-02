@@ -9,6 +9,22 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.36.2] - 2027-01-02
+
+### Changed
+
+- A register a call preserves is saved only where the values in it save more than that costs (#1789). A value written once and read once across a call goes to the stack instead. mach's modules take 17,261 fewer instructions on x86-64 and 7,579 fewer on aarch64, with 5,905 and 4,821 more stack accesses.
+- An instruction that only writes registers and flags is dropped where its registers still hold what it would write, a load included where nothing between may change the memory (#1775). A vector constant read twice is loaded once on aarch64 and RISC-V. On RISC-V the two instructions that form an address are shared as one constant, which makes some functions longer where registers run out (#1790).
+- The `test` after `blsr`, `andn`, `blsi` and `blsmsk` is dropped where only the zero, sign and overflow flags are read (#1786).
+- An `and` with the complement of a float comparison is the opposite comparison and an `and` again on x86-64, which holds no mask over it (#1779).
+- The proof of the allocator's output reads which registers a call destroys from the convention, and no longer from the allocator's own list (#1777).
+
+### Fixed
+
+- A nest under `#[vectorise(uneven)]` whose inner loop can also be left from its last block gave a wrong result (#1796). It is not run in lanes any more.
+- Two tests in a row that leave to one place, a public one and then a secret one, no longer fail to compile on aarch64 (#1791).
+- Two vectors of conditions put together in order no longer fail to compile for `x86-64-v4` (#1766).
+
 ## [0.36.1] - 2027-01-02
 
 ### Changed
