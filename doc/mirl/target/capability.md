@@ -97,7 +97,7 @@ Uses types from [`mirl.ir.form`](../ir/form.md).
 | [`LongDivision`](#longdivision) | `tag` | whether a target divides a two-word dividend by a word divisor |
 | [`Division`](#division) | `rec` | the native integer division and remainder |
 | [`Rotate`](#rotate) | `rec` | the native integer rotates, by a constant count and by a count in a register, each count taken modulo the width |
-| [`AndNot`](#andnot) | `rec` | the one instruction for the and of a value with the complement of another, both in registers, `x & ~y` |
+| [`AndNot`](#andnot) | `rec` | the one instruction for the and of a scalar with the complement of another, both in registers, `x & ~y` |
 | [`Arithmetic`](#arithmetic) | `rec` | multiply, shift, rotate, and-not, byte swap, select, division, single bit operations and the truncation of a float to an integer |
 | [`Instructed`](#instructed) | `rec` | a bulk instruction the shared routine of copies and fills takes in place of its loop for long lengths (mirl.legal.bulk), where the loop is the slower |
 | [`Bulk`](#bulk) | `tag` | whether a target fills a run of bytes in one instruction |
@@ -1575,7 +1575,8 @@ pub rec AndNot {
 }
 ```
 
-the one instruction for the and of a value with the complement of another, both in registers, `x & ~y`
+the one instruction for the and of a scalar with the complement of another, both in registers, `x & ~y`. a vector
+unit's is a rule of its selection alone, since no rewrite of a packed value depends on it
 
 | Field | Type | |
 | :--- | :--- | :--- |

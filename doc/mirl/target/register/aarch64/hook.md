@@ -18,6 +18,8 @@ Source: [`src/target/register/aarch64/hook.mach`](../../../../../src/target/regi
 | [`vector32`](#vector32) | the result is a vector of 32 bits |
 | [`vector64`](#vector64) | the result is a vector a d view holds |
 | [`vector128`](#vector128) | the result is a vector of 128 bits |
+| [`bit_select64`](#bit_select64) | the root is a bit select of vectors of 64 bits |
+| [`bit_select128`](#bit_select128) | the root is a bit select of vectors of 128 bits |
 | [`element64`](#element64) | the result is a vector a d view holds, a product by the element the match's last node splats |
 | [`element128`](#element128) | the result is a vector of 128 bits, a product by the element the match's last node splats |
 | [`broadcast64`](#broadcast64) | the result is a vector a d view holds, broadcast from an address in a register |
@@ -204,6 +206,32 @@ the result is a vector of 128 bits
 | :--- | :--- |
 | `mt` | the match the guard reads |
 | **returns** | whether the root's result is a vector of exactly 128 bits |
+
+### bit_select64
+
+```mach
+pub fun bit_select64(mt: *Match) bool
+```
+
+the root is a bit select of vectors of 64 bits
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the guard reads |
+| **returns** | whether it is |
+
+### bit_select128
+
+```mach
+pub fun bit_select128(mt: *Match) bool
+```
+
+the root is a bit select of vectors of 128 bits
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the guard reads |
+| **returns** | whether it is |
 
 ### element64
 

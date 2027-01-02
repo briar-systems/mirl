@@ -46,6 +46,9 @@ Uses types from [`mirl.ir.id`](../../../ir/id.md).
 | [`bytes_32`](#bytes_32) | a vector of 32 bytes the root gives, as a load, a lanewise operation or the widened mask of a comparison does |
 | [`stored_32`](#stored_32) | a store of a vector of 32 bytes |
 | [`bytes_64`](#bytes_64) | a vector of 64 bytes the root gives, as a load or a lanewise operation does |
+| [`complement_folds`](#complement_folds) | whether every reader of the complement an and takes, node 1, is such an and of its block, so each folds it and nothing makes it |
+| [`complement_folds_32`](#complement_folds_32) | an and of 32 bytes with a complement nothing makes (`complement_folds`) |
+| [`complement_folds_64`](#complement_folds_64) | an and of 64 bytes with a complement nothing makes (`complement_folds`) |
 | [`stored_64`](#stored_64) | a store of a vector of 64 bytes |
 | [`bytes_16`](#bytes_16) | a load of a vector of 16, 8 or 4 bytes |
 | [`aligned_16`](#aligned_16) | a vector of 16 bytes the root gives from a load, its second node, that states 16 bytes of alignment, as a legacy packed instruction's memory operand requires |
@@ -358,6 +361,37 @@ pub fun bytes_64(mt: *Match) bool
 ```
 
 a vector of 64 bytes the root gives, as a load or a lanewise operation does
+
+### complement_folds
+
+```mach
+pub fun complement_folds(mt: *Match) bool
+```
+
+whether every reader of the complement an and takes, node 1, is such an and of its block, so each folds it and nothing
+makes it. one something else reads is made whatever the and does, so folding it would save nothing and keep the value
+it complements beside it, which pandn writes over
+
+| Parameter | |
+| :--- | :--- |
+| `mt` | the match the guard reads |
+| **returns** | whether nothing reads the complement in a register |
+
+### complement_folds_32
+
+```mach
+pub fun complement_folds_32(mt: *Match) bool
+```
+
+an and of 32 bytes with a complement nothing makes (`complement_folds`)
+
+### complement_folds_64
+
+```mach
+pub fun complement_folds_64(mt: *Match) bool
+```
+
+an and of 64 bytes with a complement nothing makes (`complement_folds`)
 
 ### stored_64
 
